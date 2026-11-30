@@ -84,9 +84,18 @@ const DetectorMessageSchema = z.discriminatedUnion('type', [
       .array(RawItemSchema)
       .max(5000)
       .transform((items) => items.slice(0, MAX_REPORT_ITEMS)),
+    /** Scan cost measured by the detector, shown as diagnostics. */
+    stats: z
+      .object({
+        scanMs: z.number().finite().nonnegative().max(600_000),
+        elements: z.number().int().nonnegative().max(10_000_000),
+      })
+      .nullable()
+      .default(null),
   }),
 ]);
 export type DetectorMessage = z.infer<typeof DetectorMessageSchema>;
+export type ScanStats = NonNullable<Extract<DetectorMessage, { type: 'detector/report' }>['stats']>;
 export type DetectorMessageInput = z.input<typeof DetectorMessageSchema>;
 
 export function parseDetectorMessage(value: unknown): DetectorMessage | null {
