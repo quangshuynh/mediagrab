@@ -1,0 +1,30 @@
+* text=auto eol=lf
+
+# Binary fixtures, icons and screenshots
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.avif binary
+*.bmp binary
+*.ico binary
+*.mp4 binary
+*.m4v binary
+*.m4a binary
+*.m4s binary
+*.mov binary
+*.mkv binary
+*.webm binary
+*.ogg binary
+*.oga binary
+*.opus binary
+*.mp3 binary
+*.wav binary
+*.flac binary
+*.aac binary
+*.zip binary
+
+# HLS transport-stream segments use the .ts extension; only treat the fixture
+# copies as binary so TypeScript sources keep normal text handling.
+tests/fixtures/site/media/**/*.ts binary

@@ -1,0 +1,12 @@
+node_modules/
+.output/
+.wxt/
+coverage/
+test-results/
+playwright-report/
+release/
+package-lock.json
+tests/fixtures/site/media/
+docs/screenshots/
+public/
+*.min.js

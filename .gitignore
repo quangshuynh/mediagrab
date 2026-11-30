@@ -1,0 +1,43 @@
+# Dependencies
+node_modules/
+
+# WXT build output and generated types
+.output/
+.wxt/
+stats.html
+stats-*.json
+
+# Test output
+coverage/
+test-results/
+playwright-report/
+blob-report/
+playwright/.cache/
+tests/.artifacts/
+
+# Browser profiles and downloads created by tests or local runs
+.profiles/
+.downloads/
+*.crdownload
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+
+# Editor / OS
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Local environment files
+.env
+.env.*
+!.env.example
+
+# Release artifacts
+release/
+*.zip
