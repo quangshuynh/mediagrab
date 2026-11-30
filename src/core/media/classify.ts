@@ -1,0 +1,410 @@
+import { classifyScheme } from '../security/url';
+import { cleanText, hashString } from '../util/text';
+import { isAdHost } from './ads';
+import type { CandidateVariant, MediaCandidate } from './candidate';
+import { canonicalKey } from './canonical';
+import {
+  extensionForMime,
+  extensionFromUrl,
+  filenameFromContentDisposition,
+  isGenericMime,
+  lookupExtension,
+  lookupMime,
+  normalizeMime,
+  type FormatCategory,
+} from './formats';
+import type {
+  Capability,
+  DetectionMethod,
+  DomSource,
+  MediaCategory,
+  QualityVariant,
+  StreamInfo,
+  StreamProtocol,
+  SubtitleInfo,
+  UnsupportedInfo,
+} from './types';
+
+export interface ClassifiedMedia {
+  kind: 'media';
+  key: string;
+  url: string;
+  method: DetectionMethod;
+  domSource: DomSource | null;
+  category: MediaCategory;
+  mime: string | null;
+  container: string | null;
+  codecs: string | null;
+  width: number | null;
+  height: number | null;
+  duration: number | null;
+  size: number | null;
+  capability: Capability;
+  unsupported: UnsupportedInfo | null;
+  thumbnailUrl: string | null;
+  title: string | null;
+  filename: string;
+  variants: QualityVariant[];
+  likelyAd: boolean;
+  thumbnailOf: string | null;
+  subtitle: SubtitleInfo | null;
+  stream: StreamInfo | null;
+  live: boolean | null;
+  frameUrl: string | null;
+  /** 3 = response header, 2 = type attribute, 1 = file extension, 0 = element kind. */
+  confidence: number;
+}
+
+export type ClassificationResult =
+  ClassifiedMedia | { kind: 'segment'; url: string } | { kind: 'ignore'; reason: string };
+
+export interface ClassifyOptions {
+  /** Longest data: URL (in characters) that is offered for download. */
+  maxDataUrlLength?: number;
+}
+
+const DEFAULT_MAX_DATA_URL_LENGTH = 2_000_000;
+const RANGE_QUERY = /[?&](range|bytes|byterange)=/i;
+
+export const UNSUPPORTED_MESSAGES: Record<UnsupportedInfo['code'], string> = {
+  'blob-url':
+    'The page plays this through Media Source Extensions (a blob: URL), which streams the data in pieces. It cannot be saved directly. If MediaGrab found an HLS or DASH stream on this page, download that instead.',
+  'data-url-too-large':
+    'This media is embedded in the page as a very large data: URL, which MediaGrab does not save.',
+  encrypted:
+    'This stream is encrypted or DRM-protected. MediaGrab does not download protected media.',
+  'live-stream': 'This is a live stream. Live recording is not supported in this version.',
+  'segmented-playback':
+    'The player loads this media in fragments without a recognisable HLS or DASH manifest, so it cannot be reassembled.',
+  'unsupported-stream-format':
+    'This streaming format (Adobe HDS or Microsoft Smooth Streaming) is not supported.',
+  'unsupported-manifest': 'The stream manifest uses features MediaGrab does not support.',
+  'empty-stream': 'The stream manifest does not list any downloadable media.',
+};
+
+export function unsupported(code: UnsupportedInfo['code']): UnsupportedInfo {
+  return { code, message: UNSUPPORTED_MESSAGES[code] };
+}
+
+const ELEMENT_CATEGORY: Partial<Record<DomSource, MediaCategory>> = {
+  video: 'video',
+  audio: 'audio',
+  img: 'image',
+  picture: 'image',
+  lazy: 'image',
+  track: 'subtitle',
+};
+
+/**
+ * Deterministically classifies an untrusted media observation. The pipeline
+ * is: scheme check -> evidence collection (Content-Type, type attribute,
+ * extension, element kind) -> category -> segment detection -> capability.
+ */
+export function classifyCandidate(
+  candidate: MediaCandidate,
+  options: ClassifyOptions = {},
+): ClassificationResult {
+  const scheme = classifyScheme(candidate.url);
+  if (scheme === 'rejected') return { kind: 'ignore', reason: 'scheme' };
+  if (scheme === 'blob') return classifyBlob(candidate);
+  if (scheme === 'data-media') {
+    return classifyDataUrl(candidate, options.maxDataUrlLength ?? DEFAULT_MAX_DATA_URL_LENGTH);
+  }
+  return classifyHttp(candidate);
+}
+
+function classifyBlob(candidate: MediaCandidate): ClassificationResult {
+  const elementCategory = candidate.domSource ? ELEMENT_CATEGORY[candidate.domSource] : undefined;
+  if (elementCategory !== 'video' && elementCategory !== 'audio') {
+    return { kind: 'ignore', reason: 'blob' };
+  }
+  return {
+    ...baseResult(candidate, candidate.url),
+    category: elementCategory,
+    capability: 'none',
+    unsupported: unsupported('blob-url'),
+    filename: elementCategory,
+    confidence: 0,
+  };
+}
+
+function classifyDataUrl(candidate: MediaCandidate, maxLength: number): ClassificationResult {
+  const { mime } = normalizeMime(/^data:([^;,]*)/i.exec(candidate.url)?.[1] ?? null);
+  const info = mime ? lookupMime(mime) : null;
+  if (!mime || !info || info.category === 'segment' || info.category === 'stream') {
+    return { kind: 'ignore', reason: 'data-mime' };
+  }
+  const extension = info.extension;
+  const tooLarge = candidate.url.length > maxLength;
+  return {
+    ...baseResult(candidate, candidate.url),
+    category: info.category,
+    mime,
+    container: extension,
+    capability: tooLarge ? 'none' : 'direct',
+    unsupported: tooLarge ? unsupported('data-url-too-large') : null,
+    filename: extension ? `${info.category}.${extension}` : info.category,
+    confidence: 2,
+  };
+}
+
+function classifyHttp(candidate: MediaCandidate): ClassificationResult {
+  const best = pickPrimaryVariant(candidate);
+  const url = best?.url ?? candidate.url;
+  const dispositionName = filenameFromContentDisposition(candidate.contentDisposition);
+  const extension =
+    (dispositionName ? extensionOfName(dispositionName) : null) ?? extensionFromUrl(url);
+  const extensionInfo = extension ? lookupExtension(extension) : null;
+  const { mime: hintedMime, codecs } = normalizeMime(candidate.mimeHint);
+  const specificMime = hintedMime && !isGenericMime(hintedMime) ? hintedMime : null;
+  const mimeInfo = specificMime ? lookupMime(specificMime) : null;
+
+  if (specificMime && !mimeInfo) {
+    // A specific non-media type (HTML error page, JSON, script...) is not media.
+    return { kind: 'ignore', reason: 'not-media' };
+  }
+
+  let category: FormatCategory;
+  let protocol: StreamProtocol | null;
+  let mime: string | null;
+  let container: string | null;
+  let confidence: number;
+  let supportedFormat = true;
+
+  if (mimeInfo && specificMime) {
+    category = mimeInfo.category;
+    protocol = mimeInfo.protocol;
+    mime = specificMime;
+    container = mimeInfo.extension ?? extension;
+    confidence = candidate.mimeFromHeader ? 3 : 2;
+    if (category === 'segment' && extensionInfo?.category === 'video') {
+      // .m2ts / .mts recordings share the MPEG-TS MIME type with HLS segments.
+      category = 'video';
+      container = extension;
+    }
+    if (category === 'stream' && !protocol) supportedFormat = false;
+  } else if (extensionInfo && extension) {
+    if (extensionInfo.needsMimeConfirmation)
+      return { kind: 'ignore', reason: 'ambiguous-extension' };
+    category = extensionInfo.category;
+    protocol = extensionInfo.protocol;
+    mime = extensionInfo.mime;
+    container = extension;
+    confidence = 1;
+    supportedFormat = extensionInfo.supported;
+  } else {
+    const elementCategory = candidate.domSource ? ELEMENT_CATEGORY[candidate.domSource] : undefined;
+    if (!elementCategory) return { kind: 'ignore', reason: 'unknown-format' };
+    category = elementCategory;
+    protocol = null;
+    mime = null;
+    container = null;
+    confidence = 0;
+  }
+
+  if (category === 'segment') return { kind: 'segment', url };
+
+  if (candidate.domSource === 'audio' && category === 'video' && confidence < 3) {
+    category = 'audio';
+    mime = mime?.replace(/^video\//, 'audio/') ?? null;
+  }
+  if (candidate.domSource === 'track' && category !== 'subtitle' && confidence < 3) {
+    category = 'subtitle';
+  }
+
+  const scriptFetched =
+    candidate.method === 'network' &&
+    candidate.requestType !== 'media' &&
+    candidate.requestType !== 'object';
+  if (
+    (category === 'video' || category === 'audio') &&
+    scriptFetched &&
+    (candidate.partialResponse || RANGE_QUERY.test(url))
+  ) {
+    return { kind: 'segment', url };
+  }
+
+  const live = candidate.duration === Infinity ? true : null;
+  const base = baseResult(candidate, url);
+  const filename = deriveFilename(dispositionName, url, category, mime);
+  const variants = buildVariants(candidate.variants);
+
+  let capability: Capability = 'direct';
+  let unsupportedInfo: UnsupportedInfo | null = null;
+  let stream: StreamInfo | null = null;
+  if (category === 'stream') {
+    if (supportedFormat && protocol) {
+      capability = 'stream';
+      stream = { protocol, state: 'pending', error: null, analysis: null, observedSegments: 0 };
+    } else {
+      capability = 'none';
+      unsupportedInfo = unsupported('unsupported-stream-format');
+    }
+  }
+
+  return {
+    ...base,
+    category,
+    mime,
+    container,
+    codecs,
+    width: best?.width ?? base.width,
+    height: best ? null : base.height,
+    capability,
+    unsupported: unsupportedInfo,
+    filename,
+    variants,
+    stream,
+    live,
+    confidence,
+  };
+}
+
+function baseResult(candidate: MediaCandidate, url: string): ClassifiedMedia {
+  const duration =
+    candidate.duration != null && Number.isFinite(candidate.duration) && candidate.duration > 0
+      ? candidate.duration
+      : null;
+  return {
+    kind: 'media',
+    key: canonicalKey(url),
+    url,
+    method: candidate.method,
+    domSource: candidate.domSource,
+    category: 'video',
+    mime: null,
+    container: null,
+    codecs: null,
+    width: positiveOrNull(candidate.width),
+    height: positiveOrNull(candidate.height),
+    duration,
+    size: positiveOrNull(candidate.size),
+    capability: 'direct',
+    unsupported: null,
+    thumbnailUrl: safeMediaUrl(candidate.thumbnailUrl),
+    title: cleanText(candidate.title, 200),
+    filename: 'media',
+    variants: [],
+    likelyAd: candidate.adHint || isAdHost(url) || isAdHost(candidate.frameUrl),
+    thumbnailOf:
+      candidate.thumbnailOf && classifyScheme(candidate.thumbnailOf) === 'http'
+        ? candidate.thumbnailOf
+        : null,
+    subtitle: candidate.track
+      ? {
+          kind: cleanText(candidate.track.kind, 40),
+          language: cleanText(candidate.track.language, 40),
+          label: cleanText(candidate.track.label, 120),
+        }
+      : null,
+    stream: null,
+    live: null,
+    frameUrl: candidate.frameUrl,
+    confidence: 0,
+  };
+}
+
+function positiveOrNull(value: number | null): number | null {
+  return value != null && Number.isFinite(value) && value > 0 ? value : null;
+}
+
+function safeMediaUrl(url: string | null): string | null {
+  if (!url) return null;
+  const scheme = classifyScheme(url);
+  return scheme === 'http' || scheme === 'data-media' ? url : null;
+}
+
+function extensionOfName(name: string): string | null {
+  const dot = name.lastIndexOf('.');
+  if (dot <= 0) return null;
+  const extension = name.slice(dot + 1).toLowerCase();
+  return /^[a-z0-9]{1,5}$/.test(extension) ? extension : null;
+}
+
+function deriveFilename(
+  dispositionName: string | null,
+  url: string,
+  category: MediaCategory,
+  mime: string | null,
+): string {
+  let name = cleanText(dispositionName, 180);
+  if (!name) {
+    try {
+      const path = new URL(url).pathname.split(';')[0] ?? '';
+      const segment = path.slice(path.lastIndexOf('/') + 1);
+      let decoded = segment;
+      try {
+        decoded = decodeURIComponent(segment);
+      } catch {
+        // Malformed escapes: keep the raw segment.
+      }
+      name = cleanText(decoded, 180);
+    } catch {
+      name = null;
+    }
+  }
+  if (!name) name = category;
+  const ownExtension = extensionOfName(name);
+  const ownInfo = ownExtension ? lookupExtension(ownExtension) : null;
+  const mimeExtension = mime ? extensionForMime(mime) : null;
+  if (
+    (!ownInfo || ownInfo.needsMimeConfirmation) &&
+    mimeExtension &&
+    mimeExtension !== ownExtension
+  ) {
+    return `${name}.${mimeExtension}`;
+  }
+  return name;
+}
+
+function pickPrimaryVariant(candidate: MediaCandidate): CandidateVariant | null {
+  const usable = candidate.variants.filter((variant) => classifyScheme(variant.url) === 'http');
+  if (usable.length === 0) return null;
+  const withWidth = usable.filter((variant) => variant.width != null);
+  if (withWidth.length > 0) {
+    return withWidth.reduce((best, variant) =>
+      (variant.width ?? 0) > (best.width ?? 0) ? variant : best,
+    );
+  }
+  const withDensity = usable.filter((variant) => variant.density != null);
+  if (withDensity.length > 0) {
+    const densest = withDensity.reduce((best, variant) =>
+      (variant.density ?? 0) > (best.density ?? 0) ? variant : best,
+    );
+    return { ...densest, width: null };
+  }
+  return null;
+}
+
+function buildVariants(variants: CandidateVariant[]): QualityVariant[] {
+  const seen = new Set<string>();
+  const result: QualityVariant[] = [];
+  for (const variant of variants) {
+    const scheme = classifyScheme(variant.url);
+    if ((scheme !== 'http' && scheme !== 'data-media') || seen.has(variant.url)) continue;
+    seen.add(variant.url);
+    const { mime } = normalizeMime(variant.mime);
+    result.push({
+      id: hashString(variant.url),
+      url: variant.url,
+      label:
+        variant.width != null
+          ? `${variant.width}w`
+          : variant.density != null
+            ? `${variant.density}x`
+            : (mime?.split('/')[1]?.toUpperCase() ?? 'Original'),
+      width: variant.width,
+      height: null,
+      bitrate: null,
+      mime,
+      codecs: null,
+    });
+  }
+  return result.sort(
+    (a, b) => (b.width ?? 0) - (a.width ?? 0) || densityOf(b.label) - densityOf(a.label),
+  );
+}
+
+function densityOf(label: string): number {
+  return label.endsWith('x') ? Number.parseFloat(label) || 0 : 0;
+}

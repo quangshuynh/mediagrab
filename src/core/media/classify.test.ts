@@ -1,0 +1,335 @@
+import { describe, expect, it } from 'vitest';
+import { emptyCandidate, type MediaCandidate } from './candidate';
+import { classifyCandidate, type ClassifiedMedia } from './classify';
+
+function candidate(url: string, overrides: Partial<MediaCandidate> = {}): MediaCandidate {
+  return { ...emptyCandidate(url, 'dom'), ...overrides };
+}
+
+function media(result: ReturnType<typeof classifyCandidate>): ClassifiedMedia {
+  if (result.kind !== 'media') throw new Error(`expected media, got ${result.kind}`);
+  return result;
+}
+
+describe('classifyCandidate: direct files', () => {
+  it('classifies an MP4 from a video element', () => {
+    const result = media(
+      classifyCandidate(
+        candidate('https://cdn.example.com/clips/Intro.mp4', { domSource: 'video' }),
+      ),
+    );
+    expect(result).toMatchObject({
+      category: 'video',
+      mime: 'video/mp4',
+      container: 'mp4',
+      capability: 'direct',
+      unsupported: null,
+      filename: 'Intro.mp4',
+    });
+  });
+
+  it.each([
+    ['https://x.test/a.webm', 'video', 'webm'],
+    ['https://x.test/a.mov', 'video', 'mov'],
+    ['https://x.test/a.mkv', 'video', 'mkv'],
+    ['https://x.test/a.avi', 'video', 'avi'],
+    ['https://x.test/a.mpeg', 'video', 'mpeg'],
+    ['https://x.test/a.mp3', 'audio', 'mp3'],
+    ['https://x.test/a.wav', 'audio', 'wav'],
+    ['https://x.test/a.flac', 'audio', 'flac'],
+    ['https://x.test/a.opus', 'audio', 'opus'],
+    ['https://x.test/a.m4a', 'audio', 'm4a'],
+    ['https://x.test/a.ogg', 'audio', 'ogg'],
+    ['https://x.test/a.aac', 'audio', 'aac'],
+    ['https://x.test/a.jpeg', 'image', 'jpeg'],
+    ['https://x.test/a.png', 'image', 'png'],
+    ['https://x.test/a.webp', 'image', 'webp'],
+    ['https://x.test/a.avif', 'image', 'avif'],
+    ['https://x.test/a.gif', 'image', 'gif'],
+    ['https://x.test/a.svg', 'image', 'svg'],
+    ['https://x.test/a.bmp', 'image', 'bmp'],
+    ['https://x.test/a.ico', 'image', 'ico'],
+    ['https://x.test/a.vtt', 'subtitle', 'vtt'],
+    ['https://x.test/a.srt', 'subtitle', 'srt'],
+    ['https://x.test/a.ttml', 'subtitle', 'ttml'],
+  ])('%s is %s (%s)', (url, category, container) => {
+    expect(media(classifyCandidate(candidate(url, { domSource: 'link' })))).toMatchObject({
+      category,
+      container,
+      capability: 'direct',
+    });
+  });
+
+  it('prefers a response Content-Type over the URL extension', () => {
+    const result = media(
+      classifyCandidate(
+        candidate('https://x.test/stream.php?id=4', {
+          method: 'network',
+          mimeHint: 'audio/mpeg',
+          mimeFromHeader: true,
+          requestType: 'media',
+        }),
+      ),
+    );
+    expect(result).toMatchObject({
+      category: 'audio',
+      container: 'mp3',
+      filename: 'stream.php.mp3',
+    });
+  });
+
+  it('falls back to the extension when the server sends a generic type', () => {
+    const result = media(
+      classifyCandidate(
+        candidate('https://x.test/movie.mkv', {
+          method: 'network',
+          mimeHint: 'application/octet-stream',
+          mimeFromHeader: true,
+          requestType: 'media',
+        }),
+      ),
+    );
+    expect(result.category).toBe('video');
+    expect(result.mime).toBe('video/x-matroska');
+  });
+
+  it('uses the Content-Disposition filename', () => {
+    const result = media(
+      classifyCandidate(
+        candidate('https://x.test/download?id=9', {
+          method: 'network',
+          mimeHint: 'video/mp4',
+          mimeFromHeader: true,
+          contentDisposition: 'attachment; filename="Holiday 2026.mp4"',
+          requestType: 'media',
+        }),
+      ),
+    );
+    expect(result.filename).toBe('Holiday 2026.mp4');
+  });
+
+  it('treats an MP4 inside an audio element as audio', () => {
+    expect(
+      media(classifyCandidate(candidate('https://x.test/podcast.mp4', { domSource: 'audio' })))
+        .category,
+    ).toBe('audio');
+  });
+
+  it('treats track sources as subtitles even without an extension', () => {
+    const result = media(
+      classifyCandidate(
+        candidate('https://x.test/captions?lang=en', {
+          domSource: 'track',
+          track: { kind: 'subtitles', language: 'en', label: 'English' },
+        }),
+      ),
+    );
+    expect(result.category).toBe('subtitle');
+    expect(result.subtitle).toEqual({ kind: 'subtitles', language: 'en', label: 'English' });
+  });
+
+  it('infers images from img elements when the URL has no extension', () => {
+    expect(
+      media(classifyCandidate(candidate('https://x.test/render?photo=1', { domSource: 'img' })))
+        .category,
+    ).toBe('image');
+  });
+
+  it('records exact sizes but never invents them', () => {
+    expect(media(classifyCandidate(candidate('https://x.test/a.mp4'))).size).toBeNull();
+    expect(
+      media(classifyCandidate(candidate('https://x.test/a.mp4', { size: 1048576 }))).size,
+    ).toBe(1048576);
+  });
+
+  it('marks infinite durations as live and does not store them as a duration', () => {
+    const result = media(
+      classifyCandidate(
+        candidate('https://x.test/live.mp4', { domSource: 'video', duration: Infinity }),
+      ),
+    );
+    expect(result.live).toBe(true);
+    expect(result.duration).toBeNull();
+  });
+
+  it('chooses the widest srcset variant as the downloadable image', () => {
+    const result = media(
+      classifyCandidate(
+        candidate('https://x.test/photo-480.jpg', {
+          domSource: 'img',
+          variants: [
+            { url: 'https://x.test/photo-480.jpg', width: 480, density: null, mime: null },
+            { url: 'https://x.test/photo-1920.jpg', width: 1920, density: null, mime: null },
+            { url: 'https://x.test/photo-960.jpg', width: 960, density: null, mime: null },
+          ],
+        }),
+      ),
+    );
+    expect(result.url).toBe('https://x.test/photo-1920.jpg');
+    expect(result.variants.map((variant) => variant.label)).toEqual(['1920w', '960w', '480w']);
+  });
+});
+
+describe('classifyCandidate: rejection and non-media', () => {
+  it.each([
+    'javascript:alert(1)',
+    'chrome://settings',
+    'file:///C:/a.mp4',
+    'data:text/html,<b>x</b>',
+  ])('ignores %s', (url) => {
+    expect(classifyCandidate(candidate(url, { domSource: 'video' })).kind).toBe('ignore');
+  });
+
+  it('ignores responses whose specific MIME type is not media', () => {
+    expect(
+      classifyCandidate(
+        candidate('https://x.test/a.mp4', {
+          method: 'network',
+          mimeHint: 'text/html; charset=utf-8',
+          mimeFromHeader: true,
+        }),
+      ).kind,
+    ).toBe('ignore');
+  });
+
+  it('does not treat .ts links (TypeScript) as video', () => {
+    expect(
+      classifyCandidate(candidate('https://x.test/src/index.ts', { domSource: 'link' })).kind,
+    ).toBe('ignore');
+  });
+
+  it('ignores links without any media evidence', () => {
+    expect(classifyCandidate(candidate('https://x.test/about', { domSource: 'link' })).kind).toBe(
+      'ignore',
+    );
+  });
+});
+
+describe('classifyCandidate: unsupported media stays visible but not downloadable', () => {
+  it('marks Media Source (blob:) playback as unsupported', () => {
+    const result = media(
+      classifyCandidate(
+        candidate('blob:https://x.test/0f7c1f42-7a4f-4a10-9b2f-0d6d5b0e1c55', {
+          domSource: 'video',
+        }),
+      ),
+    );
+    expect(result.capability).toBe('none');
+    expect(result.unsupported?.code).toBe('blob-url');
+  });
+
+  it('marks Smooth Streaming and HDS manifests as unsupported stream formats', () => {
+    const result = media(classifyCandidate(candidate('https://x.test/live/manifest.f4m')));
+    expect(result.category).toBe('stream');
+    expect(result.capability).toBe('none');
+    expect(result.unsupported?.code).toBe('unsupported-stream-format');
+  });
+
+  it('accepts small media data URLs and rejects oversized ones', () => {
+    const small = media(
+      classifyCandidate(candidate('data:image/png;base64,iVBORw0KGgo=', { domSource: 'img' })),
+    );
+    expect(small).toMatchObject({ category: 'image', capability: 'direct', filename: 'image.png' });
+
+    const huge = media(
+      classifyCandidate(
+        candidate(`data:image/png;base64,${'A'.repeat(64)}`, { domSource: 'img' }),
+        { maxDataUrlLength: 32 },
+      ),
+    );
+    expect(huge.capability).toBe('none');
+    expect(huge.unsupported?.code).toBe('data-url-too-large');
+  });
+});
+
+describe('classifyCandidate: streams and segments', () => {
+  it('recognises HLS manifests by MIME type', () => {
+    const result = media(
+      classifyCandidate(
+        candidate('https://x.test/master', {
+          method: 'network',
+          mimeHint: 'application/vnd.apple.mpegurl',
+          mimeFromHeader: true,
+          requestType: 'xmlhttprequest',
+        }),
+      ),
+    );
+    expect(result).toMatchObject({ category: 'stream', capability: 'stream', container: 'm3u8' });
+    expect(result.stream).toMatchObject({ protocol: 'hls', state: 'pending' });
+  });
+
+  it('recognises DASH manifests by extension', () => {
+    const result = media(classifyCandidate(candidate('https://x.test/vod/manifest.mpd')));
+    expect(result.stream?.protocol).toBe('dash');
+  });
+
+  it('classifies transport-stream responses as segments, not videos', () => {
+    expect(
+      classifyCandidate(
+        candidate('https://x.test/hls/seg-00012.ts', {
+          method: 'network',
+          mimeHint: 'video/mp2t',
+          mimeFromHeader: true,
+          requestType: 'xmlhttprequest',
+        }),
+      ).kind,
+    ).toBe('segment');
+  });
+
+  it('classifies fMP4 fragments as segments', () => {
+    expect(
+      classifyCandidate(
+        candidate('https://x.test/dash/chunk-5.m4s', {
+          method: 'network',
+          requestType: 'xmlhttprequest',
+        }),
+      ).kind,
+    ).toBe('segment');
+  });
+
+  it('classifies partial MP4 responses fetched by scripts as player segments', () => {
+    expect(
+      classifyCandidate(
+        candidate('https://x.test/videoplayback?itag=1&range=0-50000', {
+          method: 'network',
+          mimeHint: 'video/mp4',
+          mimeFromHeader: true,
+          requestType: 'xmlhttprequest',
+          partialResponse: true,
+        }),
+      ).kind,
+    ).toBe('segment');
+  });
+
+  it('keeps partial responses requested by media elements as direct files', () => {
+    expect(
+      classifyCandidate(
+        candidate('https://x.test/movie.mp4', {
+          method: 'network',
+          mimeHint: 'video/mp4',
+          mimeFromHeader: true,
+          requestType: 'media',
+          partialResponse: true,
+        }),
+      ).kind,
+    ).toBe('media');
+  });
+});
+
+describe('classifyCandidate: advertisements', () => {
+  it('flags media served from known ad networks', () => {
+    expect(
+      media(classifyCandidate(candidate('https://s0.2mdn.net/videoplayback/ad.mp4'))).likelyAd,
+    ).toBe(true);
+  });
+
+  it('flags media inside ad-like containers', () => {
+    expect(
+      media(classifyCandidate(candidate('https://x.test/promo.mp4', { adHint: true }))).likelyAd,
+    ).toBe(true);
+  });
+
+  it('does not flag ordinary media', () => {
+    expect(media(classifyCandidate(candidate('https://x.test/clip.mp4'))).likelyAd).toBe(false);
+  });
+});
