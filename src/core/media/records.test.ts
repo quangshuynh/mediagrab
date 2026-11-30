@@ -1,0 +1,162 @@
+import { describe, expect, it } from 'vitest';
+import { emptyCandidate, type MediaCandidate } from './candidate';
+import { classifyCandidate, type ClassifiedMedia } from './classify';
+import { createRecord, mergeRecord, recordId } from './records';
+
+const page = {
+  tabId: 7,
+  pageKey: 'doc-1',
+  pageUrl: 'https://site.test/watch',
+  pageTitle: 'Watch',
+};
+
+function classify(url: string, overrides: Partial<MediaCandidate> = {}): ClassifiedMedia {
+  const result = classifyCandidate({ ...emptyCandidate(url, 'dom'), ...overrides });
+  if (result.kind !== 'media') throw new Error('expected media');
+  return result;
+}
+
+describe('recordId', () => {
+  it('is stable for the same tab and key and differs between tabs', () => {
+    expect(recordId(1, 'https://a.test/x.mp4')).toBe(recordId(1, 'https://a.test/x.mp4'));
+    expect(recordId(1, 'https://a.test/x.mp4')).not.toBe(recordId(2, 'https://a.test/x.mp4'));
+  });
+});
+
+describe('createRecord', () => {
+  it('copies page context and classification into a new record', () => {
+    const record = createRecord(classify('https://cdn.test/a.mp4', { domSource: 'video' }), {
+      ...page,
+      now: 1000,
+    });
+    expect(record).toMatchObject({
+      tabId: 7,
+      pageKey: 'doc-1',
+      pageUrl: 'https://site.test/watch',
+      category: 'video',
+      methods: ['dom'],
+      domSources: ['video'],
+      detectedAt: 1000,
+      lastSeenAt: 1000,
+      hidden: false,
+      sizeIsEstimate: false,
+    });
+  });
+});
+
+describe('mergeRecord', () => {
+  const base = () =>
+    createRecord(classify('https://cdn.test/a.mp4', { domSource: 'video', width: 640 }), {
+      ...page,
+      now: 1000,
+    });
+
+  it('unions detection methods and keeps the first detection time', () => {
+    const merged = mergeRecord(
+      base(),
+      classify('https://cdn.test/a.mp4', {
+        method: 'network',
+        mimeHint: 'video/mp4',
+        mimeFromHeader: true,
+        requestType: 'media',
+      }),
+      5000,
+    );
+    expect(merged.methods).toEqual(['dom', 'network']);
+    expect(merged.detectedAt).toBe(1000);
+    expect(merged.lastSeenAt).toBe(5000);
+  });
+
+  it('never replaces known values with unknown ones', () => {
+    const withSize = mergeRecord(
+      base(),
+      classify('https://cdn.test/a.mp4', { method: 'network', size: 2048, requestType: 'media' }),
+      2000,
+    );
+    const merged = mergeRecord(withSize, classify('https://cdn.test/a.mp4'), 3000);
+    expect(merged.size).toBe(2048);
+    expect(merged.width).toBe(640);
+  });
+
+  it('lets stronger evidence correct the category', () => {
+    const merged = mergeRecord(
+      base(),
+      classify('https://cdn.test/a.mp4', {
+        method: 'network',
+        mimeHint: 'audio/mp4',
+        mimeFromHeader: true,
+        requestType: 'media',
+      }),
+      2000,
+    );
+    expect(merged.category).toBe('audio');
+    expect(merged.mime).toBe('audio/mp4');
+  });
+
+  it('does not let weaker evidence override stronger evidence', () => {
+    const fromHeader = createRecord(
+      classify('https://cdn.test/song', {
+        method: 'network',
+        mimeHint: 'audio/mpeg',
+        mimeFromHeader: true,
+        requestType: 'media',
+      }),
+      { ...page, now: 1 },
+    );
+    const merged = mergeRecord(
+      fromHeader,
+      classify('https://cdn.test/song', { domSource: 'video' }),
+      2,
+    );
+    expect(merged.category).toBe('audio');
+  });
+
+  it('takes newly observed dimensions and duration', () => {
+    const merged = mergeRecord(
+      base(),
+      classify('https://cdn.test/a.mp4', {
+        domSource: 'video',
+        width: 1920,
+        height: 1080,
+        duration: 12.5,
+      }),
+      2000,
+    );
+    expect(merged).toMatchObject({ width: 1920, height: 1080, duration: 12.5 });
+  });
+
+  it('keeps the user hiding an item across later detections', () => {
+    const hidden = { ...base(), hidden: true };
+    expect(mergeRecord(hidden, classify('https://cdn.test/a.mp4'), 2000).hidden).toBe(true);
+  });
+
+  it('marks a record as an ad if any observation says so', () => {
+    const merged = mergeRecord(base(), classify('https://cdn.test/a.mp4', { adHint: true }), 2000);
+    expect(merged.likelyAd).toBe(true);
+  });
+
+  it('unions quality variants by URL', () => {
+    const first = createRecord(
+      classify('https://cdn.test/p-480.jpg', {
+        domSource: 'img',
+        variants: [{ url: 'https://cdn.test/p-480.jpg', width: 480, density: null, mime: null }],
+      }),
+      { ...page, now: 1 },
+    );
+    const merged = mergeRecord(
+      first,
+      classify('https://cdn.test/p-480.jpg', {
+        domSource: 'img',
+        variants: [
+          { url: 'https://cdn.test/p-480.jpg', width: 480, density: null, mime: null },
+          { url: 'https://cdn.test/p-960.jpg', width: 960, density: null, mime: null },
+        ],
+      }),
+      2,
+    );
+    expect(merged.variants.map((variant) => variant.url)).toEqual([
+      'https://cdn.test/p-960.jpg',
+      'https://cdn.test/p-480.jpg',
+    ]);
+  });
+});

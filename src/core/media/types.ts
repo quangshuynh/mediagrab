@@ -81,6 +81,8 @@ export interface StreamRendition {
   hasMuxedAudio: boolean;
   audioGroupId: string | null;
   estimatedSize: number | null;
+  /** Marked as the default rendition by the manifest. */
+  isDefault: boolean;
 }
 
 export interface StreamAnalysis {
