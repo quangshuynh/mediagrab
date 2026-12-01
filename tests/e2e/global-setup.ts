@@ -4,5 +4,5 @@ import { execSync } from 'node:child_process';
 export default function globalSetup(): void {
   if (process.env.SKIP_BUILD === '1') return;
   execSync('npx wxt build', { stdio: 'inherit' });
-  execSync('npx wxt build --mode e2e', { stdio: 'inherit' });
+  execSync('node scripts/build-test-extension.mjs', { stdio: 'inherit' });
 }

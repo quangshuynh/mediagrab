@@ -1,6 +1,8 @@
 import tailwindcss from '@tailwindcss/vite';
 import { defineConfig } from 'wxt';
 
+const TEST_BUILD = process.env.MEDIAGRAB_E2E === '1';
+
 /**
  * MediaGrab build configuration.
  *
@@ -17,16 +19,19 @@ export default defineConfig({
   modules: ['@wxt-dev/module-react'],
   imports: false,
   manifestVersion: 3,
+  // The end-to-end test build (MEDIAGRAB_E2E=1, see scripts/build-test-extension.mjs)
+  // is a normal production build in its own folder; only its manifest differs.
+  ...(TEST_BUILD ? { outDirTemplate: '{{browser}}-mv{{manifestVersion}}-e2e' } : {}),
   vite: () => ({
     plugins: [tailwindcss()],
     build: {
-      // Extension code is loaded from disk; source maps help debugging without
-      // shipping anything remote.
+      // Packages ship without source maps; the bundled code is minified but
+      // not obfuscated, so reviewers can read what runs.
       sourcemap: false,
       chunkSizeWarningLimit: 900,
     },
   }),
-  manifest: ({ mode }) => ({
+  manifest: () => ({
     name: 'MediaGrab',
     short_name: 'MediaGrab',
     description:
@@ -35,9 +40,9 @@ export default defineConfig({
     permissions: ['storage', 'downloads', 'activeTab', 'scripting', 'webRequest', 'offscreen'],
     optional_permissions: ['notifications'],
     optional_host_permissions: ['http://*/*', 'https://*/*'],
-    // End-to-end test builds (`wxt build --mode e2e`) start with access to the local
-    // fixture servers only, because automated browsers cannot answer permission prompts.
-    ...(mode === 'e2e' ? { host_permissions: ['http://127.0.0.1/*', 'http://localhost/*'] } : {}),
+    // The end-to-end test build starts with access to the local fixture servers only,
+    // because automated browsers cannot answer permission prompts.
+    ...(TEST_BUILD ? { host_permissions: ['http://127.0.0.1/*', 'http://localhost/*'] } : {}),
     action: {
       default_title: 'MediaGrab',
     },

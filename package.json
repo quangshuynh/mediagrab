@@ -33,7 +33,7 @@
     "icons:generate": "node scripts/generate-icons.mjs",
     "fixtures:serve": "node tests/server/serve.mjs",
     "check": "npm run typecheck && npm run lint && npm run format:check && npm run test",
-    "build:test-extensions": "wxt build && wxt build --mode e2e",
+    "build:test-extensions": "wxt build && node scripts/build-test-extension.mjs",
     "screenshots": "playwright test --project=screenshots"
   },
   "dependencies": {

@@ -1,4 +1,26 @@
-import { expect, SITE, test } from './harness';
+import { readFileSync } from 'node:fs';
+import { join, relative } from 'node:path';
+import { expect, listFiles, sha256, SITE, test } from './harness';
+
+test('the test build is the shipped build plus access to the fixture servers', () => {
+  const shipped = '.output/chrome-mv3';
+  const tested = '.output/chrome-mv3-e2e';
+  const filesIn = (dir: string) => listFiles(dir).map((path) => relative(dir, path));
+  const files = filesIn(shipped);
+  expect(files.length).toBeGreaterThan(10);
+  expect(filesIn(tested).sort()).toEqual([...files].sort());
+  for (const file of files.filter((name) => name !== 'manifest.json')) {
+    expect(sha256(readFileSync(join(tested, file))), file).toBe(
+      sha256(readFileSync(join(shipped, file))),
+    );
+  }
+  const manifest = (dir: string) =>
+    JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8')) as Record<string, unknown>;
+  expect(manifest(tested)).toEqual({
+    ...manifest(shipped),
+    host_permissions: ['http://127.0.0.1/*', 'http://localhost/*'],
+  });
+});
 
 test.describe('installation (shipped build)', () => {
   test.use({ build: 'standard' });
