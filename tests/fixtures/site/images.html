@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Image fixtures · MediaGrab</title><link rel="stylesheet" href="/assets/site.css"></head>
+<body>
+<header><h1>Image fixtures</h1><p>Formats, responsive images, lazy loading and linked thumbnails.</p></header>
+<main>
+<section><h2>Formats</h2><div class="grid">
+<figure><img src="/media/images/pattern.png" alt="Pattern (PNG)" width="200"><figcaption>PNG</figcaption></figure>
+<figure><img src="/media/images/pattern.webp" alt="Pattern (WebP)" width="200"><figcaption>WebP</figcaption></figure>
+<figure><img src="/media/images/pattern.avif" alt="Pattern (AVIF)" width="200"><figcaption>AVIF</figcaption></figure>
+<figure><img src="/media/images/pattern.bmp" alt="Pattern (BMP)" width="200"><figcaption>BMP</figcaption></figure>
+<figure><img src="/media/images/animated.gif" alt="Animated GIF" width="200"><figcaption>GIF</figcaption></figure>
+<figure><img src="/media/images/vector.svg" alt="Vector (SVG)" width="200"><figcaption>SVG</figcaption></figure>
+</div></section>
+<section><h2>Responsive srcset and picture</h2><div class="grid">
+<figure><img src="/media/images/photo-320.jpg" srcset="/media/images/photo-320.jpg 320w, /media/images/photo-640.jpg 640w, /media/images/photo-1280.jpg 1280w" sizes="220px" alt="Responsive photo"><figcaption>srcset (320w–1280w)</figcaption></figure>
+<figure><picture><source type="image/avif" srcset="/media/images/pattern.avif 400w"><source type="image/webp" srcset="/media/images/pattern.webp 400w"><img src="/media/images/pattern.png" alt="Picture element"></picture><figcaption>picture (AVIF/WebP/PNG)</figcaption></figure>
+</div></section>
+<section><h2>Linked thumbnail and lazy image</h2><div class="grid">
+<figure><a href="/media/images/photo-1280.jpg"><img src="/media/images/thumb-160.jpg" alt="Thumbnail linking to the full photo"></a><figcaption>Thumbnail → full size</figcaption></figure>
+<figure><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-src="/media/images/photo-640.jpg" alt="Lazy loaded photo" width="220"><figcaption>Lazy (data-src)</figcaption></figure>
+</div></section>
+<section><h2>Small images that should be filtered</h2>
+<img src="/media/images/pixel.gif" alt="" width="1" height="1"> <img src="/media/images/favicon.ico" alt="Icon" width="32">
+<p class="note">A 1×1 tracking pixel and a 64×64 icon.</p></section>
+</main>
+</body>
+</html>

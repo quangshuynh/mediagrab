@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Video fixtures · MediaGrab</title><link rel="stylesheet" href="/assets/site.css"></head>
+<body>
+<header><h1>Video fixtures</h1><p>Test pattern clips encoded in several containers.</p></header>
+<main>
+<section><h2>Progressive MP4 with poster</h2>
+<figure><video id="main-video" src="/media/video/sample.mp4" poster="/media/video/poster.jpg" controls preload="metadata" width="480" title="Test pattern (MP4)"></video>
+<figcaption>Test pattern with a 440 Hz tone, 3 seconds.</figcaption></figure></section>
+<section><h2>Multiple sources and subtitle tracks</h2>
+<video id="multi-source" controls preload="metadata" width="480">
+<source src="/media/video/sample.webm" type="video/webm">
+<source src="/media/video/sample.mp4" type="video/mp4">
+<track kind="subtitles" src="/media/subtitles/captions-en.vtt" srclang="en" label="English" default>
+<track kind="captions" src="/media/subtitles/captions-de.vtt" srclang="de" label="Deutsch">
+</video></section>
+<section><h2>Direct links</h2><ul>
+<li><a href="/media/video/sample.mov">QuickTime (MOV)</a></li>
+<li><a href="/media/video/sample.mkv">Matroska (MKV)</a></li>
+<li><a href="/media/subtitles/captions.srt">Subtitles (SRT)</a></li>
+<li><a href="/media/subtitles/captions.ttml">Subtitles (TTML)</a></li>
+</ul></section>
+</main>
+</body>
+</html>

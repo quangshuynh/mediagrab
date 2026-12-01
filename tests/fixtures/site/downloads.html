@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Download tests · MediaGrab</title><link rel="stylesheet" href="/assets/site.css"></head>
+<body>
+<header><h1>Download tests</h1><p>Large, throttled, interrupted and refused downloads.</p></header>
+<main>
+<section><h2>Links</h2><ul>
+<li><a href="/media/video/sample.mp4">Small MP4 (valid media)</a></li>
+<li><a href="/generated/large-sample.mp4?bytes=33554432&amp;rate=4194304">32 MiB generated file, throttled to 4 MiB/s</a></li>
+<li><a href="/flaky/media/video/sample.webm">WebM over a connection that drops once</a></li>
+<li><a href="/forbidden/media/video/sample.mkv">Refused download (403)</a></li>
+</ul></section>
+</main>
+</body>
+</html>

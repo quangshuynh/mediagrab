@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Dynamic media · MediaGrab</title><link rel="stylesheet" href="/assets/site.css"></head>
+<body>
+<header><h1>Dynamic media</h1><p>Media inserted by script after the page loads.</p></header>
+<main>
+<section><h2>Inserted content</h2><div id="slot" class="grid"></div>
+<p><button id="add-video" type="button">Insert another video</button> <button id="add-audio" type="button">Insert audio</button></p>
+<p class="note">A video is inserted after 600&nbsp;ms and an image after 1.2&nbsp;s automatically.</p></section>
+</main>
+<script>
+  const slot = document.getElementById('slot');
+  function addVideo(src) {
+    const video = document.createElement('video');
+    video.src = src;
+    video.controls = true;
+    video.preload = 'metadata';
+    video.width = 240;
+    slot.append(video);
+  }
+  setTimeout(() => addVideo('/media/video/sample.webm'), 600);
+  setTimeout(() => {
+    const image = document.createElement('img');
+    image.src = '/media/images/photo-640.jpg';
+    image.alt = 'Inserted photo';
+    image.width = 240;
+    slot.append(image);
+  }, 1200);
+  document.getElementById('add-video').addEventListener('click', () => addVideo('/media/video/sample.mov'));
+  document.getElementById('add-audio').addEventListener('click', () => {
+    const audio = document.createElement('audio');
+    audio.src = '/media/audio/tone.flac';
+    audio.controls = true;
+    slot.append(audio);
+  });
+</script>
+</body>
+</html>

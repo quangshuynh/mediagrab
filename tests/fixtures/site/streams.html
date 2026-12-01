@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Streaming fixtures · MediaGrab</title><link rel="stylesheet" href="/assets/site.css"></head>
+<body>
+<header><h1>Streaming fixtures</h1><p>Unencrypted HLS and DASH video-on-demand.</p></header>
+<main>
+<section><h2>Manifests</h2><ul>
+<li><a href="/media/hls/ts/master.m3u8">HLS (MPEG-TS, two qualities)</a></li>
+<li><a href="/media/hls/fmp4/master.m3u8">HLS (fragmented MP4, separate audio)</a></li>
+<li><a href="/media/dash/manifest.mpd">DASH (separate video and audio)</a></li>
+</ul>
+<p class="note">This page also requests two manifests with fetch(), the way web players do.</p></section>
+</main>
+<script>
+  for (const url of ['/media/hls/ts/master.m3u8', '/media/dash/manifest.mpd']) {
+    fetch(url).catch(() => undefined);
+  }
+</script>
+</body>
+</html>
