@@ -28,6 +28,8 @@ export interface HistoryEntry {
   createdAt: number;
   finishedAt: number;
   error: string | null;
+  /** Lets the history open the file in its folder while the browser still knows it. */
+  browserDownloadId: number | null;
 }
 
 function splitName(filename: string): { stem: string; extension: string | null } {
@@ -128,6 +130,7 @@ export function historyEntryFromJob(job: DownloadJob): HistoryEntry {
     createdAt: job.createdAt,
     finishedAt: job.finishedAt ?? job.createdAt,
     error: job.error,
+    browserDownloadId: job.browserDownloadIds.at(-1) ?? null,
   };
 }
 
