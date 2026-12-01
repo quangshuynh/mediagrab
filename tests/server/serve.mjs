@@ -4,7 +4,9 @@
  *
  * Serves tests/fixtures/site with Range support, plus test routes:
  *   /generated/<name>?bytes=N[&rate=B]   deterministic bytes (see generatedByte), optional bytes/s limit
- *   /flaky/<path>[?key=K]                first request is cut off mid-transfer, later ones succeed
+ *   /flaky/<path>[?key=K][&resumable=0][&mode=error]
+ *                                        first request is cut off mid-transfer (optionally without range
+ *                                        support) or, with mode=error, answered with 503; later ones succeed
  *   /forbidden/<path>                    always 403
  *   /redirect/<path>                     302 to /<path>
  *   /__log, /__reset                     request log for assertions, state reset
@@ -127,7 +129,12 @@ export function createFixtureServer({ name = 'site' } = {}) {
     response.end();
   }
 
-  function sendFile(request, response, absolute, { cutAfterFraction = null } = {}) {
+  function sendFile(
+    request,
+    response,
+    absolute,
+    { cutAfterFraction = null, resumable = true } = {},
+  ) {
     const stats = statSync(absolute);
     const size = stats.size;
     const range = parseRange(request.headers.range, size);
@@ -141,9 +148,14 @@ export function createFixtureServer({ name = 'site' } = {}) {
     response.writeHead(range ? 206 : 200, {
       'Content-Type': MIME[extname(absolute).toLowerCase()] ?? 'application/octet-stream',
       'Content-Length': String(end - start + 1),
-      'Accept-Ranges': 'bytes',
-      ETag: `"${size}-${stats.mtimeMs.toFixed(0)}"`,
-      'Last-Modified': stats.mtime.toUTCString(),
+      // Without range support and validators the browser cannot resume by itself.
+      ...(resumable
+        ? {
+            'Accept-Ranges': 'bytes',
+            ETag: `"${size}-${stats.mtimeMs.toFixed(0)}"`,
+            'Last-Modified': stats.mtime.toUTCString(),
+          }
+        : { 'Accept-Ranges': 'none' }),
       'Access-Control-Allow-Origin': '*',
       'Cache-Control': 'no-cache',
       ...(range ? { 'Content-Range': `bytes ${start}-${end}/${size}` } : {}),
@@ -207,12 +219,20 @@ export function createFixtureServer({ name = 'site' } = {}) {
 
     let pathname = url.pathname;
     let cutAfterFraction = null;
+    let resumable = true;
     if (pathname.startsWith('/flaky/')) {
       pathname = pathname.slice('/flaky'.length);
       const key = `${pathname}?${url.searchParams.get('key') ?? ''}`;
       if (!flakyServed.has(key) && !request.headers.range) {
         flakyServed.add(key);
+        if (url.searchParams.get('mode') === 'error') {
+          // A transient server error at the start, which browsers do not retry by themselves.
+          response.writeHead(503, { 'Content-Type': 'text/plain', 'Retry-After': '1' });
+          response.end('Service temporarily unavailable');
+          return;
+        }
         cutAfterFraction = 0.4;
+        resumable = url.searchParams.get('resumable') !== '0';
       }
     }
     if (pathname.endsWith('/')) pathname += 'index.html';
@@ -222,7 +242,7 @@ export function createFixtureServer({ name = 'site' } = {}) {
       response.end('Not found');
       return;
     }
-    sendFile(request, response, absolute, { cutAfterFraction });
+    sendFile(request, response, absolute, { cutAfterFraction, resumable });
   });
   return { server, log };
 }

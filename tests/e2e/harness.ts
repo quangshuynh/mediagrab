@@ -9,6 +9,7 @@ import {
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
+  appendFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -99,7 +100,9 @@ export class ExtensionSession {
       throw new Error(`Build ${extensionPath} is missing. Run "npm run build:test-extensions".`);
     }
     const profileDir = mkdtempSync(join(tmpdir(), 'mediagrab-e2e-'));
-    const downloadsDir = join(profileDir, 'Downloads');
+    // Outside the profile: Chrome treats its own profile directory as a sensitive
+    // download location and would ask where to save instead.
+    const downloadsDir = mkdtempSync(join(tmpdir(), 'mediagrab-downloads-'));
     mkdirSync(downloadsDir, { recursive: true });
     mkdirSync(join(profileDir, 'Default'), { recursive: true });
     writeFileSync(
@@ -119,19 +122,42 @@ export class ExtensionSession {
       '--enable-unsafe-extension-debugging',
       `--disable-extensions-except=${extensionPath}`,
       `--load-extension=${extensionPath}`,
-      '--no-first-run',
-      '--no-default-browser-check',
+      // Unbranded Chromium otherwise enables its *testing* field-trial config, a set of
+      // experiments real Chrome users do not run together. One of them stalls the first
+      // chrome.downloads.download() call of a session indefinitely.
+      '--disable-field-trial-config',
+      // Quiet, deterministic browser: no background traffic, updates or component apps.
       '--disable-background-networking',
       '--disable-component-update',
-      '--disable-sync',
+      '--disable-component-extensions-with-background-pages',
+      '--disable-default-apps',
+      '--disable-features=OptimizationHints,NetworkTimeServiceQuerying,PreconnectToSearch,TcpPortRandomizationWin,Translate',
+      '--disable-breakpad',
+      '--metrics-recording-only',
+      '--no-service-autorun',
+      '--disable-search-engine-choice-screen',
       '--password-store=basic',
       '--use-mock-keychain',
+      // Background tabs keep normal timer behaviour so detection timing is predictable.
+      '--disable-background-timer-throttling',
+      '--disable-backgrounding-occluded-windows',
+      '--disable-renderer-backgrounding',
+      '--no-first-run',
+      '--no-default-browser-check',
       '--window-size=1280,900',
       ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
       ...(process.env.HEADED ? [] : ['--headless=new']),
       'about:blank',
     ];
-    const child = spawn(chromium.executablePath(), args, { stdio: 'ignore' });
+    // CHROME_LOG=<file> captures Chromium's internal logs for debugging test failures.
+    const chromeLog = process.env.CHROME_LOG;
+    if (chromeLog) {
+      args.unshift('--enable-logging=stderr', '--v=1', '--vmodule=*download*=2,*extension*=1');
+    }
+    const child = spawn(chromium.executablePath(), args, {
+      stdio: chromeLog ? ['ignore', 'ignore', 'pipe'] : 'ignore',
+    });
+    if (chromeLog) child.stderr?.on('data', (chunk: Buffer) => appendFileSync(chromeLog, chunk));
     const portFile = join(profileDir, 'DevToolsActivePort');
     await until(
       () => Promise.resolve(existsSync(portFile) && readFileSync(portFile, 'utf8').includes('\n')),
