@@ -28,13 +28,16 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
-    "test:e2e": "playwright test",
+    "test:e2e": "playwright test --project=e2e",
     "fixtures:generate": "node scripts/generate-fixtures.mjs",
     "icons:generate": "node scripts/generate-icons.mjs",
     "fixtures:serve": "node tests/server/serve.mjs",
-    "check": "npm run typecheck && npm run lint && npm run format:check && npm run test"
+    "check": "npm run typecheck && npm run lint && npm run format:check && npm run test",
+    "build:test-extensions": "wxt build && wxt build --mode e2e",
+    "screenshots": "playwright test --project=screenshots"
   },
   "dependencies": {
+    "@fontsource-variable/ibm-plex-sans": "^5.3.0",
     "idb": "^8.0.4",
     "lucide-react": "^1.84.0",
     "react": "^19.3.1",
