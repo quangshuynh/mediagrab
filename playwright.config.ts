@@ -25,5 +25,7 @@ export default defineConfig({
   projects: [
     { name: 'e2e', testIgnore: /screenshots\.spec\.ts/ },
     { name: 'screenshots', testMatch: /screenshots\.spec\.ts/ },
+    // Measurements, not pass/fail checks: run alone with `npm run perf`.
+    { name: 'perf', testDir: 'tests/perf' },
   ],
 });
