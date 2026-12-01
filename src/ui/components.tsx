@@ -124,7 +124,8 @@ export function Switch({
       >
         <span
           className={cx(
-            'absolute top-0.5 size-4 rounded-full bg-surface shadow-sm transition-transform',
+            // left-0: without it the knob starts from the button's centred content.
+            'absolute top-0.5 left-0 size-4 rounded-full bg-surface shadow-sm transition-transform',
             checked ? 'translate-x-[18px]' : 'translate-x-0.5',
           )}
         />

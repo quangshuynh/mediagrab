@@ -66,6 +66,33 @@ test.describe('settings', () => {
     ).toBeVisible();
   });
 
+  test('draws each switch with its knob inside the track, on the side of its state', async ({
+    mg,
+  }) => {
+    const settings = await mg.extensionPage('manager.html#settings');
+    const switches = settings.getByRole('switch');
+    await expect(switches.first()).toBeVisible();
+    const knobs = await switches.evaluateAll((elements) =>
+      elements.map((element) => {
+        const track = element.getBoundingClientRect();
+        const knob = element.firstElementChild?.getBoundingClientRect() ?? track;
+        return {
+          on: element.getAttribute('aria-checked') === 'true',
+          left: knob.left - track.left,
+          right: track.right - knob.right,
+        };
+      }),
+    );
+    expect(knobs.filter((knob) => knob.on).length).toBeGreaterThan(0);
+    expect(knobs.filter((knob) => !knob.on).length).toBeGreaterThan(0);
+    for (const knob of knobs) {
+      expect(knob.left).toBeGreaterThanOrEqual(0);
+      expect(knob.right).toBeGreaterThanOrEqual(0);
+      if (knob.on) expect(knob.right).toBeLessThan(knob.left);
+      else expect(knob.left).toBeLessThan(knob.right);
+    }
+  });
+
   test('never scans excluded sites, not even on request', async ({ mg }) => {
     await mg.updateSettings({ detection: { blocklist: ['127.0.0.1'] } });
     await expect
