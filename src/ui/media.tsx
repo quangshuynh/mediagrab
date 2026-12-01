@@ -311,7 +311,15 @@ export function JobStatus({ job, compact = false }: { job: DownloadJob; compact?
             : `${formatBytes(job.bytesReceived)}${job.totalBytes ? ` of ${formatBytes(job.totalBytes)}` : ''}`;
   return (
     <div className="mt-1.5">
-      <ProgressBar value={job.state === 'downloading' || job.state === 'paused' ? percent : null} />
+      <ProgressBar
+        value={
+          job.state === 'queued'
+            ? 0
+            : job.state === 'downloading' || job.state === 'paused'
+              ? percent
+              : null
+        }
+      />
       <div className="mt-1 flex justify-between gap-2 text-[11px] text-muted tabular">
         <span className="truncate">{phase}</span>
         {!compact && job.state === 'downloading' ? (

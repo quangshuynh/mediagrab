@@ -187,7 +187,11 @@ export function ProgressBar({
           tone === 'danger' ? 'bg-danger' : 'bg-action',
           value == null && 'w-1/3 animate-pulse',
         )}
-        style={value == null ? undefined : { width: `${Math.max(2, Math.min(100, value))}%` }}
+        style={
+          value == null
+            ? undefined
+            : { width: value <= 0 ? '0%' : `${Math.max(2, Math.min(100, value))}%` }
+        }
       />
     </div>
   );
