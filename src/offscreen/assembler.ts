@@ -1,7 +1,7 @@
 import type { OffscreenEvent, OffscreenRequest } from '../core/offscreen-protocol';
 import { parseDashManifest, planDashRepresentation } from '../core/streaming/dash';
 import { parseHlsPlaylist, planHlsMedia, StreamError } from '../core/streaming/hls';
-import type { SegmentPlan } from '../core/streaming/plan';
+import { outputMime, type SegmentPlan } from '../core/streaming/plan';
 import { mergeWebVttSegments } from '../core/streaming/webvtt';
 import { ext } from '../platform/browser';
 import { fetchManifest, fetchSegment, fetchSegmentText } from './fetching';
@@ -221,7 +221,10 @@ export class StreamAssembler {
       const file = await handle.getFile();
       if (file.size === 0) throw new StreamError('The assembled file is empty.', 'empty');
       await assertContainer(file, track.plan);
-      const blobUrl = URL.createObjectURL(file);
+      // slice() re-labels the file-backed data with the right type without copying it.
+      const blobUrl = URL.createObjectURL(
+        file.slice(0, file.size, outputMime(track.plan, track.role)),
+      );
       job.blobUrls.push(blobUrl);
       outputs.push({
         role: track.role,
