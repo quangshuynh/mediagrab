@@ -1,15 +1,13 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-
-function Popup() {
-  return <p>MediaGrab</p>;
-}
+import { PopupApp } from '../../popup/App';
+import '../../ui/styles.css';
 
 const root = document.getElementById('root');
 if (root) {
   createRoot(root).render(
     <StrictMode>
-      <Popup />
+      <PopupApp />
     </StrictMode>,
   );
 }
