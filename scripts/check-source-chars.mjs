@@ -10,8 +10,32 @@
 import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { extname, join } from 'node:path';
 
-const ROOTS = ['src', 'tests', 'scripts'];
-const EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.mjs', '.cjs', '.html', '.css']);
+const ROOTS = ['src', 'tests', 'scripts', 'docs', '.github'];
+const ROOT_FILES = [
+  'README.md',
+  'PRIVACY.md',
+  'SECURITY.md',
+  'CONTRIBUTING.md',
+  'CHANGELOG.md',
+  'package.json',
+  'wxt.config.ts',
+  'playwright.config.ts',
+  'vitest.config.ts',
+  'eslint.config.js',
+];
+const EXTENSIONS = new Set([
+  '.ts',
+  '.tsx',
+  '.js',
+  '.mjs',
+  '.cjs',
+  '.html',
+  '.css',
+  '.md',
+  '.yml',
+  '.yaml',
+  '.json',
+]);
 const SKIP_DIRS = new Set(['node_modules', '.output', '.wxt', 'media']);
 // Bidi controls, zero-width characters, BOM and C0 controls other than tab/newline/CR.
 // Built from a string so the source itself contains no control characters.
@@ -61,6 +85,13 @@ function check(path) {
 }
 
 for (const root of ROOTS) walk(root);
+for (const file of ROOT_FILES) {
+  try {
+    if (statSync(file).isFile()) check(file);
+  } catch {
+    // Not every checkout has every file.
+  }
+}
 
 if (problems.length > 0) {
   console.error('Invisible or bidirectional control characters found (use \\uXXXX escapes):');

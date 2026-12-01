@@ -22,7 +22,7 @@
     "package": "node scripts/package-release.mjs",
     "postinstall": "wxt prepare",
     "typecheck": "tsc --noEmit",
-    "lint": "eslint .",
+    "lint": "eslint . && node scripts/check-source-chars.mjs",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test": "vitest run",
