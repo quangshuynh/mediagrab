@@ -408,7 +408,7 @@ function CategoryLanes({
     <div
       role="tablist"
       aria-label="Media categories"
-      className="flex gap-1 overflow-x-auto bg-surface px-3 pt-2 pb-2"
+      className="flex gap-0.5 overflow-x-auto bg-surface px-2.5 pt-2 pb-2 [scrollbar-width:none]"
     >
       {tabs.map((tab) => {
         const meta = tab === 'all' ? null : CATEGORY_META[tab];
@@ -421,7 +421,7 @@ function CategoryLanes({
             aria-selected={selected}
             onClick={() => onChange(tab)}
             className={cx(
-              'flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1 text-[12px] transition-colors',
+              'flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-[12px] transition-colors',
               selected ? 'bg-action text-action-ink' : 'text-muted hover:bg-raised hover:text-ink',
               counts[tab] === 0 && !selected && 'opacity-50',
             )}

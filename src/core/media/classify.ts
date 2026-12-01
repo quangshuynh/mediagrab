@@ -124,6 +124,9 @@ function classifyBlob(candidate: MediaCandidate): ClassificationResult {
     capability: 'none',
     unsupported: unsupported('blob-url'),
     filename: elementCategory,
+    title:
+      cleanText(candidate.title, 200) ??
+      (elementCategory === 'audio' ? 'Streaming audio' : 'Streaming video'),
     confidence: 0,
   };
 }

@@ -28,6 +28,7 @@ export function mediaName(record: MediaRecord): string {
 
 export function formatLabel(record: MediaRecord): string {
   if (record.stream) return record.stream.protocol === 'hls' ? 'HLS' : 'DASH';
+  if (record.unsupported?.code === 'blob-url') return 'Media Source';
   return record.container?.toUpperCase() ?? 'Unknown format';
 }
 
@@ -80,7 +81,12 @@ export function MediaFacts({ record }: { record: MediaRecord }) {
     facts.push(formatResolution(record.width, record.height));
   if (record.duration != null) facts.push(formatDuration(record.duration));
   if (record.size != null) facts.push(formatBytes(record.size, record.sizeIsEstimate));
-  else if (record.category === 'video' || record.category === 'audio') facts.push('Size unknown');
+  else if (
+    record.capability !== 'none' &&
+    (record.category === 'video' || record.category === 'audio')
+  ) {
+    facts.push('Size unknown');
+  }
   if (record.subtitle?.language) facts.push(record.subtitle.language);
   if (record.variants.length > 1)
     facts.push(`${record.variants.length} ${record.stream ? 'qualities' : 'sizes'}`);

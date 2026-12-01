@@ -216,6 +216,7 @@ describe('classifyCandidate: unsupported media stays visible but not downloadabl
     );
     expect(result.capability).toBe('none');
     expect(result.unsupported?.code).toBe('blob-url');
+    expect(result.title).toBe('Streaming video');
   });
 
   it('marks Smooth Streaming and HDS manifests as unsupported stream formats', () => {
