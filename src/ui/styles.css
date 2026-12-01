@@ -1,4 +1,5 @@
-@import 'tailwindcss';
+/* Only src/ is scanned for class names, so documentation and tests cannot change the CSS. */
+@import 'tailwindcss' source('..');
 @import '@fontsource-variable/ibm-plex-sans/wght.css';
 
 /* Dark mode follows the resolved theme on <html data-theme>. */
