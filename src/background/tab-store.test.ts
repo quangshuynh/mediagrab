@@ -68,6 +68,52 @@ describe('TabStore', () => {
     expect(store.records(1)).toHaveLength(1);
   });
 
+  it('ignores late network responses for the previous route after an SPA navigation', () => {
+    const { store, clock } = createStore();
+    store.startPage(1, page(1, 'doc-a'));
+    store.ingest(1, [classified('https://cdn.test/old.mp4')], 0);
+    store.startPage(
+      1,
+      { ...page(1, 'doc-a'), pageUrl: 'https://site1.test/route-2' },
+      { force: true },
+    );
+    clock.now += 500;
+    store.ingest(1, [classified('https://cdn.test/old.mp4', { method: 'network' })], 0, {
+      fromNetwork: true,
+    });
+    expect(store.records(1)).toEqual([]);
+  });
+
+  it('accepts media of the previous route again when the page itself shows it', () => {
+    const { store, clock } = createStore();
+    store.startPage(1, page(1, 'doc-a'));
+    store.ingest(1, [classified('https://cdn.test/old.mp4')], 0);
+    store.startPage(
+      1,
+      { ...page(1, 'doc-a'), pageUrl: 'https://site1.test/route-2' },
+      { force: true },
+    );
+    clock.now += 500;
+    store.ingest(1, [classified('https://cdn.test/old.mp4')], 0);
+    expect(store.records(1)).toHaveLength(1);
+  });
+
+  it('accepts network detections of the previous route once the grace period has passed', () => {
+    const { store, clock } = createStore();
+    store.startPage(1, page(1, 'doc-a'));
+    store.ingest(1, [classified('https://cdn.test/old.mp4')], 0);
+    store.startPage(
+      1,
+      { ...page(1, 'doc-a'), pageUrl: 'https://site1.test/route-2' },
+      { force: true },
+    );
+    clock.now += 10_000;
+    store.ingest(1, [classified('https://cdn.test/old.mp4', { method: 'network' })], 0, {
+      fromNetwork: true,
+    });
+    expect(store.records(1)).toHaveLength(1);
+  });
+
   it('clears records on same-document (SPA) navigation when asked to', () => {
     const { store } = createStore();
     store.startPage(1, page(1, 'doc-a'));

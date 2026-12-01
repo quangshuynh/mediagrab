@@ -53,6 +53,11 @@ export interface TabState {
   updatedAt: number;
   routeCounter: number;
   stats: ScanStats | null;
+  /**
+   * Media of the previous single-page-app route (canonical key -> expiry). Late network
+   * responses for it are ignored briefly so it does not reappear on the new route.
+   */
+  previousRouteKeys?: Record<string, number>;
 }
 
 export interface PageStart {
@@ -71,6 +76,7 @@ export interface TabStoreOptions {
 
 const KEY_PREFIX = 'tab:';
 const SEGMENTED_KEY_PREFIX = 'segmented:';
+const ROUTE_CHANGE_GRACE_MS = 5000;
 const EVICTION_ORDER: MediaCategory[] = ['image', 'subtitle', 'audio', 'video', 'stream'];
 
 export class TabStore {
@@ -163,6 +169,15 @@ export class TabStore {
       updatedAt: this.options.now(),
       routeCounter,
       stats: null,
+      previousRouteKeys:
+        existing && sameDocument
+          ? Object.fromEntries(
+              Object.values(existing.records).map((record) => [
+                record.key,
+                this.options.now() + ROUTE_CHANGE_GRACE_MS,
+              ]),
+            )
+          : {},
     };
     this.tabs.set(tabId, state);
     this.evictTabs(tabId);
@@ -189,12 +204,22 @@ export class TabStore {
     this.changed(tabId);
   }
 
-  /** Adds classified media and streaming-segment observations to a tab. */
-  ingest(tabId: number, items: ClassifiedMedia[], segments: number): void {
+  /**
+   * Adds classified media and streaming-segment observations to a tab.
+   * `fromNetwork` marks observations that come only from network requests.
+   */
+  ingest(
+    tabId: number,
+    items: ClassifiedMedia[],
+    segments: number,
+    options: { fromNetwork?: boolean } = {},
+  ): void {
     const tab = this.tabs.get(tabId);
     if (!tab) return;
     const now = this.options.now();
     for (const item of items) {
+      const graceUntil = tab.previousRouteKeys?.[item.key];
+      if (options.fromNetwork && graceUntil != null && graceUntil > now) continue;
       const id = recordId(tabId, item.key);
       const existing = tab.records[id];
       tab.records[id] = existing

@@ -116,7 +116,8 @@ export class DetectionService {
   async handleNetwork(details: NetworkDetails): Promise<void> {
     const settings = this.settings();
     if (!settings.detection.networkDetection || details.tabId < 0) return;
-    if (details.documentLifecycle === 'prerender') return;
+    // Only the page the user sees: not prerendering, cached or unloading documents.
+    if (details.documentLifecycle && details.documentLifecycle !== 'active') return;
     if (details.initiator && `${details.initiator}/`.startsWith(this.extensionOrigin)) return;
     const candidate = candidateFromResponse(details);
     if (!candidate) return;
@@ -147,6 +148,6 @@ export class DetectionService {
       return;
     }
     const { media, segments } = this.classify([candidate]);
-    this.store.ingest(details.tabId, media, segments);
+    this.store.ingest(details.tabId, media, segments, { fromNetwork: true });
   }
 }
