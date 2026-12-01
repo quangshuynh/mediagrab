@@ -1,4 +1,5 @@
 import { FolderOpen, ListChecks, Pause, Play, RotateCcw, Trash2, X } from 'lucide-react';
+import { savedPath } from '../core/download/history';
 import { isTerminal } from '../core/download/state';
 import type { DownloadJob } from '../core/download/types';
 import type { DownloadAction } from '../core/messages';
@@ -79,6 +80,8 @@ function JobRow({ job }: { job: DownloadJob }) {
   const browserId = job.browserDownloadIds.at(-1);
   const canPause = job.kind === 'direct' && job.state === 'downloading';
   const canResume = job.kind === 'direct' && job.state === 'paused';
+  // A failed or cancelled download saved nothing, so show the name it was asked to have.
+  const path = job.state === 'failed' || job.state === 'cancelled' ? job.filename : savedPath(job);
   return (
     <li className="relative flex items-start gap-3 py-3 pr-3 pl-4">
       <span
@@ -96,8 +99,8 @@ function JobRow({ job }: { job: DownloadJob }) {
             {job.media?.quality ? `, ${job.media.quality}` : ''}
           </span>
         </div>
-        <p className="mt-0.5 truncate text-[12px] text-faint" title={job.finalPath ?? job.filename}>
-          {job.finalPath ?? job.filename}
+        <p className="mt-0.5 truncate text-[12px] text-faint" title={path}>
+          {path}
         </p>
         <JobStatus job={job} />
         {job.state === 'completed' && job.totalBytes ? (

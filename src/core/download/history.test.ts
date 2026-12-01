@@ -6,6 +6,7 @@ import {
   historyEntryFromJob,
   inventoryItemFromJob,
   mediaInfoFromRecord,
+  savedPath,
 } from './history';
 import { createJob, transition } from './state';
 
@@ -142,11 +143,20 @@ describe('history and inventory mapping', () => {
       siteName: 'Example Films',
       creator: 'Blender Foundation',
       license: 'CC BY 3.0',
-      localFilename: 'C:\\Users\\me\\Downloads\\MediaGrab\\example.com\\Big Buck Bunny.mp4',
+      localFilename: 'MediaGrab/example.com/Big Buck Bunny.mp4',
       mediaUrl: 'https://cdn.example.com/films/bbb_sunflower.mp4?Signature=REDACTED',
       downloadedAt: 2000,
       notes: '',
     });
+  });
+
+  it('never keeps the absolute local path, which names the user account', () => {
+    const stored = JSON.stringify([
+      historyEntryFromJob(job),
+      inventoryItemFromJob(job, DEFAULT_SETTINGS),
+    ]);
+    expect(stored).not.toContain('Users');
+    expect(historyEntryFromJob(job).savedPath).toBe('MediaGrab/example.com/Big Buck Bunny.mp4');
   });
 
   it('leaves creator and licence empty when the page did not state them', () => {
@@ -156,5 +166,37 @@ describe('history and inventory mapping', () => {
       license: null,
       licenseUrl: null,
     });
+  });
+});
+
+describe('savedPath', () => {
+  const requested = { filename: 'MediaGrab/example.com/clip.mp4', saveAs: false };
+
+  it('shows the requested path until the browser reports where it saved the file', () => {
+    expect(savedPath({ ...requested, finalPath: null })).toBe('MediaGrab/example.com/clip.mp4');
+  });
+
+  it('keeps the requested folders and the name the browser chose', () => {
+    expect(
+      savedPath({
+        ...requested,
+        finalPath: 'C:\\Users\\me\\Downloads\\MediaGrab\\example.com\\clip (1).mp4',
+      }),
+    ).toBe('MediaGrab/example.com/clip (1).mp4');
+    expect(
+      savedPath({ ...requested, finalPath: '/home/me/Downloads/MediaGrab/example.com/clip.mp4' }),
+    ).toBe('MediaGrab/example.com/clip.mp4');
+  });
+
+  it('shows only the file name when the user picked the folder', () => {
+    expect(
+      savedPath({ ...requested, saveAs: true, finalPath: 'D:\\Projects\\Launch\\clip.mp4' }),
+    ).toBe('clip.mp4');
+  });
+
+  it('shows only the file name when the file landed outside the requested folders', () => {
+    expect(savedPath({ ...requested, finalPath: '/home/me/Downloads/Sorted/clip.mp4' })).toBe(
+      'clip.mp4',
+    );
   });
 });

@@ -165,9 +165,9 @@ function HistoryRow({ entry, onDelete }: { entry: HistoryEntry; onDelete: () => 
             </div>
             <div
               className="truncate text-[12px] text-faint"
-              title={entry.finalPath ?? entry.filename}
+              title={entry.savedPath ?? entry.filename}
             >
-              {entry.finalPath ?? entry.filename}
+              {entry.savedPath ?? entry.filename}
             </div>
           </div>
         </div>

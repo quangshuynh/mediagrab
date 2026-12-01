@@ -13,7 +13,8 @@ export interface HistoryEntry {
   state: 'completed' | 'failed' | 'cancelled';
   title: string;
   filename: string;
-  finalPath: string | null;
+  /** Where the file was saved, relative to the download folder (see {@link savedPath}). */
+  savedPath: string | null;
   url: string;
   pageUrl: string | null;
   pageTitle: string | null;
@@ -101,6 +102,28 @@ export function mediaInfoFromRecord(
   };
 }
 
+/**
+ * Where a download ended up, relative to the browser's download folder, e.g.
+ * `MediaGrab/example.com/clip (1).mp4`. The absolute path the browser reports
+ * names the user's account and folders, so MediaGrab never shows, stores or
+ * exports it. When the user picked the folder, or the file landed somewhere
+ * other than requested, only the file name is kept.
+ */
+export function savedPath(job: Pick<DownloadJob, 'filename' | 'finalPath' | 'saveAs'>): string {
+  if (!job.finalPath) return job.filename;
+  const segments = job.finalPath.split(/[\\/]/).filter(Boolean);
+  const name = segments.pop();
+  if (!name) return job.filename;
+  if (job.saveAs) return name;
+  const folders = job.filename.split('/').slice(0, -1);
+  if (folders.length > segments.length) return name;
+  const tail = segments.slice(segments.length - folders.length);
+  const inRequestedFolders = folders.every(
+    (folder, index) => folder.toLowerCase() === tail[index]?.toLowerCase(),
+  );
+  return inRequestedFolders ? [...folders, name].join('/') : name;
+}
+
 function finalState(job: DownloadJob): HistoryEntry['state'] {
   if (job.state === 'completed' || job.state === 'cancelled') return job.state;
   return 'failed';
@@ -115,7 +138,7 @@ export function historyEntryFromJob(job: DownloadJob): HistoryEntry {
     state: finalState(job),
     title: media?.title ?? splitName(job.filename.split('/').pop() ?? job.filename).stem,
     filename: job.filename,
-    finalPath: job.finalPath,
+    savedPath: job.state === 'completed' ? savedPath(job) : null,
     url: redactUrl(job.url),
     pageUrl: pageUrl ? redactUrl(pageUrl) || null : null,
     pageTitle: media?.pageTitle ?? null,
@@ -148,7 +171,7 @@ export function inventoryItemFromJob(job: DownloadJob, settings: Settings): Inve
     creator: media?.author ?? null,
     license: media?.license ?? null,
     licenseUrl: media?.licenseUrl ?? null,
-    localFilename: job.finalPath ?? job.filename,
+    localFilename: savedPath(job),
     category: entry.category,
     mime: entry.mime,
     width: entry.width,
