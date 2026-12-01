@@ -107,8 +107,25 @@ jobs:
       contents: read
       pull-requests: write
     steps:
+      # The review needs the repository's dependency graph (Settings → Code
+      # security). Until it is on, skip with a visible warning instead of failing;
+      # npm audit above still checks every dependency.
+      - name: Check that the dependency graph is available
+        id: graph
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          if gh api "repos/$REPOSITORY/dependency-graph/sbom" --silent; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::warning title=Dependency review skipped::The dependency graph API is not available for this repository, most likely because the dependency graph is turned off. Turn it on under Settings → Code security to review dependency changes in pull requests."
+          fi
       - uses: actions/checkout@v4
+        if: steps.graph.outputs.available == 'true'
       - uses: actions/dependency-review-action@v4
+        if: steps.graph.outputs.available == 'true'
         with:
           fail-on-severity: moderate
           comment-summary-in-pr: on-failure
