@@ -26,7 +26,7 @@ export default defineConfig({
       chunkSizeWarningLimit: 900,
     },
   }),
-  manifest: () => ({
+  manifest: ({ mode }) => ({
     name: 'MediaGrab',
     short_name: 'MediaGrab',
     description:
@@ -35,6 +35,9 @@ export default defineConfig({
     permissions: ['storage', 'downloads', 'activeTab', 'scripting', 'webRequest', 'offscreen'],
     optional_permissions: ['notifications'],
     optional_host_permissions: ['http://*/*', 'https://*/*'],
+    // End-to-end test builds (`wxt build --mode e2e`) start with access to the local
+    // fixture servers only, because automated browsers cannot answer permission prompts.
+    ...(mode === 'e2e' ? { host_permissions: ['http://127.0.0.1/*', 'http://localhost/*'] } : {}),
     action: {
       default_title: 'MediaGrab',
     },
