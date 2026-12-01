@@ -21,5 +21,5 @@ const body = lines
   .trim();
 
 process.stdout.write(
-  `${body}\n\n## Install\n\nDownload the ZIP for your browser, extract it, open the extensions page, turn on Developer mode, choose Load unpacked and select the extracted folder. Step by step: https://github.com/quangshuynh/mediadownloader/blob/main/docs/installation.md\n\nVerify downloads against SHA256SUMS.txt.\n`,
+  `${body}\n\n## Install\n\nDownload the ZIP for your browser, extract it, open the extensions page, turn on Developer mode, choose Load unpacked and select the extracted folder. Step by step: https://github.com/quangshuynh/mediagrab/blob/main/docs/installation.md\n\nVerify downloads against SHA256SUMS.txt.\n`,
 );

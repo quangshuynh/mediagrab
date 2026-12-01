@@ -1,8 +1,8 @@
 blank_issues_enabled: false
 contact_links:
   - name: Report a security vulnerability
-    url: https://github.com/quangshuynh/mediadownloader/security/advisories/new
+    url: https://github.com/quangshuynh/mediagrab/security/advisories/new
     about: Please report vulnerabilities privately, not as public issues.
   - name: Troubleshooting guide
-    url: https://github.com/quangshuynh/mediadownloader/blob/main/docs/troubleshooting.md
+    url: https://github.com/quangshuynh/mediagrab/blob/main/docs/troubleshooting.md
     about: Common problems and how to solve them.

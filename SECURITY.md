@@ -14,7 +14,7 @@ unpacked extension, so updating means installing the newest release package
 ## Reporting a vulnerability
 
 Please report vulnerabilities privately through GitHub:
-[Security → Report a vulnerability](https://github.com/quangshuynh/mediadownloader/security/advisories/new).
+[Security → Report a vulnerability](https://github.com/quangshuynh/mediagrab/security/advisories/new).
 Do not open a public issue for a vulnerability.
 
 Include what you found, the steps or a test page to reproduce it, the browser

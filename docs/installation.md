@@ -7,7 +7,7 @@ not in an extension store yet, so it is installed as an unpacked extension.
 ## From a release package
 
 1. Download the package for your browser from the
-   [latest release](https://github.com/quangshuynh/mediadownloader/releases/latest):
+   [latest release](https://github.com/quangshuynh/mediagrab/releases/latest):
    `mediagrab-<version>-chrome.zip` for Chrome and Brave,
    `mediagrab-<version>-edge.zip` for Edge.
 2. Extract the ZIP into a folder you will keep, for example
@@ -76,8 +76,8 @@ folder.
 You need Node.js 20.19 or later and npm.
 
 ```sh
-git clone https://github.com/quangshuynh/mediadownloader.git
-cd mediadownloader
+git clone https://github.com/quangshuynh/mediagrab.git
+cd mediagrab
 npm ci
 npm run build        # Chrome and Brave: .output/chrome-mv3
 npm run build:edge   # Edge: .output/edge-mv3
