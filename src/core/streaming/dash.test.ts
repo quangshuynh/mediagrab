@@ -91,6 +91,16 @@ describe('analyzeDash', () => {
     expect(analysis.audio[0]).toMatchObject({ language: 'en', bitrate: 128000 });
   });
 
+  it('treats the undetermined language code as unknown', () => {
+    const manifest = parseDashManifest(
+      NUMBER_TEMPLATE.replace('lang="en"', 'lang="und"'),
+      'https://example.com/vod/manifest.mpd',
+    );
+    const audio = analyzeDash(manifest).audio[0];
+    expect(audio?.language).toBeNull();
+    expect(audio?.label).toBe('128 kbps');
+  });
+
   it('flags ContentProtection as encrypted and names the DRM system', () => {
     expect(analyzeDash(parseDashManifest(PROTECTED, 'https://example.com/p.mpd'))).toMatchObject({
       encrypted: true,

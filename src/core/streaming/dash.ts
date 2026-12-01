@@ -200,6 +200,11 @@ function listInfo(element: Element, base: string): SegmentInfo | null {
   };
 }
 
+function languageOf(value: string | null): string | null {
+  const language = value?.trim();
+  return language && language.toLowerCase() !== 'und' ? language : null;
+}
+
 function inferContentType(
   declared: string | null,
   mimeType: string | null,
@@ -238,7 +243,8 @@ export function parseDashManifest(xml: string, url: string): DashManifest {
           contentType: inferContentType(setElement.getAttribute('contentType'), mimeType, codecs),
           mimeType,
           codecs,
-          language: setElement.getAttribute('lang'),
+          // 'und' is the ISO 639 code for an undetermined language.
+          language: languageOf(setElement.getAttribute('lang')),
           isMain: roles.includes('main'),
           protection: protectionOf(setElement),
           representations: children(setElement, 'Representation').map(
