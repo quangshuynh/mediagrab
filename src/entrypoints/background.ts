@@ -1,5 +1,6 @@
 import { defineBackground } from 'wxt/utils/define-background';
+import { setupBackground } from '../background';
 
 export default defineBackground(() => {
-  // Wired up in later commits.
+  setupBackground();
 });

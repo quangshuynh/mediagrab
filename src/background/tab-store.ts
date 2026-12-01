@@ -2,6 +2,7 @@ import { canonicalKey } from '../core/media/canonical';
 import { unsupported, type ClassifiedMedia } from '../core/media/classify';
 import { createRecord, mergeRecord, recordId } from '../core/media/records';
 import type { MediaCategory, MediaRecord, PageMeta } from '../core/media/types';
+import type { ScanStats } from '../core/messages';
 
 /**
  * Per-tab media state.
@@ -51,6 +52,7 @@ export interface TabState {
   incognito: boolean;
   updatedAt: number;
   routeCounter: number;
+  stats: ScanStats | null;
 }
 
 export interface PageStart {
@@ -160,6 +162,7 @@ export class TabStore {
       incognito: page.incognito,
       updatedAt: this.options.now(),
       routeCounter,
+      stats: null,
     };
     this.tabs.set(tabId, state);
     this.evictTabs(tabId);
@@ -169,13 +172,19 @@ export class TabStore {
 
   updatePage(
     tabId: number,
-    update: { pageTitle?: string; meta?: PageMeta | null; scanned?: boolean },
+    update: {
+      pageTitle?: string;
+      meta?: PageMeta | null;
+      scanned?: boolean;
+      stats?: ScanStats | null;
+    },
   ): void {
     const tab = this.tabs.get(tabId);
     if (!tab) return;
     if (update.pageTitle) tab.pageTitle = update.pageTitle;
     if (update.meta !== undefined) tab.meta = update.meta;
     if (update.scanned) tab.scanned = true;
+    if (update.stats) tab.stats = update.stats;
     tab.updatedAt = this.options.now();
     this.changed(tabId);
   }

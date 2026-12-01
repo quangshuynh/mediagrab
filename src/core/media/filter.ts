@@ -1,3 +1,4 @@
+import type { Settings } from '../settings/settings';
 import { MEDIA_CATEGORIES, type MediaCategory, type MediaRecord } from './types';
 
 export type CategoryFilter = 'all' | MediaCategory;
@@ -152,4 +153,20 @@ export function sortRecords(
 
 export function isMediaCategory(value: string): value is MediaCategory {
   return (MEDIA_CATEGORIES as readonly string[]).includes(value);
+}
+
+/** Visibility filter derived from the user's detection settings. */
+export function filterOptionsFromSettings(
+  settings: Settings,
+  overrides: Partial<FilterOptions> = {},
+): FilterOptions {
+  return {
+    ...DEFAULT_FILTER,
+    enabledCategories: settings.detection.categories,
+    minImageWidth: settings.detection.minImageWidth,
+    minImageHeight: settings.detection.minImageHeight,
+    minFileSize: settings.detection.minFileSizeKb * 1024,
+    showAds: settings.detection.showLikelyAds,
+    ...overrides,
+  };
 }
