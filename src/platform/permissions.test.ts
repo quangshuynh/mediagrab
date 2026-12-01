@@ -33,8 +33,6 @@ describe('hostAccessFor', () => {
   function grant(origins: string[]) {
     const contains = (query: { origins?: string[] }): Promise<boolean> =>
       Promise.resolve((query.origins ?? []).every((origin) => origins.includes(origin)));
-    // permissions.contains is overloaded (callback and promise forms); MediaGrab uses the promise form.
-    // eslint-disable-next-line @typescript-eslint/no-misused-promises
     vi.spyOn(ext.permissions, 'contains').mockImplementation(contains);
   }
 

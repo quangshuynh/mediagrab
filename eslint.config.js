@@ -57,6 +57,12 @@ export default defineConfig(
     },
   },
   {
+    // Tests stub overloaded browser APIs (callback and promise forms) with promise-returning
+    // functions, which this rule cannot tell apart from misuse.
+    files: ['**/*.test.ts', '**/*.test.tsx', 'tests/**/*.ts'],
+    rules: { '@typescript-eslint/no-misused-promises': 'off' },
+  },
+  {
     files: ['tests/**/*.ts', 'scripts/**/*.ts', 'playwright.config.ts', 'vitest.config.ts'],
     languageOptions: {
       globals: { ...globals.node },

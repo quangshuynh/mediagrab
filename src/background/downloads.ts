@@ -30,6 +30,8 @@ import type { StreamCoordinator } from './streams';
 const STORAGE_KEY = 'downloads:jobs';
 const MAX_KEPT_JOBS = 300;
 const POLL_INTERVAL_MS = 1000;
+/** How long the browser may take to start a download before the attempt is abandoned. */
+export const START_TIMEOUT_MS = 30_000;
 
 export interface DownloadDependencies {
   settings: () => Settings;
@@ -277,12 +279,15 @@ export class DownloadManager {
     }
 
     try {
-      const browserId = await ext.downloads.download({
-        url: job.url,
-        filename: job.filename,
-        conflictAction: 'uniquify',
-        saveAs: job.saveAs,
-      });
+      const browserId = await this.startBrowserDownload(job);
+      if (browserId === 'timeout') {
+        this.apply(jobId, {
+          type: 'fail',
+          error: 'The browser did not start the download.',
+          retryable: true,
+        });
+        return;
+      }
       this.browserIndex.set(browserId, jobId);
       this.apply(jobId, { type: 'started', browserDownloadId: browserId });
       await this.syncBrowserItem(browserId);
@@ -293,6 +298,39 @@ export class DownloadManager {
         retryable: false,
       });
     }
+  }
+
+  /**
+   * Asks the browser to start a download. If the browser has not started it
+   * after START_TIMEOUT_MS the attempt is abandoned (and retried by the queue);
+   * should the browser start it later anyway, that orphan is cancelled so it
+   * cannot duplicate the retry. "Download as" is exempt: the browser waits for
+   * the user's save dialog for as long as they take.
+   */
+  private async startBrowserDownload(job: DownloadJob): Promise<number | 'timeout'> {
+    const request = ext.downloads.download({
+      url: job.url,
+      filename: job.filename,
+      conflictAction: 'uniquify',
+      saveAs: job.saveAs,
+    });
+    if (job.saveAs) return request;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<'timeout'>((resolve) => {
+      timer = setTimeout(() => resolve('timeout'), START_TIMEOUT_MS);
+    });
+    const outcome = await Promise.race([request, timeout]);
+    clearTimeout(timer);
+    if (outcome === 'timeout') {
+      request.then(
+        (lateId) => {
+          void ext.downloads.cancel(lateId).catch(() => undefined);
+          void ext.downloads.erase({ id: lateId }).catch(() => undefined);
+        },
+        () => undefined,
+      );
+    }
+    return outcome;
   }
 
   private async saveStreamOutputs(
