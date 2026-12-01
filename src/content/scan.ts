@@ -1,6 +1,6 @@
 import { extensionFromUrl, lookupExtension } from '../core/media/formats';
 import type { RawItem } from '../core/messages';
-import { MAX_DATA_URL_LENGTH, MAX_URL_LENGTH } from '../core/messages';
+import { MAX_DATA_URL_LENGTH, MAX_URL_LENGTH } from '../core/limits';
 import { classifyScheme, toAbsoluteUrl } from '../core/security/url';
 import { cleanText } from '../core/util/text';
 
@@ -311,9 +311,7 @@ function scanLink(element: Element, base: string, ads: AdContainerCache): RawIte
   const url = resolve(raw, base);
   if (!url || !isMediaLink(url, type)) return [];
   const image = element.querySelector('img');
-  const thumbnail = image
-    ? resolve((image).currentSrc || image.getAttribute('src'), base)
-    : null;
+  const thumbnail = image ? resolve(image.currentSrc || image.getAttribute('src'), base) : null;
   return [
     item(url, 'link', {
       mime: mimeOf(type),
@@ -386,7 +384,7 @@ export function mediaElementsIn(root: ParentNode): Element[] {
   return elements;
 }
 
-function scanOpenGraph(document: Document, base: string): RawItem[] {
+export function scanOpenGraph(document: Document, base: string): RawItem[] {
   const content = (property: string) =>
     document.querySelector(`meta[property="${property}"]`)?.getAttribute('content') ?? null;
   const items: RawItem[] = [];

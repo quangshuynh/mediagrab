@@ -12,9 +12,9 @@ import { z } from './zod';
  * - UI requests are accepted only from MediaGrab's own extension pages.
  */
 
-export const MAX_REPORT_ITEMS = 400;
-export const MAX_URL_LENGTH = 8192;
-export const MAX_DATA_URL_LENGTH = 2_000_000;
+import { MAX_DATA_URL_LENGTH, MAX_REPORT_ITEMS, MAX_URL_LENGTH } from './limits';
+
+export { MAX_DATA_URL_LENGTH, MAX_REPORT_ITEMS, MAX_URL_LENGTH };
 
 const urlString = z
   .string()
@@ -75,6 +75,8 @@ const DetectorMessageSchema = z.discriminatedUnion('type', [
     type: z.literal('detector/hello'),
     ...pageFields,
     navigation: z.boolean(),
+    /** Injected on demand by the popup rather than by automatic registration. */
+    manual: z.boolean().default(false),
     meta: PageMetaSchema,
   }),
   z.object({

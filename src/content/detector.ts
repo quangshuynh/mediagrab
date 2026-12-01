@@ -1,0 +1,388 @@
+import type { DetectorMessageInput, RawItem } from '../core/messages';
+import { MAX_REPORT_ITEMS } from '../core/limits';
+import { classifyScheme } from '../core/security/url';
+import { ext } from '../platform/browser';
+import { extractPageMeta } from './page-meta';
+import { AdContainerCache, mediaElementsIn, scanElement, scanOpenGraph } from './scan';
+
+/**
+ * Detector runtime. Runs in the isolated world of pages the user allowed
+ * (registered content script) or of the active tab when the popup opens.
+ *
+ * Performance: scanning is time-sliced into idle periods, mutations are
+ * debounced, only changed items are re-sent, the per-page total is bounded,
+ * and nothing runs at all on pages where detection is not active.
+ */
+
+const MUTATION_DEBOUNCE_MS = 350;
+const MUTATION_MAX_WAIT_MS = 1500;
+const FLUSH_DEBOUNCE_MS = 300;
+const FLUSH_MAX_WAIT_MS = 1500;
+const MAX_ITEMS_PER_PAGE = 3000;
+const MAX_PENDING_ELEMENTS = 5000;
+const SLICE_BUDGET_MS = 8;
+const MANUAL_SCAN_WINDOW_MS = 10_000;
+const OBSERVED_ATTRIBUTES = [
+  'src',
+  'srcset',
+  'href',
+  'poster',
+  'type',
+  'data-src',
+  'data-srcset',
+  'data-lazy-src',
+  'data-original',
+];
+const RESOURCE_INITIATORS = new Set([
+  'video',
+  'audio',
+  'xmlhttprequest',
+  'fetch',
+  'other',
+  'link',
+  'track',
+]);
+const RESOURCE_PATTERN =
+  /\.(m3u8|mpd|mp4|m4v|webm|mov|mkv|mp3|m4a|aac|oga|ogg|opus|flac|wav|vtt|srt|ttml)(?:$|[?#;])/i;
+
+interface DetectorHandle {
+  rescan(): void;
+  stop(): void;
+}
+
+type DetectorGlobal = typeof globalThis & {
+  __mediagrabDetector?: DetectorHandle;
+  __mediagrabManualScan?: number;
+};
+
+const scope = globalThis as DetectorGlobal;
+
+function schedule(callback: () => void): void {
+  if (typeof requestIdleCallback === 'function') requestIdleCallback(callback, { timeout: 500 });
+  else setTimeout(callback, 16);
+}
+
+function stripHash(url: string): string {
+  const index = url.indexOf('#');
+  return index === -1 ? url : url.slice(0, index);
+}
+
+class Detector implements DetectorHandle {
+  private readonly isTop = window === window.top;
+  private readonly sent = new Map<string, string>();
+  private readonly ads = new AdContainerCache();
+  private queue: RawItem[] = [];
+  private pending = new Set<Element>();
+  private mutationTimer: ReturnType<typeof setTimeout> | null = null;
+  private mutationFirstAt = 0;
+  private flushTimer: ReturnType<typeof setTimeout> | null = null;
+  private flushFirstAt = 0;
+  private observer: MutationObserver | null = null;
+  private resourceObserver: PerformanceObserver | null = null;
+  private stopped = false;
+  private currentUrl = stripHash(location.href);
+  private scanMs = 0;
+  private scannedElements = 0;
+  private readonly cleanups: Array<() => void> = [];
+
+  async start(): Promise<void> {
+    const manualAt = scope.__mediagrabManualScan ?? 0;
+    const response = await this.hello(false, Date.now() - manualAt < MANUAL_SCAN_WINDOW_MS);
+    if (!response?.active || this.stopped) {
+      this.stop();
+      return;
+    }
+    this.observeMutations();
+    this.observeResources();
+    this.listen();
+    this.fullScan();
+  }
+
+  rescan(): void {
+    if (this.stopped) return;
+    if (Date.now() - (scope.__mediagrabManualScan ?? 0) < MANUAL_SCAN_WINDOW_MS) {
+      // A manual scan of a page that was already being watched: report everything again.
+      this.sent.clear();
+      void this.hello(false, true);
+    }
+    this.fullScan();
+  }
+
+  stop(): void {
+    this.stopped = true;
+    this.observer?.disconnect();
+    this.resourceObserver?.disconnect();
+    if (this.mutationTimer) clearTimeout(this.mutationTimer);
+    if (this.flushTimer) clearTimeout(this.flushTimer);
+    for (const cleanup of this.cleanups.splice(0)) cleanup();
+    this.queue = [];
+    this.pending.clear();
+    if (scope.__mediagrabDetector === this) delete scope.__mediagrabDetector;
+  }
+
+  private base(): string {
+    return document.baseURI || location.href;
+  }
+
+  private async send(message: DetectorMessageInput): Promise<{ active?: boolean } | undefined> {
+    try {
+      return await ext.runtime.sendMessage<DetectorMessageInput, { active?: boolean } | undefined>(
+        message,
+      );
+    } catch {
+      // The extension was reloaded or removed: this context can no longer talk to it.
+      this.stop();
+      return undefined;
+    }
+  }
+
+  private hello(navigation: boolean, manual: boolean) {
+    return this.send({
+      type: 'detector/hello',
+      pageUrl: location.href,
+      pageTitle: document.title,
+      frameUrl: location.href,
+      isTop: this.isTop,
+      navigation,
+      manual,
+      meta: this.isTop
+        ? extractPageMeta(document, this.base())
+        : { siteName: null, author: null, publisher: null, license: null, licenseUrl: null },
+    });
+  }
+
+  private enqueue(items: RawItem[]): void {
+    for (const item of items) {
+      const signature = JSON.stringify([
+        item.width,
+        item.height,
+        item.duration,
+        item.live,
+        item.title,
+        item.thumbnailUrl,
+        item.variants.length,
+        item.ad,
+        item.thumbnailOf,
+      ]);
+      if (this.sent.get(item.url) === signature) continue;
+      if (!this.sent.has(item.url) && this.sent.size >= MAX_ITEMS_PER_PAGE) continue;
+      this.sent.set(item.url, signature);
+      this.queue.push(item);
+    }
+    if (this.queue.length > 0) this.scheduleFlush();
+  }
+
+  private scheduleFlush(): void {
+    const now = Date.now();
+    if (!this.flushTimer) this.flushFirstAt = now;
+    if (this.flushTimer) clearTimeout(this.flushTimer);
+    const wait =
+      this.queue.length >= 100 || now - this.flushFirstAt >= FLUSH_MAX_WAIT_MS
+        ? 0
+        : FLUSH_DEBOUNCE_MS;
+    this.flushTimer = setTimeout(() => {
+      this.flushTimer = null;
+      this.flush();
+    }, wait);
+  }
+
+  private flush(): void {
+    if (this.stopped || this.queue.length === 0) return;
+    const batch = this.queue.splice(0, MAX_REPORT_ITEMS);
+    void this.send({
+      type: 'detector/report',
+      pageUrl: location.href,
+      pageTitle: document.title,
+      frameUrl: location.href,
+      isTop: this.isTop,
+      items: batch,
+      stats: { scanMs: Math.round(this.scanMs * 10) / 10, elements: this.scannedElements },
+    });
+    if (this.queue.length > 0) this.scheduleFlush();
+  }
+
+  private fullScan(): void {
+    const started = performance.now();
+    const elements = mediaElementsIn(document);
+    this.enqueue(scanOpenGraph(document, this.base()));
+    this.processElements(elements, started);
+  }
+
+  private processElements(elements: Element[], started = performance.now()): void {
+    let index = 0;
+    let busy = performance.now() - started;
+    const step = () => {
+      if (this.stopped) return;
+      const sliceStart = performance.now();
+      const base = this.base();
+      const found: RawItem[] = [];
+      while (index < elements.length && performance.now() - sliceStart < SLICE_BUDGET_MS) {
+        const element = elements[index++];
+        if (element?.isConnected) found.push(...scanElement(element, base, this.ads));
+      }
+      busy += performance.now() - sliceStart;
+      this.enqueue(found);
+      if (index < elements.length) {
+        schedule(step);
+      } else {
+        this.scanMs = busy;
+        this.scannedElements = elements.length;
+        if (this.queue.length === 0 && this.isTop) this.reportEmptyScan();
+      }
+    };
+    schedule(step);
+  }
+
+  /** Lets the popup distinguish "scanned, nothing found" from "not scanned yet". */
+  private reportEmptyScan(): void {
+    void this.send({
+      type: 'detector/report',
+      pageUrl: location.href,
+      pageTitle: document.title,
+      frameUrl: location.href,
+      isTop: true,
+      items: [],
+      stats: { scanMs: Math.round(this.scanMs * 10) / 10, elements: this.scannedElements },
+    });
+  }
+
+  private observeMutations(): void {
+    this.observer = new MutationObserver((mutations) => {
+      for (const mutation of mutations) {
+        if (mutation.type === 'attributes') {
+          this.addPending(mutation.target as Element);
+        } else {
+          for (const node of Array.from(mutation.addedNodes)) {
+            if (node.nodeType === Node.ELEMENT_NODE) this.addPending(node as Element);
+          }
+        }
+      }
+      this.scheduleMutationScan();
+    });
+    this.observer.observe(document.documentElement, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: OBSERVED_ATTRIBUTES,
+    });
+  }
+
+  private addPending(element: Element): void {
+    if (this.pending.size >= MAX_PENDING_ELEMENTS) return;
+    const name = element.localName;
+    // <source>/<track> changes are reported through their media element.
+    if ((name === 'source' || name === 'track') && element.parentElement) {
+      this.pending.add(element.parentElement);
+    }
+    this.pending.add(element);
+  }
+
+  private scheduleMutationScan(): void {
+    const now = Date.now();
+    if (!this.mutationTimer) this.mutationFirstAt = now;
+    if (this.mutationTimer) clearTimeout(this.mutationTimer);
+    const wait = now - this.mutationFirstAt >= MUTATION_MAX_WAIT_MS ? 0 : MUTATION_DEBOUNCE_MS;
+    this.mutationTimer = setTimeout(() => {
+      this.mutationTimer = null;
+      this.checkUrl();
+      const roots = [...this.pending];
+      this.pending.clear();
+      const elements = new Set<Element>();
+      for (const root of roots) {
+        if (!root.isConnected) continue;
+        for (const element of mediaElementsIn(root)) elements.add(element);
+      }
+      if (elements.size > 0) this.processElements([...elements]);
+    }, wait);
+  }
+
+  private observeResources(): void {
+    if (typeof PerformanceObserver !== 'function') return;
+    try {
+      this.resourceObserver = new PerformanceObserver((list) => {
+        const items: RawItem[] = [];
+        for (const entry of list.getEntries() as PerformanceResourceTiming[]) {
+          if (!RESOURCE_INITIATORS.has(entry.initiatorType) || !RESOURCE_PATTERN.test(entry.name)) {
+            continue;
+          }
+          if (classifyScheme(entry.name) !== 'http' || entry.name.length > 8192) continue;
+          items.push({
+            url: entry.name,
+            source: 'resource',
+            mime: null,
+            width: null,
+            height: null,
+            duration: null,
+            live: false,
+            title: null,
+            thumbnailUrl: null,
+            track: null,
+            variants: [],
+            ad: false,
+            thumbnailOf: null,
+          });
+        }
+        if (items.length > 0) this.enqueue(items);
+      });
+      this.resourceObserver.observe({ type: 'resource', buffered: true });
+    } catch {
+      this.resourceObserver = null;
+    }
+  }
+
+  private listen(): void {
+    const onMediaEvent = (event: Event) => {
+      const target = event.target as Element | null;
+      if (!target || this.stopped) return;
+      const name = target.localName;
+      if (name === 'video' || name === 'audio' || name === 'img') {
+        this.enqueue(scanElement(target, this.base(), this.ads));
+      }
+    };
+    document.addEventListener('loadedmetadata', onMediaEvent, { capture: true, passive: true });
+    document.addEventListener('load', onMediaEvent, { capture: true, passive: true });
+    this.cleanups.push(() => {
+      document.removeEventListener('loadedmetadata', onMediaEvent, { capture: true });
+      document.removeEventListener('load', onMediaEvent, { capture: true });
+    });
+
+    const onNavigate = () => this.checkUrl();
+    window.addEventListener('popstate', onNavigate);
+    this.cleanups.push(() => window.removeEventListener('popstate', onNavigate));
+    const navigation = (window as { navigation?: EventTarget }).navigation;
+    if (navigation) {
+      navigation.addEventListener('navigatesuccess', onNavigate);
+      this.cleanups.push(() => navigation.removeEventListener('navigatesuccess', onNavigate));
+    }
+
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (!event.persisted) return;
+      // Restored from the back/forward cache: the background treated this page as gone.
+      this.sent.clear();
+      void this.hello(true, false).then(() => this.fullScan());
+    };
+    window.addEventListener('pageshow', onPageShow);
+    this.cleanups.push(() => window.removeEventListener('pageshow', onPageShow));
+  }
+
+  private checkUrl(): void {
+    const url = stripHash(location.href);
+    if (url === this.currentUrl) return;
+    this.currentUrl = url;
+    if (!this.isTop) return;
+    // Same-document navigation (single-page app): start a fresh page.
+    this.sent.clear();
+    void this.hello(true, false).then(() => this.fullScan());
+  }
+}
+
+export function startDetector(): void {
+  const existing = scope.__mediagrabDetector;
+  if (existing) {
+    existing.rescan();
+    return;
+  }
+  const detector = new Detector();
+  scope.__mediagrabDetector = detector;
+  void detector.start();
+}
