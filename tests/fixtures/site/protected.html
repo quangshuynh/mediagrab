@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Protected and unsupported media · MediaGrab</title><link rel="stylesheet" href="/assets/site.css"></head>
+<body>
+<header><h1>Protected and unsupported media</h1><p>MediaGrab must list these as unsupported and never download them.</p></header>
+<main>
+<section><h2>Manifests</h2><ul>
+<li><a href="/media/hls/encrypted/index.m3u8">HLS with AES-128 encryption</a></li>
+<li><a href="/media/dash/protected.mpd">DASH with DRM (ContentProtection)</a></li>
+<li><a href="/media/hls/live/index.m3u8">Live HLS (no end of list)</a></li>
+</ul></section>
+<section><h2>Media Source Extensions playback</h2>
+<video id="mse" controls width="320"></video>
+<p class="note">This video element plays through a blob: URL created with MediaSource.</p></section>
+</main>
+<script>
+  if ('MediaSource' in window) {
+    const source = new MediaSource();
+    document.getElementById('mse').src = URL.createObjectURL(source);
+  }
+</script>
+</body>
+</html>

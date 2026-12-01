@@ -1,0 +1,422 @@
+import { extensionFromUrl, lookupExtension } from '../core/media/formats';
+import type { RawItem } from '../core/messages';
+import { MAX_DATA_URL_LENGTH, MAX_URL_LENGTH } from '../core/limits';
+import { classifyScheme, toAbsoluteUrl } from '../core/security/url';
+import { cleanText } from '../core/util/text';
+
+/**
+ * DOM media scanning. Reads only publicly exposed media references
+ * (media elements, images, tracks, links, embeds, Open Graph tags) and never
+ * modifies the page. Every value is normalised so the resulting report always
+ * satisfies the background's message schema.
+ */
+
+type Variant = RawItem['variants'][number];
+
+const ELEMENT_SELECTOR = [
+  'video',
+  'audio',
+  'img',
+  'track',
+  'a[href]',
+  'embed[src]',
+  'object[data]',
+  '[data-src]',
+  '[data-srcset]',
+  '[data-lazy-src]',
+  '[data-original]',
+].join(',');
+
+const OPEN_GRAPH_MEDIA = [
+  ['og:video:secure_url', 'og:video:type'],
+  ['og:video:url', 'og:video:type'],
+  ['og:video', 'og:video:type'],
+  ['og:audio:secure_url', 'og:audio:type'],
+  ['og:audio:url', 'og:audio:type'],
+  ['og:audio', 'og:audio:type'],
+] as const;
+
+const MEDIA_TYPE =
+  /^(video|audio|image)\/|^application\/(vnd\.apple\.mpegurl|x-mpegurl|dash\+xml)$/i;
+const HAS_EXTENSION = /\.[a-z0-9]{2,5}(?:[?#;]|$)/i;
+const AD_TOKEN =
+  /^(ad|ads|adv|advert|adverts|advertisement|advertising|sponsor|sponsored|promoted|dfp|adsbygoogle|adslot|adunit|adbox|adcontainer|gpt-ad|google-ad|banner-ad)$|^(ad|ads)[-_]|[-_](ad|ads|advert)$/i;
+const AD_ATTRIBUTES = [
+  'data-ad',
+  'data-ad-slot',
+  'data-ad-unit',
+  'data-adunit',
+  'data-ad-client',
+  'data-google-query-id',
+];
+const PLACEHOLDER = /(placeholder|blank\.gif|spacer\.gif|pixel\.gif|transparent\.(gif|png)|1x1)/i;
+
+function resolve(value: string | null | undefined, base: string, allowBlob = false): string | null {
+  if (!value) return null;
+  const url = toAbsoluteUrl(value, base);
+  if (!url) return null;
+  const scheme = classifyScheme(url);
+  if (scheme === 'http') return url.length <= MAX_URL_LENGTH ? url : null;
+  if (scheme === 'data-media') return url.length <= MAX_DATA_URL_LENGTH ? url : null;
+  if (scheme === 'blob' && allowBlob) return url.length <= MAX_URL_LENGTH ? url : null;
+  return null;
+}
+
+function dimension(value: number | null | undefined): number | null {
+  return value != null && Number.isFinite(value) && value > 0
+    ? Math.min(Math.round(value), 1_000_000)
+    : null;
+}
+
+function mimeOf(value: string | null | undefined): string | null {
+  const trimmed = value?.trim();
+  return trimmed && trimmed.length <= 255 ? trimmed : null;
+}
+
+function item(url: string, source: RawItem['source'], extra: Partial<RawItem> = {}): RawItem {
+  return {
+    url,
+    source,
+    mime: null,
+    width: null,
+    height: null,
+    duration: null,
+    live: false,
+    title: null,
+    thumbnailUrl: null,
+    track: null,
+    variants: [],
+    ad: false,
+    thumbnailOf: null,
+    ...extra,
+  };
+}
+
+/** Parses a srcset attribute following the HTML candidate-string rules. */
+export function parseSrcset(srcset: string, base: string): Variant[] {
+  const candidates: Variant[] = [];
+  let index = 0;
+  while (index < srcset.length && candidates.length < 32) {
+    while (index < srcset.length && /[\s,]/.test(srcset[index] ?? '')) index++;
+    if (index >= srcset.length) break;
+    const start = index;
+    while (index < srcset.length && !/\s/.test(srcset[index] ?? '')) index++;
+    let urlPart = srcset.slice(start, index);
+    let descriptors = '';
+    if (urlPart.endsWith(',')) {
+      urlPart = urlPart.replace(/,+$/, '');
+    } else {
+      const descriptorStart = index;
+      let depth = 0;
+      while (index < srcset.length) {
+        const char = srcset[index];
+        if (char === '(') depth++;
+        else if (char === ')') depth = Math.max(0, depth - 1);
+        else if (char === ',' && depth === 0) break;
+        index++;
+      }
+      descriptors = srcset.slice(descriptorStart, index).trim();
+      index++;
+    }
+    const url = resolve(urlPart, base);
+    if (!url) continue;
+    let width: number | null = null;
+    let density: number | null = null;
+    for (const descriptor of descriptors.split(/\s+/).filter(Boolean)) {
+      const widthMatch = /^(\d+)w$/i.exec(descriptor);
+      const densityMatch = /^(\d+(?:\.\d+)?)x$/i.exec(descriptor);
+      if (widthMatch) width = dimension(Number(widthMatch[1]));
+      else if (densityMatch) {
+        const value = Number(densityMatch[1]);
+        density = value > 0 && value <= 16 ? value : null;
+      }
+    }
+    candidates.push({ url, width, density, mime: null });
+  }
+  return candidates;
+}
+
+function isMediaLink(url: string, type: string | null): boolean {
+  if (type && MEDIA_TYPE.test(type.trim())) return true;
+  const extension = extensionFromUrl(url);
+  const info = extension ? lookupExtension(extension) : null;
+  return info != null && info.category !== 'segment' && !info.needsMimeConfirmation;
+}
+
+export class AdContainerCache {
+  private readonly cache = new WeakMap<Element, boolean>();
+
+  isInAdContainer(element: Element): boolean {
+    let current: Element | null = element;
+    const visited: Element[] = [];
+    let result = false;
+    for (let depth = 0; current && depth < 8; depth++) {
+      const cached = this.cache.get(current);
+      if (cached !== undefined) {
+        result = cached;
+        break;
+      }
+      visited.push(current);
+      if (looksLikeAd(current)) {
+        result = true;
+        break;
+      }
+      current = current.parentElement;
+    }
+    for (const node of visited) this.cache.set(node, result);
+    return result;
+  }
+}
+
+function looksLikeAd(element: Element): boolean {
+  const tokens = `${element.getAttribute('class') ?? ''} ${element.id}`
+    .split(/\s+/)
+    .filter(Boolean);
+  if (tokens.some((token) => AD_TOKEN.test(token))) return true;
+  if (AD_ATTRIBUTES.some((name) => element.hasAttribute(name))) return true;
+  const label = `${element.getAttribute('aria-label') ?? ''} ${element.getAttribute('aria-roledescription') ?? ''}`;
+  return /\badvertisement\b/i.test(label);
+}
+
+function titleOf(element: Element): string | null {
+  const caption = element.closest('figure')?.querySelector('figcaption')?.textContent;
+  return cleanText(
+    element.getAttribute('title') ?? element.getAttribute('aria-label') ?? caption ?? null,
+    300,
+  );
+}
+
+function scanMediaElement(element: Element, base: string, ads: AdContainerCache): RawItem[] {
+  const kind = element.localName === 'audio' ? 'audio' : 'video';
+  const media = element as HTMLMediaElement;
+  const sourceTypes = new Map<string, string | null>();
+  const urls: string[] = [];
+  for (const source of Array.from(element.children)) {
+    if (source.localName !== 'source') continue;
+    const url = resolve(source.getAttribute('src'), base, true);
+    if (url) {
+      sourceTypes.set(url, mimeOf(source.getAttribute('type')));
+      urls.push(url);
+    }
+  }
+  const current = resolve(
+    media.currentSrc || element.getAttribute('src') || element.getAttribute('data-src'),
+    base,
+    true,
+  );
+  if (current && !urls.includes(current)) urls.unshift(current);
+
+  const rawDuration = typeof media.duration === 'number' ? media.duration : Number.NaN;
+  const video = kind === 'video' ? (element as HTMLVideoElement) : null;
+  const shared: Partial<RawItem> = {
+    width: dimension(video?.videoWidth),
+    height: dimension(video?.videoHeight),
+    duration: Number.isFinite(rawDuration) && rawDuration > 0 ? rawDuration : null,
+    live: rawDuration === Infinity,
+    title: titleOf(element),
+    thumbnailUrl: video ? resolve(element.getAttribute('poster'), base) : null,
+    ad: ads.isInAdContainer(element),
+  };
+  return urls.map((url) => item(url, kind, { ...shared, mime: sourceTypes.get(url) ?? null }));
+}
+
+function scanImage(element: Element, base: string, ads: AdContainerCache): RawItem[] {
+  const image = element as HTMLImageElement;
+  let url = resolve(image.currentSrc || element.getAttribute('src'), base);
+  let source: RawItem['source'] = 'img';
+  const lazy =
+    element.getAttribute('data-src') ??
+    element.getAttribute('data-lazy-src') ??
+    element.getAttribute('data-original');
+  if (lazy && (!url || isPlaceholder(url))) {
+    url = resolve(lazy, base);
+    source = 'lazy';
+  }
+  if (!url) return [];
+  // Tracking pixels: a loaded 1x1 or 2x2 image that is not a lazy-load placeholder.
+  if (
+    source === 'img' &&
+    image.complete &&
+    image.naturalWidth > 0 &&
+    image.naturalWidth <= 2 &&
+    image.naturalHeight <= 2
+  ) {
+    return [];
+  }
+
+  const variants = parseSrcset(
+    element.getAttribute('srcset') ?? element.getAttribute('data-srcset') ?? '',
+    base,
+  );
+  const picture = element.parentElement?.localName === 'picture' ? element.parentElement : null;
+  if (picture) {
+    for (const sourceElement of Array.from(picture.children)) {
+      if (sourceElement.localName !== 'source') continue;
+      const mime = mimeOf(sourceElement.getAttribute('type'));
+      for (const candidate of parseSrcset(sourceElement.getAttribute('srcset') ?? '', base)) {
+        variants.push({ ...candidate, mime });
+      }
+    }
+  }
+
+  const link = element.closest('a[href]');
+  const linkUrl = link ? resolve(link.getAttribute('href'), base) : null;
+  const thumbnailOf =
+    linkUrl && linkUrl !== url && isMediaLink(linkUrl, link?.getAttribute('type') ?? null)
+      ? linkUrl
+      : null;
+
+  return [
+    item(url, source, {
+      width: image.complete ? dimension(image.naturalWidth) : null,
+      height: image.complete ? dimension(image.naturalHeight) : null,
+      title: cleanText(element.getAttribute('alt') || element.getAttribute('title'), 300),
+      variants: variants.slice(0, 32),
+      ad: ads.isInAdContainer(element),
+      thumbnailOf,
+    }),
+  ];
+}
+
+function isPlaceholder(url: string): boolean {
+  return (
+    ((url.startsWith('data:image/gif') || url.startsWith('data:image/svg+xml')) &&
+      url.length < 2000) ||
+    PLACEHOLDER.test(url)
+  );
+}
+
+function scanTrack(element: Element, base: string, ads: AdContainerCache): RawItem[] {
+  const url = resolve(element.getAttribute('src'), base);
+  if (!url) return [];
+  const label = cleanText(element.getAttribute('label'), 200);
+  return [
+    item(url, 'track', {
+      title: label,
+      track: {
+        kind: cleanText(element.getAttribute('kind') ?? 'subtitles', 40),
+        language: cleanText(element.getAttribute('srclang'), 40),
+        label,
+      },
+      ad: ads.isInAdContainer(element),
+    }),
+  ];
+}
+
+function scanLink(element: Element, base: string, ads: AdContainerCache): RawItem[] {
+  const raw = element.getAttribute('href')?.trim();
+  if (!raw || raw.startsWith('#')) return [];
+  const type = element.getAttribute('type');
+  if (!(type && MEDIA_TYPE.test(type.trim())) && !HAS_EXTENSION.test(raw)) return [];
+  const url = resolve(raw, base);
+  if (!url || !isMediaLink(url, type)) return [];
+  const image = element.querySelector('img');
+  const thumbnail = image ? resolve(image.currentSrc || image.getAttribute('src'), base) : null;
+  return [
+    item(url, 'link', {
+      mime: mimeOf(type),
+      title: cleanText(
+        element.getAttribute('download') || element.textContent || element.getAttribute('title'),
+        300,
+      ),
+      thumbnailUrl: thumbnail,
+      ad: ads.isInAdContainer(element),
+    }),
+  ];
+}
+
+function scanEmbed(element: Element, base: string, ads: AdContainerCache): RawItem[] {
+  const url = resolve(element.getAttribute('src') ?? element.getAttribute('data'), base);
+  const type = element.getAttribute('type');
+  if (!url || !isMediaLink(url, type)) return [];
+  return [item(url, 'embed', { mime: mimeOf(type), ad: ads.isInAdContainer(element) })];
+}
+
+function scanLazy(element: Element, base: string, ads: AdContainerCache): RawItem[] {
+  const raw =
+    element.getAttribute('data-src') ??
+    element.getAttribute('data-lazy-src') ??
+    element.getAttribute('data-original');
+  const variants = parseSrcset(element.getAttribute('data-srcset') ?? '', base);
+  const url = resolve(raw, base) ?? variants[0]?.url ?? null;
+  if (!url || !isMediaLink(url, null)) return [];
+  return [item(url, 'lazy', { variants, ad: ads.isInAdContainer(element) })];
+}
+
+/** Scans one element (not its descendants). */
+export function scanElement(
+  element: Element,
+  base: string,
+  ads = new AdContainerCache(),
+): RawItem[] {
+  switch (element.localName) {
+    case 'video':
+    case 'audio':
+      return scanMediaElement(element, base, ads);
+    case 'img':
+      return scanImage(element, base, ads);
+    case 'track':
+      return scanTrack(element, base, ads);
+    case 'a':
+      return scanLink(element, base, ads);
+    case 'embed':
+    case 'object':
+      return scanEmbed(element, base, ads);
+    default:
+      return scanLazy(element, base, ads);
+  }
+}
+
+// Node-type checks instead of instanceof: content scripts and tests can see
+// nodes from another realm (frames, test DOM implementations).
+function isElement(node: ParentNode): node is Element {
+  return (node as Node).nodeType === 1;
+}
+
+function isDocument(node: ParentNode): node is Document {
+  return (node as Node).nodeType === 9;
+}
+
+/** Elements under `root` (including `root` itself) that may reference media. */
+export function mediaElementsIn(root: ParentNode): Element[] {
+  const elements = Array.from(root.querySelectorAll(ELEMENT_SELECTOR));
+  if (isElement(root) && root.matches(ELEMENT_SELECTOR)) elements.unshift(root);
+  return elements;
+}
+
+export function scanOpenGraph(document: Document, base: string): RawItem[] {
+  const content = (property: string) =>
+    document.querySelector(`meta[property="${property}"]`)?.getAttribute('content') ?? null;
+  const items: RawItem[] = [];
+  for (const [property, typeProperty] of OPEN_GRAPH_MEDIA) {
+    const url = resolve(content(property), base);
+    if (!url) continue;
+    const isVideo = property.startsWith('og:video');
+    items.push(
+      item(url, 'meta', {
+        mime: mimeOf(content(typeProperty)),
+        width: isVideo ? dimension(Number(content('og:video:width'))) : null,
+        height: isVideo ? dimension(Number(content('og:video:height'))) : null,
+        title: cleanText(content('og:title'), 300),
+        thumbnailUrl: isVideo ? resolve(content('og:image'), base) : null,
+      }),
+    );
+  }
+  return items;
+}
+
+/** Full scan of a document or subtree. Each URL is reported once. */
+export function scanRoot(root: ParentNode, base: string, ads = new AdContainerCache()): RawItem[] {
+  const seen = new Set<string>();
+  const items: RawItem[] = [];
+  const add = (found: RawItem[]) => {
+    for (const entry of found) {
+      if (seen.has(entry.url)) continue;
+      seen.add(entry.url);
+      items.push(entry);
+    }
+  };
+  for (const element of mediaElementsIn(root)) add(scanElement(element, base, ads));
+  if (isDocument(root)) add(scanOpenGraph(root, base));
+  return items;
+}

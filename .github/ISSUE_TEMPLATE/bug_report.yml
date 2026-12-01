@@ -1,0 +1,72 @@
+name: Bug report
+description: Something does not work as described.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Please do not include private or signed links, account details or anything from your own browsing that you would not share publicly. Report security problems privately: see SECURITY.md.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open a page with …
+        2. Click the MediaGrab button
+        3. …
+    validations:
+      required: true
+  - type: input
+    id: test-page
+    attributes:
+      label: Public test page
+      description: A public page, or attach a minimal HTML file, that shows the problem. Leave empty if you cannot share one.
+  - type: input
+    id: mediagrab-version
+    attributes:
+      label: MediaGrab version
+      description: Shown on the browser's extensions page.
+      placeholder: 1.0.0
+    validations:
+      required: true
+  - type: dropdown
+    id: browser
+    attributes:
+      label: Browser
+      options: [Google Chrome, Microsoft Edge, Brave, Other Chromium browser]
+    validations:
+      required: true
+  - type: input
+    id: browser-version
+    attributes:
+      label: Browser version
+      placeholder: '158.0.8127.37'
+    validations:
+      required: true
+  - type: dropdown
+    id: access
+    attributes:
+      label: How was the page scanned?
+      options:
+        - Clicked the toolbar button (no site access)
+        - Automatic detection on an allowed site
+        - Not sure
+  - type: textarea
+    id: details
+    attributes:
+      label: Error messages or screenshots
+      description: The message MediaGrab showed, errors from the service worker console (extensions page, Inspect views), screenshots.
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: Scope
+      options:
+        - label: This is not a request to download DRM-protected media or to bypass a login, paywall or other access restriction.
+          required: true

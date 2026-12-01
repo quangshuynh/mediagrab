@@ -1,0 +1,408 @@
+import { LoaderCircle, X, type LucideIcon } from 'lucide-react';
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ButtonHTMLAttributes,
+  type ReactNode,
+} from 'react';
+
+export function cx(...classes: Array<string | false | null | undefined>): string {
+  return classes.filter(Boolean).join(' ');
+}
+
+type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger';
+
+const BUTTON_VARIANTS: Record<ButtonVariant, string> = {
+  primary: 'bg-action text-action-ink hover:opacity-90',
+  secondary: 'border border-line-strong bg-surface text-ink hover:bg-raised',
+  ghost: 'text-ink hover:bg-raised',
+  danger: 'border border-line-strong bg-surface text-danger hover:bg-raised',
+};
+
+export function Button({
+  variant = 'secondary',
+  icon: Icon,
+  busy = false,
+  className,
+  children,
+  ...props
+}: ButtonHTMLAttributes<HTMLButtonElement> & {
+  variant?: ButtonVariant;
+  icon?: LucideIcon;
+  busy?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      {...props}
+      disabled={props.disabled || busy}
+      className={cx(
+        'inline-flex h-8 items-center justify-center gap-1.5 rounded-md px-3 text-[13px] font-medium whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:opacity-50',
+        BUTTON_VARIANTS[variant],
+        className,
+      )}
+    >
+      {busy ? (
+        <LoaderCircle className="size-4 animate-spin" aria-hidden />
+      ) : Icon ? (
+        <Icon className="size-4" aria-hidden />
+      ) : null}
+      {children}
+    </button>
+  );
+}
+
+export function IconButton({
+  label,
+  icon: Icon,
+  className,
+  tone = 'default',
+  ...props
+}: ButtonHTMLAttributes<HTMLButtonElement> & {
+  label: string;
+  icon: LucideIcon;
+  tone?: 'default' | 'strong';
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      {...props}
+      className={cx(
+        'inline-flex size-8 shrink-0 items-center justify-center rounded-md transition-colors disabled:cursor-not-allowed disabled:opacity-40',
+        tone === 'strong'
+          ? 'bg-action text-action-ink hover:opacity-90'
+          : 'text-muted hover:bg-raised hover:text-ink',
+        className,
+      )}
+    >
+      <Icon className="size-4" aria-hidden />
+    </button>
+  );
+}
+
+export function Spinner({ className }: { className?: string }) {
+  return <LoaderCircle className={cx('size-4 animate-spin text-muted', className)} aria-hidden />;
+}
+
+export function Switch({
+  checked,
+  onChange,
+  label,
+  description,
+  disabled,
+}: {
+  checked: boolean;
+  onChange: (value: boolean) => void;
+  label: string;
+  description?: ReactNode;
+  disabled?: boolean;
+}) {
+  const id = useId();
+  return (
+    <div className="flex items-start justify-between gap-6 py-2.5">
+      <label htmlFor={id} className="min-w-0 cursor-pointer">
+        <span className="block text-sm font-medium text-ink">{label}</span>
+        {description ? (
+          <span className="mt-0.5 block text-[13px] text-muted">{description}</span>
+        ) : null}
+      </label>
+      <button
+        id={id}
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        disabled={disabled}
+        onClick={() => onChange(!checked)}
+        className={cx(
+          'relative mt-0.5 h-5 w-9 shrink-0 rounded-full transition-colors disabled:opacity-50',
+          checked ? 'bg-action' : 'bg-line-strong',
+        )}
+      >
+        <span
+          className={cx(
+            // left-0: without it the knob starts from the button's centred content.
+            'absolute top-0.5 left-0 size-4 rounded-full bg-surface shadow-sm transition-transform',
+            checked ? 'translate-x-[18px]' : 'translate-x-0.5',
+          )}
+        />
+      </button>
+    </div>
+  );
+}
+
+export function Select<T extends string>({
+  value,
+  options,
+  onChange,
+  label,
+  className,
+}: {
+  value: T;
+  options: ReadonlyArray<{ value: T; label: string }>;
+  onChange: (value: T) => void;
+  label: string;
+  className?: string;
+}) {
+  return (
+    <select
+      aria-label={label}
+      title={label}
+      value={value}
+      onChange={(event) => onChange(event.target.value as T)}
+      className={cx(
+        'h-8 rounded-md border border-line-strong bg-surface px-2 text-[13px] text-ink',
+        className,
+      )}
+    >
+      {options.map((option) => (
+        <option key={option.value} value={option.value}>
+          {option.label}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+export function ProgressBar({
+  value,
+  tone = 'default',
+}: {
+  value: number | null;
+  tone?: 'default' | 'danger';
+}) {
+  return (
+    <div
+      className="h-1 w-full overflow-hidden rounded-full bg-sunken"
+      role="progressbar"
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={value ?? undefined}
+    >
+      <div
+        className={cx(
+          'h-full rounded-full transition-[width] duration-300',
+          tone === 'danger' ? 'bg-danger' : 'bg-action',
+          value == null && 'w-1/3 animate-pulse',
+        )}
+        style={
+          value == null
+            ? undefined
+            : { width: value <= 0 ? '0%' : `${Math.max(2, Math.min(100, value))}%` }
+        }
+      />
+    </div>
+  );
+}
+
+export function EmptyState({
+  icon: Icon,
+  title,
+  children,
+  actions,
+}: {
+  icon: LucideIcon;
+  title: string;
+  children?: ReactNode;
+  actions?: ReactNode;
+}) {
+  return (
+    <div className="flex flex-1 flex-col items-center justify-center px-8 py-10 text-center">
+      <div className="mb-3 flex size-10 items-center justify-center rounded-full bg-sunken text-muted">
+        <Icon className="size-5" aria-hidden />
+      </div>
+      <h2 className="text-sm font-semibold text-ink">{title}</h2>
+      {children ? (
+        <div className="mt-1.5 max-w-[300px] text-[13px] leading-relaxed text-muted">
+          {children}
+        </div>
+      ) : null}
+      {actions ? <div className="mt-4 flex flex-wrap justify-center gap-2">{actions}</div> : null}
+    </div>
+  );
+}
+
+/** A modal panel. Closes on Escape and returns focus to the opener. */
+export function Sheet({
+  title,
+  onClose,
+  children,
+  wide = false,
+}: {
+  title: string;
+  onClose: () => void;
+  children: ReactNode;
+  wide?: boolean;
+}) {
+  const panel = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const opener = document.activeElement as HTMLElement | null;
+    panel.current?.focus();
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      opener?.focus();
+    };
+  }, [onClose]);
+  return (
+    <div
+      className="fixed inset-0 z-40 flex items-end justify-center bg-black/40 sm:items-center"
+      onMouseDown={(event) => event.target === event.currentTarget && onClose()}
+    >
+      <div
+        ref={panel}
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        tabIndex={-1}
+        className={cx(
+          'flex max-h-[92vh] w-full flex-col overflow-hidden rounded-t-xl border border-line bg-surface shadow-xl outline-none sm:rounded-xl',
+          wide ? 'sm:max-w-3xl' : 'sm:max-w-lg',
+        )}
+      >
+        <div className="flex items-center gap-2 border-b border-line px-4 py-2.5">
+          <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">{title}</h2>
+          <IconButton label="Close" icon={X} onClick={onClose} />
+        </div>
+        <div className="min-h-0 flex-1 overflow-auto">{children}</div>
+      </div>
+    </div>
+  );
+}
+
+export interface MenuItem {
+  label: string;
+  icon: LucideIcon;
+  onSelect: () => void;
+  disabled?: boolean;
+  tone?: 'default' | 'danger';
+}
+
+/** Accessible dropdown menu (button + list), keyboard navigable. */
+export function Menu({
+  label,
+  icon,
+  items,
+}: {
+  label: string;
+  icon: LucideIcon;
+  items: MenuItem[];
+}) {
+  const [open, setOpen] = useState(false);
+  const [above, setAbove] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLUListElement>(null);
+  const menuId = useId();
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointer = (event: MouseEvent) => {
+      if (!root.current?.contains(event.target as Node)) setOpen(false);
+    };
+    document.addEventListener('mousedown', onPointer);
+    list.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
+    return () => document.removeEventListener('mousedown', onPointer);
+  }, [open]);
+
+  const toggle = () => {
+    if (!open && root.current) {
+      const rect = root.current.getBoundingClientRect();
+      setAbove(window.innerHeight - rect.bottom < 280 && rect.top > 280);
+    }
+    setOpen((value) => !value);
+  };
+
+  const onKeyDown = (event: React.KeyboardEvent) => {
+    const buttons = [
+      ...(list.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? []),
+    ];
+    const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    if (event.key === 'Escape') {
+      setOpen(false);
+      root.current?.querySelector<HTMLButtonElement>('button')?.focus();
+    } else if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      buttons[(index + 1) % buttons.length]?.focus();
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      buttons[(index - 1 + buttons.length) % buttons.length]?.focus();
+    }
+  };
+
+  return (
+    <div ref={root} className="relative" onKeyDown={onKeyDown}>
+      <IconButton
+        label={label}
+        icon={icon}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-controls={menuId}
+        onClick={toggle}
+      />
+      {open ? (
+        <ul
+          id={menuId}
+          ref={list}
+          role="menu"
+          className={cx(
+            'absolute right-0 z-30 min-w-[200px] rounded-lg border border-line bg-surface p-1 shadow-lg',
+            above ? 'bottom-9' : 'top-9',
+          )}
+        >
+          {items.map((item) => (
+            <li key={item.label} role="none">
+              <button
+                type="button"
+                role="menuitem"
+                disabled={item.disabled}
+                onClick={() => {
+                  setOpen(false);
+                  item.onSelect();
+                }}
+                className={cx(
+                  'flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-[13px] hover:bg-raised focus:bg-raised focus:outline-none disabled:opacity-40',
+                  item.tone === 'danger' ? 'text-danger' : 'text-ink',
+                )}
+              >
+                <item.icon className="size-4 text-muted" aria-hidden />
+                {item.label}
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
+
+export function Notice({
+  tone = 'info',
+  children,
+  action,
+}: {
+  tone?: 'info' | 'warning' | 'danger';
+  children: ReactNode;
+  action?: ReactNode;
+}) {
+  return (
+    <div
+      className={cx(
+        'flex items-start gap-3 rounded-lg border px-3 py-2.5 text-[13px]',
+        tone === 'danger'
+          ? 'border-danger/30 bg-danger/5 text-ink'
+          : tone === 'warning'
+            ? 'border-warning/30 bg-warning/5 text-ink'
+            : 'border-line bg-raised text-ink',
+      )}
+    >
+      <div className="min-w-0 flex-1 leading-relaxed">{children}</div>
+      {action}
+    </div>
+  );
+}

@@ -1,0 +1,708 @@
+import {
+  Ban,
+  Copy,
+  Download,
+  Ellipsis,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  FileDown,
+  Globe,
+  Info,
+  Link,
+  Lock,
+  PanelsTopLeft,
+  RefreshCw,
+  Search,
+  Settings as SettingsIcon,
+  TriangleAlert,
+} from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import type { ScanResponse, TabStateResponse } from '../core/api';
+import type { DownloadJob } from '../core/download/types';
+import {
+  countByCategory,
+  filterOptionsFromSettings,
+  filterRecords,
+  sortRecords,
+  type CategoryFilter,
+  type SortKey,
+} from '../core/media/filter';
+import { MEDIA_CATEGORIES, type MediaRecord } from '../core/media/types';
+import type { StreamSelection } from '../core/messages';
+import { siteDomain } from '../core/security/url';
+import type { Settings } from '../core/settings/settings';
+import { formatSpeed } from '../core/util/format';
+import { ext } from '../platform/browser';
+import { requestSiteAccess } from '../platform/permissions';
+import { CATEGORY_META } from '../ui/categories';
+import {
+  Button,
+  cx,
+  EmptyState,
+  IconButton,
+  Menu,
+  ProgressBar,
+  Select,
+  Sheet,
+  Spinner,
+} from '../ui/components';
+import { openManager, request, useBackground, useCopy, useSettings, useTheme } from '../ui/hooks';
+import { Logo } from '../ui/Logo';
+import {
+  canPreview,
+  copyableUrl,
+  DetailsView,
+  isActiveJob,
+  jobPercent,
+  JobStatus,
+  latestJobsByMedia,
+  MediaFacts,
+  MediaThumb,
+  mediaName,
+  openSourcePage,
+  PreviewView,
+  startDownloads,
+  StreamControls,
+  UnsupportedReason,
+} from '../ui/media';
+
+const SORT_OPTIONS: ReadonlyArray<{ value: SortKey; label: string }> = [
+  { value: 'relevance', label: 'Best first' },
+  { value: 'size', label: 'Largest' },
+  { value: 'resolution', label: 'Highest resolution' },
+  { value: 'duration', label: 'Longest' },
+  { value: 'detected', label: 'Newest' },
+  { value: 'name', label: 'Name' },
+];
+
+async function resolveTabId(): Promise<number | null> {
+  // `?tab=<id>` lets the popup be opened as a page for a specific tab (testing, screenshots).
+  const fromQuery = new URLSearchParams(location.search).get('tab');
+  if (fromQuery && /^\d+$/.test(fromQuery)) return Number(fromQuery);
+  const [tab] = await ext.tabs.query({ active: true, currentWindow: true });
+  return tab?.id ?? null;
+}
+
+interface ScanResult {
+  request: number;
+  result: ScanResponse;
+}
+
+export function PopupApp() {
+  const { settings, loaded } = useSettings();
+  useTheme(settings.appearance.theme);
+  const [tabId, setTabId] = useState<number | null | undefined>(undefined);
+  const [scanRequest, setScanRequest] = useState(0);
+  const [scanResult, setScanResult] = useState<ScanResult | null>(null);
+  const [category, setCategory] = useState<CategoryFilter>('all');
+  const [query, setQuery] = useState('');
+  const [sort, setSort] = useState<SortKey>('relevance');
+  const [showHidden, setShowHidden] = useState(false);
+  const [sheet, setSheet] = useState<{ kind: 'preview' | 'details'; record: MediaRecord } | null>(
+    null,
+  );
+  const [notice, setNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    void resolveTabId().then(setTabId);
+  }, []);
+
+  const { tabState, jobs } = useBackground(
+    { tabId: tabId ?? null, downloads: true, library: false },
+    tabId != null,
+  );
+
+  const runScan = useCallback(() => setScanRequest((value) => value + 1), []);
+
+  useEffect(() => {
+    if (tabId == null) return;
+    let cancelled = false;
+    void request<ScanResponse>({ type: 'tab/scan', tabId })
+      .catch((error: unknown): ScanResponse => ({
+        ok: false,
+        reason: 'error',
+        message: error instanceof Error ? error.message : 'Scan failed.',
+      }))
+      .then((result) => {
+        if (!cancelled) setScanResult({ request: scanRequest, result });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [tabId, scanRequest]);
+  const scan =
+    scanResult && scanResult.request === scanRequest
+      ? ({ status: 'done', result: scanResult.result } as const)
+      : ({ status: 'scanning' } as const);
+
+  const filterOptions = useMemo(
+    () => filterOptionsFromSettings(settings, { category, query, showHidden }),
+    [settings, category, query, showHidden],
+  );
+  const records = tabState?.records ?? [];
+  const counts = countByCategory(records, { ...filterOptions, category: 'all' });
+  const visible = sortRecords(
+    filterRecords(records, filterOptions),
+    sort,
+    sort === 'name' ? 'asc' : 'desc',
+  );
+  const hiddenCount = records.filter((record) => record.hidden).length;
+  const jobsByMedia = useMemo(() => latestJobsByMedia(jobs), [jobs]);
+
+  const download = useCallback(
+    (record: MediaRecord, options: { saveAs?: boolean; stream?: StreamSelection } = {}) => {
+      void startDownloads(
+        [{ record, stream: options.stream ?? null }],
+        options.saveAs ?? settings.downloads.saveAs,
+      )
+        .then((response) => {
+          if (response.errors[0]) setNotice(response.errors[0].message);
+        })
+        .catch((error: unknown) =>
+          setNotice(error instanceof Error ? error.message : 'Download failed.'),
+        );
+    },
+    [settings.downloads.saveAs],
+  );
+
+  const hide = useCallback((record: MediaRecord, hidden: boolean) => {
+    void request({ type: 'media/set-hidden', tabId: record.tabId, mediaIds: [record.id], hidden });
+  }, []);
+
+  const scanning =
+    scan.status === 'scanning' || (scan.status === 'done' && scan.result.ok && !tabState?.scanned);
+
+  return (
+    <div className="flex h-[580px] w-[420px] flex-col bg-canvas text-[13px] text-ink">
+      <header className="flex items-center gap-2 border-b border-line bg-surface px-3 py-2">
+        <Logo className="size-6" />
+        <span className="flex-1 text-[15px] font-semibold tracking-tight">MediaGrab</span>
+        <IconButton
+          label="Scan the page again"
+          icon={RefreshCw}
+          onClick={runScan}
+          disabled={tabId == null}
+        />
+        <div className="relative">
+          <IconButton
+            label="Open the media manager"
+            icon={PanelsTopLeft}
+            onClick={() => openManager(jobs.some(isActiveJob) ? 'downloads' : 'library')}
+          />
+          {jobs.some(isActiveJob) ? (
+            <span className="pointer-events-none absolute -top-0.5 -right-0.5 min-w-4 rounded-full bg-action px-1 text-center text-[10px] leading-4 font-semibold text-action-ink tabular">
+              {jobs.filter(isActiveJob).length}
+            </span>
+          ) : null}
+        </div>
+        <IconButton label="Settings" icon={SettingsIcon} onClick={() => openManager('settings')} />
+      </header>
+
+      <PageStatus tabState={tabState} settings={settings} total={counts.all} />
+
+      {renderBody()}
+
+      {notice ? (
+        <div className="flex items-start gap-2 border-t border-line bg-surface px-3 py-2 text-[12px]">
+          <TriangleAlert className="mt-px size-3.5 shrink-0 text-warning" aria-hidden />
+          <span className="flex-1">{notice}</span>
+          <button
+            type="button"
+            className="text-muted hover:text-ink"
+            onClick={() => setNotice(null)}
+          >
+            Dismiss
+          </button>
+        </div>
+      ) : null}
+      <QueueFooter jobs={jobs} />
+
+      {sheet ? (
+        <Sheet title={mediaName(sheet.record)} onClose={() => setSheet(null)}>
+          {sheet.kind === 'preview' ? (
+            <PreviewView record={sheet.record} />
+          ) : (
+            <DetailsView
+              record={sheet.record}
+              actions={
+                sheet.record.capability === 'direct' ? (
+                  <Button variant="primary" icon={Download} onClick={() => download(sheet.record)}>
+                    Download
+                  </Button>
+                ) : null
+              }
+            />
+          )}
+        </Sheet>
+      ) : null}
+    </div>
+  );
+
+  function renderBody() {
+    if (tabId === null) {
+      return (
+        <EmptyState icon={Info} title="No active tab">
+          Open MediaGrab from a browser tab with a web page.
+        </EmptyState>
+      );
+    }
+    if (!loaded || tabId === undefined) return <LoadingList />;
+    if (scan.status === 'done' && !scan.result.ok)
+      return <ScanProblem result={scan.result} tabState={tabState} onRetry={runScan} />;
+    if (tabState?.restricted)
+      return (
+        <ScanProblem
+          result={{ ok: false, reason: 'restricted', message: '' }}
+          tabState={tabState}
+          onRetry={runScan}
+        />
+      );
+    if (scanning && records.length === 0) return <LoadingList />;
+    if (records.length === 0 || (visible.length === 0 && !query && category === 'all')) {
+      return (
+        <EmptyState
+          icon={Search}
+          title="No media found on this page"
+          actions={
+            <>
+              <Button icon={RefreshCw} onClick={runScan}>
+                Scan again
+              </Button>
+              {hiddenCount > 0 ? (
+                <Button onClick={() => setShowHidden(true)}>Show {hiddenCount} hidden</Button>
+              ) : null}
+            </>
+          }
+        >
+          If the page loads media when you press play, start playback and scan again. Small images
+          below the size limit in Settings are not listed.
+        </EmptyState>
+      );
+    }
+    return (
+      <>
+        <CategoryLanes counts={counts} value={category} onChange={setCategory} />
+        <div className="flex items-center gap-2 border-b border-line bg-surface px-3 pb-2">
+          <label className="relative flex-1">
+            <Search
+              className="pointer-events-none absolute top-2 left-2 size-4 text-faint"
+              aria-hidden
+            />
+            <input
+              type="search"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="Search names and links"
+              aria-label="Search media"
+              className="h-8 w-full rounded-md border border-line-strong bg-surface pr-2 pl-8 text-[13px] placeholder:text-faint"
+            />
+          </label>
+          <Select label="Sort" value={sort} onChange={setSort} options={SORT_OPTIONS} />
+        </div>
+        {visible.length === 0 ? (
+          <EmptyState icon={Search} title="Nothing matches">
+            Try another search or category.
+          </EmptyState>
+        ) : (
+          <ul
+            className="min-h-0 flex-1 divide-y divide-line overflow-y-auto bg-surface"
+            aria-label="Detected media"
+          >
+            {visible.map((record) => (
+              <MediaRow
+                key={record.id}
+                record={record}
+                job={jobsByMedia.get(record.id) ?? null}
+                settings={settings}
+                onDownload={download}
+                onHide={hide}
+                onOpen={(kind) => setSheet({ kind, record })}
+              />
+            ))}
+          </ul>
+        )}
+        {hiddenCount > 0 ? (
+          <button
+            type="button"
+            onClick={() => setShowHidden((value) => !value)}
+            className="border-t border-line bg-surface px-3 py-1.5 text-left text-[12px] text-muted hover:text-ink"
+          >
+            {showHidden
+              ? 'Hide hidden items'
+              : `${hiddenCount} hidden ${hiddenCount === 1 ? 'item' : 'items'}`}
+          </button>
+        ) : null}
+      </>
+    );
+  }
+}
+
+function PageStatus({
+  tabState,
+  settings,
+  total,
+}: {
+  tabState: TabStateResponse | null;
+  settings: Settings;
+  total: number;
+}) {
+  const domain = tabState?.pageUrl ? siteDomain(tabState.pageUrl) : null;
+  const canAsk = tabState?.pageUrl && domain && !tabState.restricted && !tabState.excluded;
+  return (
+    <div className="border-b border-line bg-surface px-3 pt-2 pb-2">
+      <div className="flex items-baseline gap-2">
+        <span className="max-w-[45%] shrink-0 truncate font-semibold" title={domain ?? undefined}>
+          {domain ?? 'This page'}
+        </span>
+        <span
+          className="min-w-0 flex-1 truncate text-muted"
+          title={tabState?.pageTitle ?? undefined}
+        >
+          {tabState?.pageTitle ?? ''}
+        </span>
+        <span className="shrink-0 text-muted tabular">{total > 0 ? `${total} found` : ''}</span>
+      </div>
+      {tabState && canAsk ? (
+        <div className="mt-1 flex items-center gap-2 text-[12px] text-muted">
+          {tabState.autoDetect ? (
+            <>
+              <span className="size-1.5 rounded-full bg-success" aria-hidden />
+              <span>Detecting automatically on {domain}</span>
+            </>
+          ) : tabState.hostAccess !== 'none' && !settings.detection.autoDetect ? (
+            <>
+              <span className="size-1.5 rounded-full bg-faint" aria-hidden />
+              <span>Automatic detection is off in Settings</span>
+            </>
+          ) : (
+            <>
+              <span className="size-1.5 rounded-full bg-faint" aria-hidden />
+              <span className="flex-1">Scanned when you open MediaGrab</span>
+              <button
+                type="button"
+                className="font-medium text-ink underline-offset-2 hover:underline"
+                onClick={() => void requestSiteAccess(tabState.pageUrl ?? '')}
+              >
+                Detect automatically here
+              </button>
+            </>
+          )}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function CategoryLanes({
+  counts,
+  value,
+  onChange,
+}: {
+  counts: Record<CategoryFilter, number>;
+  value: CategoryFilter;
+  onChange: (value: CategoryFilter) => void;
+}) {
+  const tabs: CategoryFilter[] = ['all', ...MEDIA_CATEGORIES];
+  return (
+    <div
+      role="tablist"
+      aria-label="Media categories"
+      className="flex gap-0.5 overflow-x-auto bg-surface px-2.5 pt-2 pb-2 [scrollbar-width:none]"
+    >
+      {tabs.map((tab) => {
+        const meta = tab === 'all' ? null : CATEGORY_META[tab];
+        const selected = value === tab;
+        return (
+          <button
+            key={tab}
+            type="button"
+            role="tab"
+            aria-selected={selected}
+            onClick={() => onChange(tab)}
+            className={cx(
+              'flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-[12px] transition-colors',
+              selected ? 'bg-action text-action-ink' : 'text-muted hover:bg-raised hover:text-ink',
+              counts[tab] === 0 && !selected && 'opacity-50',
+            )}
+          >
+            {meta ? (
+              <span className={cx('h-3 w-[3px] rounded-full', meta.lane)} aria-hidden />
+            ) : null}
+            <span>{meta ? meta.plural : 'All'}</span>
+            <span className="tabular opacity-80">{counts[tab]}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function MediaRow({
+  record,
+  job,
+  settings,
+  onDownload,
+  onHide,
+  onOpen,
+}: {
+  record: MediaRecord;
+  job: DownloadJob | null;
+  settings: Settings;
+  onDownload: (
+    record: MediaRecord,
+    options?: { saveAs?: boolean; stream?: StreamSelection },
+  ) => void;
+  onHide: (record: MediaRecord, hidden: boolean) => void;
+  onOpen: (kind: 'preview' | 'details') => void;
+}) {
+  const [copied, copy] = useCopy();
+  const meta = CATEGORY_META[record.category];
+  const url = copyableUrl(record);
+  const unsupported = record.capability === 'none';
+  return (
+    <li className={cx('relative flex gap-2.5 py-2 pr-2 pl-3.5', record.hidden && 'opacity-60')}>
+      <span
+        className={cx(
+          'absolute top-2 bottom-2 left-0 w-[3px] rounded-r',
+          unsupported ? 'bg-line-strong' : meta.lane,
+        )}
+        aria-hidden
+      />
+      <button
+        type="button"
+        className="shrink-0 self-start rounded"
+        onClick={() => onOpen(canPreview(record) ? 'preview' : 'details')}
+        aria-label={
+          canPreview(record) ? `Preview ${mediaName(record)}` : `Details of ${mediaName(record)}`
+        }
+      >
+        <MediaThumb record={record} loadImages={settings.privacy.loadThumbnails} />
+      </button>
+      <div className="min-w-0 flex-1">
+        <div
+          className={cx('truncate font-medium', unsupported && 'text-muted')}
+          title={mediaName(record)}
+        >
+          {mediaName(record)}
+        </div>
+        <div className="mt-0.5">
+          <MediaFacts record={record} />
+        </div>
+        {record.likelyAd ? (
+          <p className="mt-0.5 text-[11px] text-warning">Likely advertisement</p>
+        ) : null}
+        <UnsupportedReason record={record} />
+        {record.capability === 'stream' ? (
+          <StreamControls
+            record={record}
+            settings={settings}
+            onDownload={(stream) => onDownload(record, { stream })}
+          />
+        ) : null}
+        {job ? <JobStatus job={job} /> : null}
+        {copied ? <p className="mt-0.5 text-[11px] text-success">Copied</p> : null}
+      </div>
+      <div className="flex shrink-0 items-start gap-0.5">
+        {record.capability === 'direct' ? (
+          <IconButton
+            label={`Download ${mediaName(record)}`}
+            icon={Download}
+            tone="strong"
+            onClick={() => onDownload(record)}
+          />
+        ) : null}
+        <Menu
+          label="More actions"
+          icon={Ellipsis}
+          items={[
+            {
+              label: 'Download',
+              icon: Download,
+              onSelect: () => onDownload(record, { saveAs: false }),
+              disabled: record.capability !== 'direct',
+            },
+            {
+              label: 'Download as…',
+              icon: FileDown,
+              onSelect: () => onDownload(record, { saveAs: true }),
+              disabled: record.capability !== 'direct',
+            },
+            {
+              label: 'Preview',
+              icon: Eye,
+              onSelect: () => onOpen('preview'),
+              disabled: !canPreview(record),
+            },
+            {
+              label: 'Copy media link',
+              icon: Link,
+              onSelect: () => url && copy('media', url),
+              disabled: !url,
+            },
+            { label: 'Copy page link', icon: Copy, onSelect: () => copy('page', record.pageUrl) },
+            {
+              label: 'Open source page',
+              icon: ExternalLink,
+              onSelect: () => openSourcePage(record),
+            },
+            { label: 'Details', icon: Info, onSelect: () => onOpen('details') },
+            record.hidden
+              ? { label: 'Show again', icon: Eye, onSelect: () => onHide(record, false) }
+              : { label: 'Hide', icon: EyeOff, onSelect: () => onHide(record, true) },
+          ]}
+        />
+      </div>
+    </li>
+  );
+}
+
+function ScanProblem({
+  result,
+  tabState,
+  onRetry,
+}: {
+  result: Extract<ScanResponse, { ok: false }>;
+  tabState: TabStateResponse | null;
+  onRetry: () => void;
+}) {
+  switch (result.reason) {
+    case 'restricted':
+      return (
+        <EmptyState icon={Lock} title="This page can't be scanned">
+          Browsers do not let extensions read their own pages, extension stores or local files. Open
+          MediaGrab on a website instead.
+        </EmptyState>
+      );
+    case 'excluded':
+      return (
+        <EmptyState
+          icon={Ban}
+          title="This site is excluded"
+          actions={
+            <Button icon={SettingsIcon} onClick={() => openManager('settings')}>
+              Edit site rules
+            </Button>
+          }
+        >
+          You asked MediaGrab never to scan{' '}
+          {tabState?.pageUrl ? siteDomain(tabState.pageUrl) : 'this site'}.
+        </EmptyState>
+      );
+    case 'incognito':
+      return (
+        <EmptyState
+          icon={EyeOff}
+          title="Off in private windows"
+          actions={
+            <Button icon={SettingsIcon} onClick={() => openManager('settings')}>
+              Open settings
+            </Button>
+          }
+        >
+          MediaGrab does not work in private windows unless you turn that on in Settings.
+        </EmptyState>
+      );
+    case 'no-access':
+      return (
+        <EmptyState
+          icon={Globe}
+          title="MediaGrab can't read this page yet"
+          actions={
+            <>
+              {tabState?.pageUrl ? (
+                <Button
+                  variant="primary"
+                  onClick={() =>
+                    void requestSiteAccess(tabState.pageUrl ?? '').then(
+                      (granted) => granted && onRetry(),
+                    )
+                  }
+                >
+                  Allow on this site
+                </Button>
+              ) : null}
+              <Button icon={RefreshCw} onClick={onRetry}>
+                Try again
+              </Button>
+            </>
+          }
+        >
+          Access is granted when you click the MediaGrab button. If you opened this panel another
+          way, allow access to the site.
+        </EmptyState>
+      );
+    case 'error':
+      return (
+        <EmptyState
+          icon={TriangleAlert}
+          title="Scanning failed"
+          actions={
+            <Button icon={RefreshCw} onClick={onRetry}>
+              Try again
+            </Button>
+          }
+        >
+          {result.message}
+        </EmptyState>
+      );
+  }
+}
+
+function LoadingList() {
+  return (
+    <div
+      className="flex min-h-0 flex-1 flex-col bg-surface"
+      aria-busy="true"
+      aria-label="Scanning the page"
+    >
+      <div className="flex items-center gap-2 px-3 py-3 text-[12px] text-muted">
+        <Spinner className="size-3.5" />
+        Scanning the page
+      </div>
+      {[0, 1, 2, 3].map((index) => (
+        <div key={index} className="flex gap-2.5 border-t border-line px-3.5 py-2.5">
+          <div className="h-9 w-12 animate-pulse rounded bg-sunken" />
+          <div className="flex-1 space-y-2 pt-1">
+            <div className="h-3 w-3/5 animate-pulse rounded bg-sunken" />
+            <div className="h-2.5 w-2/5 animate-pulse rounded bg-sunken" />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function QueueFooter({ jobs }: { jobs: DownloadJob[] }) {
+  const active = jobs.filter(isActiveJob);
+  if (active.length === 0) return null;
+  const downloading = active.filter((job) => job.state === 'downloading');
+  const percents = downloading.map(jobPercent).filter((value): value is number => value != null);
+  const average =
+    percents.length > 0
+      ? Math.round(percents.reduce((sum, value) => sum + value, 0) / percents.length)
+      : null;
+  const speed = downloading.reduce((sum, job) => sum + (job.speed ?? 0), 0);
+  return (
+    <button
+      type="button"
+      onClick={() => openManager('downloads')}
+      className="border-t border-line bg-surface px-3 py-2 text-left hover:bg-raised"
+    >
+      <div className="flex items-center justify-between gap-2 text-[12px]">
+        <span className="font-medium">
+          {downloading.length > 0 ? `Downloading ${downloading.length}` : 'Waiting'}
+          {active.length > downloading.length
+            ? `, ${active.length - downloading.length} queued`
+            : ''}
+        </span>
+        <span className="text-muted tabular">
+          {[average != null ? `${average}%` : null, formatSpeed(speed)].filter(Boolean).join('  ')}
+        </span>
+      </div>
+      <div className="mt-1.5">
+        <ProgressBar value={average} />
+      </div>
+    </button>
+  );
+}

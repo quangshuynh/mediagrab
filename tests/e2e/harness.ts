@@ -1,0 +1,514 @@
+import {
+  chromium,
+  test as base,
+  type Browser,
+  type BrowserContext,
+  type Page,
+  type Worker,
+} from '@playwright/test';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import type { TabStateResponse } from '../../src/core/api';
+import type { DownloadJob } from '../../src/core/download/types';
+import type { MediaRecord } from '../../src/core/media/types';
+
+/**
+ * End-to-end harness. Launches the real Chromium build that Playwright
+ * installs, with the unpacked extension loaded, and connects over the
+ * DevTools protocol. This allows things a normal Playwright launch cannot do:
+ * clicking the extension's toolbar button (Extensions.triggerAction, which
+ * grants activeTab exactly like a user click) and letting downloads behave
+ * as they do for users (saved by the browser into its download folder).
+ */
+
+export const SITE = 'http://127.0.0.1:4173';
+export const CDN = 'http://localhost:4174';
+export const FIXTURES = resolve('tests/fixtures/site');
+
+export type Build = 'standard' | 'e2e';
+
+function wait(ms: number): Promise<void> {
+  return new Promise((done) => setTimeout(done, ms));
+}
+
+export async function until<T>(
+  read: () => Promise<T>,
+  done: (value: T) => boolean,
+  { timeout = 15_000, interval = 150, what = 'condition' } = {},
+): Promise<T> {
+  const deadline = Date.now() + timeout;
+  let last: T = await read();
+  while (!done(last)) {
+    if (Date.now() > deadline) {
+      throw new Error(
+        `Timed out waiting for ${what}. Last value: ${JSON.stringify(last)?.slice(0, 800)}`,
+      );
+    }
+    await wait(interval);
+    last = await read();
+  }
+  return last;
+}
+
+export function sha256(data: Buffer | Uint8Array): string {
+  return createHash('sha256').update(data).digest('hex');
+}
+
+export function fixtureFile(path: string): Buffer {
+  return readFileSync(join(FIXTURES, path));
+}
+
+export function listFiles(directory: string): string[] {
+  if (!existsSync(directory)) return [];
+  return readdirSync(directory).flatMap((name) => {
+    const path = join(directory, name);
+    return statSync(path).isDirectory() ? listFiles(path) : [path];
+  });
+}
+
+export interface ChromiumProcess {
+  browser: Browser;
+  context: BrowserContext;
+  child: ChildProcess;
+  profileDir: string;
+  downloadsDir: string;
+  /** DevTools HTTP port, for targets Playwright does not expose (popup views, workers). */
+  port: string;
+}
+
+/**
+ * Starts the Chromium build installed by Playwright with a fresh profile and,
+ * optionally, an unpacked extension, then connects over the DevTools protocol.
+ */
+export async function startChromium(extensionPath: string | null): Promise<ChromiumProcess> {
+  const profileDir = mkdtempSync(join(tmpdir(), 'mediagrab-e2e-'));
+  // Outside the profile: Chrome treats its own profile directory as a sensitive
+  // download location and would ask where to save instead.
+  const downloadsDir = mkdtempSync(join(tmpdir(), 'mediagrab-downloads-'));
+  mkdirSync(join(profileDir, 'Default'), { recursive: true });
+  writeFileSync(
+    join(profileDir, 'Default', 'Preferences'),
+    JSON.stringify({
+      download: {
+        default_directory: downloadsDir,
+        prompt_for_download: false,
+        directory_upgrade: true,
+      },
+      savefile: { default_directory: downloadsDir },
+    }),
+  );
+  const args = [
+    '--remote-debugging-port=0',
+    `--user-data-dir=${profileDir}`,
+    ...(extensionPath
+      ? [
+          '--enable-unsafe-extension-debugging',
+          `--disable-extensions-except=${extensionPath}`,
+          `--load-extension=${extensionPath}`,
+        ]
+      : []),
+    // Unbranded Chromium otherwise enables its *testing* field-trial config, a set of
+    // experiments real Chrome users do not run together. One of them stalls the first
+    // chrome.downloads.download() call of a session indefinitely.
+    '--disable-field-trial-config',
+    // Quiet, deterministic browser: no background traffic, updates or component apps.
+    '--disable-background-networking',
+    '--disable-component-update',
+    '--disable-component-extensions-with-background-pages',
+    '--disable-default-apps',
+    '--disable-features=OptimizationHints,NetworkTimeServiceQuerying,PreconnectToSearch,TcpPortRandomizationWin,Translate',
+    '--disable-breakpad',
+    '--metrics-recording-only',
+    '--no-service-autorun',
+    '--disable-search-engine-choice-screen',
+    '--password-store=basic',
+    '--use-mock-keychain',
+    // Background tabs keep normal timer behaviour so detection timing is predictable.
+    '--disable-background-timer-throttling',
+    '--disable-backgrounding-occluded-windows',
+    '--disable-renderer-backgrounding',
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--window-size=1280,900',
+    ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
+    ...(process.env.HEADED ? [] : ['--headless=new']),
+    'about:blank',
+  ];
+  // CHROME_LOG=<file> captures Chromium's internal logs for debugging test failures.
+  const chromeLog = process.env.CHROME_LOG;
+  if (chromeLog) {
+    args.unshift('--enable-logging=stderr', '--v=1', '--vmodule=*download*=2,*extension*=1');
+  }
+  // BROWSER_PATH runs the suite against another Chromium browser (e.g. Brave).
+  const child = spawn(process.env.BROWSER_PATH ?? chromium.executablePath(), args, {
+    stdio: chromeLog ? ['ignore', 'ignore', 'pipe'] : 'ignore',
+  });
+  if (chromeLog) child.stderr?.on('data', (chunk: Buffer) => appendFileSync(chromeLog, chunk));
+  const portFile = join(profileDir, 'DevToolsActivePort');
+  await until(
+    () => Promise.resolve(existsSync(portFile) && readFileSync(portFile, 'utf8').includes('\n')),
+    Boolean,
+    { what: 'Chromium to start', timeout: 30_000 },
+  );
+  const port = readFileSync(portFile, 'utf8').split('\n')[0] ?? '';
+  const browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
+  const context = browser.contexts()[0];
+  if (!context) throw new Error('No default browser context');
+  // Downloads should behave exactly as for users: saved by the browser into its folder.
+  const session = await browser.newBrowserCDPSession();
+  await session.send('Browser.setDownloadBehavior', { behavior: 'default' });
+  await session.detach();
+  return { browser, context, child, profileDir, downloadsDir, port };
+}
+
+export async function stopChromium(running: ChromiumProcess): Promise<void> {
+  await running.browser.close().catch(() => undefined);
+  running.child.kill();
+  for (const directory of [running.profileDir, running.downloadsDir]) {
+    for (let attempt = 0; attempt < 10; attempt++) {
+      try {
+        rmSync(directory, { recursive: true, force: true });
+        break;
+      } catch {
+        await wait(300); // Windows keeps files locked briefly after the process exits.
+      }
+    }
+  }
+}
+
+/** Targets listed by the DevTools HTTP endpoint, including popup views and workers. */
+export async function devToolsTargets(
+  port: string,
+): Promise<Array<{ type: string; url: string; webSocketDebuggerUrl?: string }>> {
+  const response = await fetch(`http://127.0.0.1:${port}/json/list`);
+  return (await response.json()) as Array<{
+    type: string;
+    url: string;
+    webSocketDebuggerUrl?: string;
+  }>;
+}
+
+export class ExtensionSession {
+  private messenger: Page | null = null;
+  readonly browser: Browser;
+  readonly context: BrowserContext;
+  readonly downloadsDir: string;
+
+  private constructor(
+    private readonly chromium: ChromiumProcess,
+    readonly worker: Worker,
+    readonly extensionId: string,
+  ) {
+    this.browser = chromium.browser;
+    this.context = chromium.context;
+    this.downloadsDir = chromium.downloadsDir;
+  }
+
+  static async launch(build: Build): Promise<ExtensionSession> {
+    const extensionPath = resolve(
+      build === 'e2e' ? '.output/chrome-mv3-e2e' : '.output/chrome-mv3',
+    );
+    if (!existsSync(join(extensionPath, 'manifest.json'))) {
+      throw new Error(`Build ${extensionPath} is missing. Run "npm run build:test-extensions".`);
+    }
+    const started = await startChromium(extensionPath);
+    const { context } = started;
+    const worker = await until(
+      async () => {
+        for (const candidate of context.serviceWorkers()) {
+          const name = await candidate
+            .evaluate(() => chrome.runtime.getManifest().name)
+            .catch(() => null);
+          if (name === 'MediaGrab') return candidate;
+        }
+        return null;
+      },
+      (value) => value != null,
+      { what: 'the MediaGrab service worker', timeout: 20_000 },
+    );
+    if (!worker) throw new Error('MediaGrab service worker not found');
+    const extension = new ExtensionSession(started, worker, new URL(worker.url()).host);
+    // Open the page used for messaging now: opening a tab later would close the toolbar
+    // popup (as it does for users), racing with what the popup is doing.
+    extension.messenger = await extension.extensionPage('manager.html#settings');
+    return extension;
+  }
+
+  close(): Promise<void> {
+    return stopChromium(this.chromium);
+  }
+
+  extensionUrl(path: string): string {
+    return `chrome-extension://${this.extensionId}/${path}`;
+  }
+
+  async openPage(path: string): Promise<Page> {
+    const page = await this.context.newPage();
+    await page.goto(path.startsWith('http') ? path : `${SITE}${path}`);
+    return page;
+  }
+
+  async extensionPage(path: string, viewport = { width: 1280, height: 900 }): Promise<Page> {
+    const page = await this.context.newPage();
+    await page.setViewportSize(viewport);
+    await page.goto(this.extensionUrl(path));
+    return page;
+  }
+
+  /** The browser tab id of a page (its URL must be visible to the extension). */
+  async tabId(page: Page): Promise<number> {
+    const url = page.url();
+    const id = await until(
+      () =>
+        this.worker.evaluate(async (target) => {
+          const tabs = await chrome.tabs.query({});
+          return tabs.find((tab) => tab.url === target)?.id ?? null;
+        }, url),
+      (value) => value != null,
+      { what: `tab id for ${url}`, timeout: 5000 },
+    );
+    return id as number;
+  }
+
+  /** Clicks the extension's toolbar button for a page's tab (grants activeTab, opens the popup). */
+  async triggerAction(page: Page): Promise<void> {
+    await page.bringToFront();
+    const session = await this.browser.newBrowserCDPSession();
+    try {
+      const { targetInfos } = await session.send('Target.getTargets', {
+        filter: [{ type: 'tab' }],
+      });
+      const target = targetInfos.find((info) => info.url === page.url());
+      if (!target) throw new Error(`No tab target for ${page.url()}`);
+      await session.send('Extensions.triggerAction', {
+        id: this.extensionId,
+        targetId: target.targetId,
+      });
+    } finally {
+      await session.detach().catch(() => undefined);
+    }
+  }
+
+  /** Sends a request to the service worker from one of MediaGrab's pages. */
+  async send<T>(message: object): Promise<T> {
+    if (!this.messenger || this.messenger.isClosed()) {
+      this.messenger = await this.extensionPage('manager.html#settings');
+    }
+    return this.messenger.evaluate(
+      (value) => chrome.runtime.sendMessage<object, T>(value),
+      message,
+    );
+  }
+
+  tabState(tabId: number): Promise<TabStateResponse> {
+    return this.send<TabStateResponse>({ type: 'tab/state', tabId });
+  }
+
+  async waitForRecords(
+    tabId: number,
+    done: (records: MediaRecord[]) => boolean,
+    timeout = 15_000,
+  ): Promise<MediaRecord[]> {
+    const state = await until(
+      () => this.tabState(tabId),
+      (value) => done(value.records),
+      {
+        timeout,
+        what: `records in tab ${tabId}`,
+      },
+    );
+    return state.records;
+  }
+
+  async jobs(): Promise<DownloadJob[]> {
+    return (await this.send<{ jobs: DownloadJob[] }>({ type: 'downloads/list' })).jobs;
+  }
+
+  waitForJobs(done: (jobs: DownloadJob[]) => boolean, timeout = 30_000): Promise<DownloadJob[]> {
+    return until(() => this.jobs(), done, { timeout, what: 'download jobs', interval: 250 });
+  }
+
+  async download(
+    records: MediaRecord[],
+    extra: Record<string, unknown> = {},
+  ): Promise<DownloadJob[]> {
+    const response = await this.send<{ jobs: DownloadJob[]; errors: Array<{ message: string }> }>({
+      type: 'download/start',
+      saveAs: false,
+      items: records.map((record) => ({
+        tabId: record.tabId,
+        mediaId: record.id,
+        variantUrl: null,
+        stream: null,
+        ...extra,
+      })),
+    });
+    if (response.errors.length > 0)
+      throw new Error(response.errors.map((error) => error.message).join('; '));
+    return response.jobs;
+  }
+
+  /** Opens the popup UI as a page for a tab (for interaction with Playwright locators). */
+  async popupFor(page: Page): Promise<Page> {
+    const tabId = await this.tabId(page);
+    return this.extensionPage(`popup.html?tab=${tabId}`, { width: 420, height: 580 });
+  }
+
+  /** Deep-merges plain data into the stored settings, as the Settings page would. */
+  async updateSettings(changes: Record<string, unknown>): Promise<void> {
+    if (!this.messenger || this.messenger.isClosed()) {
+      this.messenger = await this.extensionPage('manager.html#settings');
+    }
+    await this.messenger.evaluate(async (patch) => {
+      type Tree = Record<string, unknown>;
+      const merge = (target: Tree, source: Tree): Tree => {
+        for (const [key, value] of Object.entries(source)) {
+          target[key] =
+            value && typeof value === 'object' && !Array.isArray(value)
+              ? merge((target[key] as Tree | undefined) ?? {}, value as Tree)
+              : value;
+        }
+        return target;
+      };
+      const stored = ((await chrome.storage.local.get('settings')).settings ?? {}) as Tree;
+      await chrome.storage.local.set({ settings: merge(stored, patch) });
+    }, changes);
+    await wait(300);
+  }
+
+  /**
+   * The real toolbar popup (an extension popup view). Playwright does not
+   * expose popup views as pages, so this talks to it over its DevTools target.
+   */
+  realPopup(): Promise<DevToolsTarget> {
+    const url = this.extensionUrl('popup.html');
+    return this.connectTarget((entry) => entry.url.startsWith(url), 'the toolbar popup target');
+  }
+
+  /** The service worker's DevTools target (e.g. for profiling it). */
+  serviceWorkerTarget(): Promise<DevToolsTarget> {
+    const url = this.extensionUrl('background.js');
+    return this.connectTarget(
+      (entry) => entry.type === 'service_worker' && entry.url === url,
+      'the service worker target',
+    );
+  }
+
+  private async connectTarget(
+    matches: (entry: { type: string; url: string }) => boolean,
+    what: string,
+  ): Promise<DevToolsTarget> {
+    const target = await until(
+      async () => (await devToolsTargets(this.chromium.port)).find(matches) ?? null,
+      (value) => value?.webSocketDebuggerUrl != null,
+      { what },
+    );
+    return DevToolsTarget.connect(target?.webSocketDebuggerUrl ?? '');
+  }
+
+  /** Stops the extension service worker, as the browser does when it is idle. */
+  async stopServiceWorker(): Promise<void> {
+    const page = await this.context.newPage();
+    const session = await this.context.newCDPSession(page);
+    const status = new Map<string, string>();
+    session.on('ServiceWorker.workerVersionUpdated', ({ versions }) => {
+      for (const version of versions) {
+        if (version.scriptURL.startsWith(this.extensionUrl(''))) {
+          status.set(version.versionId, version.runningStatus);
+        }
+      }
+    });
+    await session.send('ServiceWorker.enable');
+    await session.send('ServiceWorker.stopAllWorkers');
+    await until(
+      () => Promise.resolve([...status.values()]),
+      (states) => states.length > 0 && states.every((state) => state === 'stopped'),
+      { what: 'the service worker to stop', timeout: 10_000, interval: 50 },
+    );
+    await session.detach();
+    await page.close();
+    this.messenger = null;
+  }
+}
+
+/** Minimal DevTools client for one target (the real toolbar popup, the service worker). */
+export class DevToolsTarget {
+  private nextId = 1;
+  private readonly pending = new Map<number, (result: unknown) => void>();
+
+  private constructor(private readonly socket: WebSocket) {
+    socket.addEventListener('message', (event) => {
+      const message = JSON.parse(String(event.data)) as {
+        id?: number;
+        result?: unknown;
+        error?: unknown;
+      };
+      if (message.id != null)
+        this.pending.get(message.id)?.(message.error ? { error: message.error } : message.result);
+    });
+  }
+
+  static connect(url: string): Promise<DevToolsTarget> {
+    return new Promise((resolveTarget, reject) => {
+      const socket = new WebSocket(url);
+      socket.addEventListener('open', () => resolveTarget(new DevToolsTarget(socket)));
+      socket.addEventListener('error', () =>
+        reject(new Error(`Could not connect to the DevTools target ${url}`)),
+      );
+    });
+  }
+
+  send<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+    const id = this.nextId++;
+    return new Promise((done) => {
+      this.pending.set(id, (result) => done(result as T));
+      this.socket.send(JSON.stringify({ id, method, params }));
+    });
+  }
+
+  async evaluate<T>(expression: string): Promise<T> {
+    const response = await this.send<{ result: { value: T } }>('Runtime.evaluate', {
+      expression,
+      returnByValue: true,
+      awaitPromise: true,
+    });
+    return response.result.value;
+  }
+
+  text(): Promise<string> {
+    return this.evaluate<string>('document.body.innerText');
+  }
+
+  async screenshot(path: string): Promise<void> {
+    const { data } = await this.send<{ data: string }>('Page.captureScreenshot', { format: 'png' });
+    writeFileSync(path, Buffer.from(data, 'base64'));
+  }
+
+  close(): void {
+    this.socket.close();
+  }
+}
+
+export const test = base.extend<{ build: Build; mg: ExtensionSession }>({
+  build: ['e2e', { option: true }],
+  mg: async ({ build }, use) => {
+    const session = await ExtensionSession.launch(build);
+    await use(session);
+    await session.close();
+  },
+});
+
+export { expect } from '@playwright/test';

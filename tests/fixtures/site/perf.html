@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Performance page · MediaGrab</title><link rel="stylesheet" href="/assets/site.css"></head>
+<body>
+<header><h1>Performance page</h1><p>A heavy page: 600 images, 40 videos and 2,000 links, plus 300 images inserted after one second.</p></header>
+<main><section><div id="content" class="grid"></div></section></main>
+<script>
+  const content = document.getElementById('content');
+  const fragment = document.createDocumentFragment();
+  const images = ['photo-320.jpg', 'photo-640.jpg', 'pattern.png', 'pattern.webp', 'thumb-160.jpg'];
+  for (let i = 0; i < 600; i++) {
+    const image = document.createElement('img');
+    image.src = '/media/images/' + images[i % images.length] + '?v=' + i;
+    image.alt = 'Image ' + i;
+    image.width = 64;
+    image.loading = 'lazy';
+    fragment.append(image);
+  }
+  for (let i = 0; i < 40; i++) {
+    const video = document.createElement('video');
+    video.src = '/media/video/sample.mp4?v=' + i;
+    video.preload = 'none';
+    video.width = 120;
+    fragment.append(video);
+  }
+  for (let i = 0; i < 2000; i++) {
+    const link = document.createElement('a');
+    link.href = i % 10 === 0 ? '/media/audio/tone.mp3?v=' + i : '/articles/' + i;
+    link.textContent = 'Link ' + i + ' ';
+    fragment.append(link);
+  }
+  content.append(fragment);
+  window.perfInserted = new Promise((resolve) => {
+    setTimeout(() => {
+      const later = document.createDocumentFragment();
+      for (let i = 0; i < 300; i++) {
+        const image = document.createElement('img');
+        image.src = '/media/images/pattern.png?late=' + i;
+        image.width = 32;
+        later.append(image);
+      }
+      content.append(later);
+      resolve(true);
+    }, 1000);
+  });
+</script>
+</body>
+</html>

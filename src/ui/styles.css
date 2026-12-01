@@ -1,0 +1,116 @@
+/* Only src/ is scanned for class names, so documentation and tests cannot change the CSS. */
+@import 'tailwindcss' source('..');
+@import '@fontsource-variable/ibm-plex-sans/wght.css';
+
+/* Dark mode follows the resolved theme on <html data-theme>. */
+@custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
+
+@theme inline {
+  --font-sans:
+    'IBM Plex Sans Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --color-canvas: var(--mg-canvas);
+  --color-surface: var(--mg-surface);
+  --color-raised: var(--mg-raised);
+  --color-sunken: var(--mg-sunken);
+  --color-ink: var(--mg-ink);
+  --color-muted: var(--mg-muted);
+  --color-faint: var(--mg-faint);
+  --color-line: var(--mg-line);
+  --color-line-strong: var(--mg-line-strong);
+  --color-action: var(--mg-action);
+  --color-action-ink: var(--mg-action-ink);
+  --color-focus: var(--mg-focus);
+  --color-video: var(--mg-video);
+  --color-audio: var(--mg-audio);
+  --color-image: var(--mg-image);
+  --color-subtitle: var(--mg-subtitle);
+  --color-stream: var(--mg-stream);
+  --color-danger: var(--mg-danger);
+  --color-success: var(--mg-success);
+  --color-warning: var(--mg-warning);
+}
+
+:root {
+  color-scheme: light;
+  --mg-canvas: #f2f3f5;
+  --mg-surface: #ffffff;
+  --mg-raised: #f7f8f9;
+  --mg-sunken: #eceef1;
+  --mg-ink: #16191d;
+  --mg-muted: #5d6673;
+  --mg-faint: #8a929d;
+  --mg-line: #e1e4e8;
+  --mg-line-strong: #c9ced5;
+  --mg-action: #1f2329;
+  --mg-action-ink: #ffffff;
+  --mg-focus: #3b6fe0;
+  --mg-video: #3b6fe0;
+  --mg-audio: #1b8f60;
+  --mg-image: #b97900;
+  --mg-subtitle: #7c4ddb;
+  --mg-stream: #0b8a96;
+  --mg-danger: #c0362c;
+  --mg-success: #1b8f60;
+  --mg-warning: #a66d00;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --mg-canvas: #131518;
+  --mg-surface: #1b1e22;
+  --mg-raised: #22262b;
+  --mg-sunken: #16191c;
+  --mg-ink: #e7e9ec;
+  --mg-muted: #a1a9b4;
+  --mg-faint: #77808b;
+  --mg-line: #2b3036;
+  --mg-line-strong: #3a4047;
+  --mg-action: #e7e9ec;
+  --mg-action-ink: #131518;
+  --mg-focus: #7aa2ff;
+  --mg-video: #6f97f0;
+  --mg-audio: #3cc28a;
+  --mg-image: #e0a52a;
+  --mg-subtitle: #a487f5;
+  --mg-stream: #2bb9c5;
+  --mg-danger: #f07167;
+  --mg-success: #3cc28a;
+  --mg-warning: #e0a52a;
+}
+
+html,
+body {
+  margin: 0;
+  background: var(--mg-canvas);
+  color: var(--mg-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+:focus-visible {
+  outline: 2px solid var(--mg-focus);
+  outline-offset: 1px;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--mg-focus) 28%, transparent);
+}
+
+/* Thin, quiet scrollbars that suit a utility panel. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--mg-line-strong) transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

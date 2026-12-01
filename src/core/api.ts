@@ -1,0 +1,58 @@
+import type { DownloadJob } from './download/types';
+import type { MediaRecord, PageMeta } from './media/types';
+import type { ScanStats } from './messages';
+
+/**
+ * Response and push-message shapes exchanged between the service worker and
+ * MediaGrab's own pages (popup, manager).
+ */
+
+export type HostAccess = 'all' | 'site' | 'none';
+
+export interface TabStateResponse {
+  tabId: number;
+  pageUrl: string | null;
+  pageTitle: string | null;
+  /** Browser-internal page, extension store or local file: never scanned. */
+  restricted: boolean;
+  /** Excluded by the user's site rules. */
+  excluded: boolean;
+  /** Private window while "Work in private windows" is off. */
+  incognitoBlocked: boolean;
+  hostAccess: HostAccess;
+  /** Automatic detection is enabled and permitted for this site. */
+  autoDetect: boolean;
+  /** The detector has reported for the current page. */
+  scanned: boolean;
+  records: MediaRecord[];
+  segmentCount: number;
+  meta: PageMeta | null;
+  stats: ScanStats | null;
+}
+
+export type ScanFailureReason = 'restricted' | 'excluded' | 'incognito' | 'no-access' | 'error';
+
+export type ScanResponse = { ok: true } | { ok: false; reason: ScanFailureReason; message: string };
+
+export interface DownloadStartResponse {
+  jobs: DownloadJob[];
+  errors: Array<{ mediaId: string; message: string }>;
+}
+
+export interface LibraryEntry extends MediaRecord {
+  siteName: string | null;
+}
+
+export type UiPortMessage = {
+  type: 'subscribe';
+  tabId: number | null;
+  downloads: boolean;
+  library: boolean;
+};
+
+export type BackgroundPushMessage =
+  | { type: 'tab-state'; state: TabStateResponse }
+  | { type: 'downloads'; jobs: DownloadJob[] }
+  | { type: 'library'; records: LibraryEntry[] };
+
+export const UI_PORT_NAME = 'mediagrab-ui';

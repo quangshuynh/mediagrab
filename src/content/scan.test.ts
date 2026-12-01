@@ -1,0 +1,173 @@
+// @vitest-environment happy-dom
+// @vitest-environment-options {"url": "https://site.test/articles/page.html"}
+import { beforeEach, describe, expect, it } from 'vitest';
+import { parseSrcset, scanRoot } from './scan';
+
+const BASE = 'https://site.test/articles/page.html';
+
+function setBody(html: string): void {
+  document.body.innerHTML = html;
+}
+
+function scan() {
+  return scanRoot(document, BASE);
+}
+
+beforeEach(() => {
+  document.head.innerHTML = '';
+  document.body.innerHTML = '';
+});
+
+describe('parseSrcset', () => {
+  it('parses width and density descriptors and resolves URLs', () => {
+    expect(parseSrcset('small.jpg 480w, /img/large.jpg 1280w', BASE)).toEqual([
+      { url: 'https://site.test/articles/small.jpg', width: 480, density: null, mime: null },
+      { url: 'https://site.test/img/large.jpg', width: 1280, density: null, mime: null },
+    ]);
+    expect(parseSrcset('a.png 1x, b.png 2x', BASE).map((c) => c.density)).toEqual([1, 2]);
+  });
+
+  it('keeps commas that are part of a URL', () => {
+    expect(parseSrcset('https://cdn.test/w_400,h_300/p.jpg 400w', BASE)[0]?.url).toBe(
+      'https://cdn.test/w_400,h_300/p.jpg',
+    );
+  });
+
+  it('ignores empty and malformed input', () => {
+    expect(parseSrcset('', BASE)).toEqual([]);
+    expect(parseSrcset(' , ', BASE)).toEqual([]);
+  });
+});
+
+describe('scanRoot', () => {
+  it('reports a video element with its poster and title', () => {
+    setBody('<video src="/media/clip.mp4" poster="poster.jpg" title="Launch clip"></video>');
+    expect(scan()).toEqual([
+      expect.objectContaining({
+        url: 'https://site.test/media/clip.mp4',
+        source: 'video',
+        thumbnailUrl: 'https://site.test/articles/poster.jpg',
+        title: 'Launch clip',
+        ad: false,
+      }),
+    ]);
+  });
+
+  it('reports each <source> of a media element with its declared type', () => {
+    setBody(
+      '<video><source src="a.webm" type="video/webm"><source src="a.mp4" type="video/mp4"></video>',
+    );
+    expect(scan().map((item) => [item.url, item.source, item.mime])).toEqual([
+      ['https://site.test/articles/a.webm', 'video', 'video/webm'],
+      ['https://site.test/articles/a.mp4', 'video', 'video/mp4'],
+    ]);
+  });
+
+  it('reports audio elements as audio', () => {
+    setBody('<audio src="song.mp3"></audio>');
+    expect(scan()[0]).toMatchObject({
+      source: 'audio',
+      url: 'https://site.test/articles/song.mp3',
+    });
+  });
+
+  it('reports images with their srcset candidates as variants', () => {
+    setBody(
+      '<img src="p-480.jpg" srcset="p-480.jpg 480w, p-1600.jpg 1600w" alt="Harbour at dusk">',
+    );
+    const [image] = scan();
+    expect(image).toMatchObject({ source: 'img', title: 'Harbour at dusk' });
+    expect(image?.variants.map((variant) => variant.width)).toEqual([480, 1600]);
+  });
+
+  it('includes <picture> sources with their formats', () => {
+    setBody(
+      '<picture><source type="image/avif" srcset="hero.avif 1200w"><img src="hero.jpg" alt="Hero"></picture>',
+    );
+    const [image] = scan();
+    expect(image?.variants).toContainEqual({
+      url: 'https://site.test/articles/hero.avif',
+      width: 1200,
+      density: null,
+      mime: 'image/avif',
+    });
+  });
+
+  it('uses the real URL of lazy-loaded images instead of the placeholder', () => {
+    setBody(
+      '<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" data-src="/photos/real.jpg" alt="Lazy">',
+    );
+    expect(scan()).toEqual([
+      expect.objectContaining({ url: 'https://site.test/photos/real.jpg', source: 'lazy' }),
+    ]);
+  });
+
+  it('reports subtitle tracks with kind, language and label', () => {
+    setBody(
+      '<video src="v.mp4"><track kind="subtitles" src="en.vtt" srclang="en" label="English"></video>',
+    );
+    expect(scan().find((item) => item.source === 'track')).toMatchObject({
+      url: 'https://site.test/articles/en.vtt',
+      track: { kind: 'subtitles', language: 'en', label: 'English' },
+    });
+  });
+
+  it('reports direct media links and ignores ordinary links', () => {
+    setBody('<a href="/files/talk.mp3">Conference talk (MP3)</a><a href="/about">About</a>');
+    expect(scan()).toEqual([
+      expect.objectContaining({
+        url: 'https://site.test/files/talk.mp3',
+        source: 'link',
+        title: 'Conference talk (MP3)',
+      }),
+    ]);
+  });
+
+  it('marks a linked thumbnail as a thumbnail of the larger image', () => {
+    setBody('<a href="/full/photo.jpg"><img src="/thumbs/photo.jpg" alt="Photo"></a>');
+    const items = scan();
+    expect(items.find((item) => item.source === 'img')).toMatchObject({
+      thumbnailOf: 'https://site.test/full/photo.jpg',
+    });
+    expect(items.find((item) => item.source === 'link')).toMatchObject({
+      thumbnailUrl: 'https://site.test/thumbs/photo.jpg',
+    });
+  });
+
+  it('flags media inside advertisement containers', () => {
+    setBody('<div class="sidebar ad-slot"><div><video src="promo.mp4"></video></div></div>');
+    expect(scan()[0]?.ad).toBe(true);
+  });
+
+  it('does not flag words that merely contain "ad"', () => {
+    setBody('<div class="header-download badge"><video src="clip.mp4"></video></div>');
+    expect(scan()[0]?.ad).toBe(false);
+  });
+
+  it('reports Media Source playback (blob: URLs) so it can be explained', () => {
+    setBody('<video src="blob:https://site.test/2f0c4b2e-1111-4a3b-9c1d-0123456789ab"></video>');
+    expect(scan()[0]?.url.startsWith('blob:')).toBe(true);
+  });
+
+  it('reports Open Graph video metadata', () => {
+    document.head.innerHTML =
+      '<meta property="og:video" content="https://cdn.site.test/share.mp4"><meta property="og:video:type" content="video/mp4">';
+    expect(scan()).toEqual([
+      expect.objectContaining({
+        url: 'https://cdn.site.test/share.mp4',
+        source: 'meta',
+        mime: 'video/mp4',
+      }),
+    ]);
+  });
+
+  it('reports embedded media', () => {
+    setBody('<embed src="/legacy/movie.mp4" type="video/mp4">');
+    expect(scan()[0]).toMatchObject({ source: 'embed', mime: 'video/mp4' });
+  });
+
+  it('reports each URL once per scan', () => {
+    setBody('<video src="same.mp4"></video><a href="same.mp4">same</a>');
+    expect(scan().filter((item) => item.url.endsWith('same.mp4'))).toHaveLength(1);
+  });
+});

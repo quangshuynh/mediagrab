@@ -1,0 +1,153 @@
+import { classifyCandidate, type ClassifiedMedia } from '../core/media/classify';
+import type { MediaCandidate } from '../core/media/candidate';
+import { rawItemToCandidate, type DetectorMessage } from '../core/messages';
+import { candidateFromResponse, type ResponseLike } from '../core/network';
+import { isRestrictedPageUrl } from '../core/security/url';
+import { isAutoDetectionAllowed, isSiteExcluded, type Settings } from '../core/settings/settings';
+import type { Browser } from '../platform/browser';
+import { ext } from '../platform/browser';
+import type { TabStore } from './tab-store';
+
+/** Largest data: URL kept in a media record (larger ones are listed as unsupported). */
+const MAX_STORED_DATA_URL = 256 * 1024;
+
+type Hello = Extract<DetectorMessage, { type: 'detector/hello' }>;
+type Report = Extract<DetectorMessage, { type: 'detector/report' }>;
+
+export interface NetworkDetails extends ResponseLike {
+  tabId: number;
+  frameId: number;
+  documentId?: string;
+  documentLifecycle?: string;
+  initiator?: string;
+}
+
+/**
+ * Turns detector reports and network observations into per-tab records,
+ * applying the user's site rules, private-window policy and page boundaries.
+ */
+export class DetectionService {
+  constructor(
+    private readonly store: TabStore,
+    private readonly settings: () => Settings,
+    private readonly extensionOrigin: string,
+  ) {}
+
+  private classify(candidates: MediaCandidate[]): { media: ClassifiedMedia[]; segments: number } {
+    const media: ClassifiedMedia[] = [];
+    let segments = 0;
+    for (const candidate of candidates) {
+      const result = classifyCandidate(candidate, { maxDataUrlLength: MAX_STORED_DATA_URL });
+      if (result.kind === 'media') media.push(result);
+      else if (result.kind === 'segment') segments += 1;
+    }
+    return { media, segments };
+  }
+
+  private blocked(pageUrl: string, incognito: boolean, settings: Settings): boolean {
+    return (
+      (incognito && !settings.privacy.allowIncognito) ||
+      isRestrictedPageUrl(pageUrl) ||
+      isSiteExcluded(pageUrl, settings)
+    );
+  }
+
+  handleHello(message: Hello, sender: Browser.runtime.MessageSender): { active: boolean } {
+    const tabId = sender.tab?.id;
+    if (tabId == null || tabId < 0) return { active: false };
+    const settings = this.settings();
+    const incognito = sender.tab?.incognito ?? false;
+    const topPageUrl = message.isTop
+      ? message.pageUrl
+      : (sender.tab?.url ?? this.store.get(tabId)?.pageUrl ?? message.pageUrl);
+    if (this.blocked(topPageUrl, incognito, settings)) return { active: false };
+    // A forged "manual" flag can only enable passive, local detection; exclusions,
+    // restricted pages and the private-window policy are enforced above regardless.
+    const active = message.manual || isAutoDetectionAllowed(topPageUrl, settings);
+    if (!active) return { active: false };
+
+    if (message.isTop && sender.frameId === 0) {
+      this.store.startPage(
+        tabId,
+        {
+          documentId: sender.documentId ?? null,
+          pageUrl: message.pageUrl,
+          pageTitle: message.pageTitle,
+          incognito,
+        },
+        { force: message.navigation },
+      );
+      this.store.updatePage(tabId, { meta: message.meta });
+    } else if (!this.store.get(tabId)) {
+      this.store.startPage(tabId, {
+        documentId: null,
+        pageUrl: topPageUrl,
+        pageTitle: sender.tab?.title ?? '',
+        incognito,
+      });
+    }
+    return { active: true };
+  }
+
+  handleReport(message: Report, sender: Browser.runtime.MessageSender): void {
+    const tabId = sender.tab?.id;
+    if (tabId == null || tabId < 0) return;
+    const settings = this.settings();
+    const incognito = sender.tab?.incognito ?? false;
+    const tab = this.store.get(tabId);
+    if (!tab) return; // Reports are only accepted after an accepted hello.
+    if (this.blocked(tab.pageUrl, incognito, settings)) return;
+    const frameUrl = message.isTop ? null : message.frameUrl;
+    const { media, segments } = this.classify(
+      message.items.map((item) => rawItemToCandidate(item, frameUrl)),
+    );
+    this.store.ingest(tabId, media, segments);
+    if (message.isTop) {
+      this.store.updatePage(tabId, {
+        pageTitle: message.pageTitle,
+        scanned: true,
+        stats: message.stats,
+      });
+    } else {
+      this.store.updatePage(tabId, { scanned: true });
+    }
+  }
+
+  async handleNetwork(details: NetworkDetails): Promise<void> {
+    const settings = this.settings();
+    if (!settings.detection.networkDetection || details.tabId < 0) return;
+    // Only the page the user sees: not prerendering, cached or unloading documents.
+    if (details.documentLifecycle && details.documentLifecycle !== 'active') return;
+    if (details.initiator && `${details.initiator}/`.startsWith(this.extensionOrigin)) return;
+    const candidate = candidateFromResponse(details);
+    if (!candidate) return;
+
+    const tab = this.store.get(details.tabId);
+    const newTopDocument =
+      details.frameId === 0 &&
+      details.documentId != null &&
+      tab != null &&
+      tab.documentId != null &&
+      tab.documentId !== details.documentId;
+    if (!tab || newTopDocument) {
+      const tabInfo = await ext.tabs.get(details.tabId).catch(() => null);
+      if (!tabInfo) return; // The tab no longer exists.
+      const pageUrl = tabInfo.url ?? details.initiator ?? details.url;
+      if (this.blocked(pageUrl, tabInfo.incognito, settings)) return;
+      if (!isAutoDetectionAllowed(pageUrl, settings)) return;
+      this.store.startPage(details.tabId, {
+        documentId: details.frameId === 0 ? (details.documentId ?? null) : null,
+        pageUrl,
+        pageTitle: tabInfo.title ?? '',
+        incognito: tabInfo.incognito,
+      });
+    } else if (
+      this.blocked(tab.pageUrl, tab.incognito, settings) ||
+      !isAutoDetectionAllowed(tab.pageUrl, settings)
+    ) {
+      return;
+    }
+    const { media, segments } = this.classify([candidate]);
+    this.store.ingest(details.tabId, media, segments, { fromNetwork: true });
+  }
+}

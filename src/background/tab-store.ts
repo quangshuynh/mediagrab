@@ -1,0 +1,425 @@
+import { canonicalKey } from '../core/media/canonical';
+import { unsupported, type ClassifiedMedia } from '../core/media/classify';
+import { createRecord, mergeRecord, recordId } from '../core/media/records';
+import type { MediaCategory, MediaRecord, PageMeta } from '../core/media/types';
+import type { ScanStats } from '../core/messages';
+
+/**
+ * Per-tab media state.
+ *
+ * Each tab owns its own records, so media never mixes across tabs. A tab's
+ * records belong to one page: when the top-level document changes (or a
+ * single-page app changes route) the records are cleared. State is written
+ * to `storage.session` (memory only, never to disk) so it survives Manifest V3
+ * service worker restarts, and it is bounded in size.
+ */
+
+export interface Persistence {
+  getAll(): Promise<Record<string, unknown>>;
+  set(items: Record<string, unknown>): Promise<void>;
+  remove(keys: string[]): Promise<void>;
+}
+
+/** In-memory persistence, used in unit tests and as a fallback. */
+export class MemoryPersistence implements Persistence {
+  private readonly data = new Map<string, unknown>();
+
+  getAll(): Promise<Record<string, unknown>> {
+    return Promise.resolve(Object.fromEntries(this.data));
+  }
+
+  set(items: Record<string, unknown>): Promise<void> {
+    for (const [key, value] of Object.entries(items)) this.data.set(key, structuredClone(value));
+    return Promise.resolve();
+  }
+
+  remove(keys: string[]): Promise<void> {
+    for (const key of keys) this.data.delete(key);
+    return Promise.resolve();
+  }
+}
+
+export interface TabState {
+  tabId: number;
+  documentId: string | null;
+  pageKey: string;
+  pageUrl: string;
+  pageTitle: string;
+  meta: PageMeta | null;
+  records: Record<string, MediaRecord>;
+  segmentCount: number;
+  scanned: boolean;
+  incognito: boolean;
+  updatedAt: number;
+  routeCounter: number;
+  stats: ScanStats | null;
+  /**
+   * Media of the previous single-page-app route (canonical key -> expiry). Late network
+   * responses for it are ignored briefly so it does not reappear on the new route.
+   */
+  previousRouteKeys?: Record<string, number>;
+}
+
+export interface PageStart {
+  documentId: string | null;
+  pageUrl: string;
+  pageTitle: string;
+  incognito: boolean;
+}
+
+export interface TabStoreOptions {
+  maxRecordsPerTab: number;
+  maxTabs: number;
+  now: () => number;
+  flushDelayMs: number;
+}
+
+const KEY_PREFIX = 'tab:';
+const SEGMENTED_KEY_PREFIX = 'segmented:';
+const ROUTE_CHANGE_GRACE_MS = 5000;
+const EVICTION_ORDER: MediaCategory[] = ['image', 'subtitle', 'audio', 'video', 'stream'];
+
+export class TabStore {
+  private readonly tabs = new Map<number, TabState>();
+  private readonly dirty = new Set<number>();
+  private readonly removed = new Set<number>();
+  private readonly listeners = new Set<(tabId: number) => void>();
+  private flushTimer: ReturnType<typeof setTimeout> | null = null;
+  private navigationCounter = 0;
+
+  constructor(
+    private readonly persistence: Persistence,
+    private readonly options: TabStoreOptions,
+  ) {}
+
+  /** Restores persisted state. Tabs not in `existingTabIds` (when given) are discarded. */
+  async load(existingTabIds?: Set<number>): Promise<void> {
+    const stored = await this.persistence.getAll();
+    const stale: string[] = [];
+    for (const [key, value] of Object.entries(stored)) {
+      if (!key.startsWith(KEY_PREFIX)) continue;
+      const state = value as Partial<TabState> | null;
+      const valid =
+        state != null &&
+        typeof state.tabId === 'number' &&
+        typeof state.pageKey === 'string' &&
+        typeof state.records === 'object' &&
+        state.records != null;
+      if (!valid || (existingTabIds && !existingTabIds.has(state.tabId as number))) {
+        stale.push(key);
+        continue;
+      }
+      if (!this.tabs.has(state.tabId as number))
+        this.tabs.set(state.tabId as number, state as TabState);
+    }
+    if (stale.length > 0) await this.persistence.remove(stale);
+  }
+
+  subscribe(listener: (tabId: number) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  get(tabId: number): TabState | undefined {
+    return this.tabs.get(tabId);
+  }
+
+  tabIds(): number[] {
+    return [...this.tabs.keys()];
+  }
+
+  records(tabId: number): MediaRecord[] {
+    const tab = this.tabs.get(tabId);
+    return tab ? Object.values(tab.records) : [];
+  }
+
+  allRecords(): MediaRecord[] {
+    return [...this.tabs.values()].flatMap((tab) => Object.values(tab.records));
+  }
+
+  /**
+   * Starts (or confirms) the page shown in a tab. A different document id
+   * starts a new page and clears its records; `force` does the same for
+   * same-document route changes in single-page apps.
+   */
+  startPage(tabId: number, page: PageStart, options: { force?: boolean } = {}): TabState {
+    const existing = this.tabs.get(tabId);
+    const sameDocument =
+      existing != null && page.documentId != null && existing.documentId === page.documentId;
+    if (existing && sameDocument && !options.force) {
+      existing.pageUrl = page.pageUrl;
+      existing.pageTitle = page.pageTitle || existing.pageTitle;
+      existing.updatedAt = this.options.now();
+      this.changed(tabId);
+      return existing;
+    }
+    const routeCounter = sameDocument && existing ? existing.routeCounter + 1 : 0;
+    const baseKey = page.documentId ?? `nav-${++this.navigationCounter}-${this.options.now()}`;
+    const state: TabState = {
+      tabId,
+      documentId: page.documentId,
+      pageKey: routeCounter > 0 ? `${baseKey}#${routeCounter}` : baseKey,
+      pageUrl: page.pageUrl,
+      pageTitle: page.pageTitle,
+      meta: existing && sameDocument ? existing.meta : null,
+      records: {},
+      segmentCount: 0,
+      scanned: false,
+      incognito: page.incognito,
+      updatedAt: this.options.now(),
+      routeCounter,
+      stats: null,
+      previousRouteKeys:
+        existing && sameDocument
+          ? Object.fromEntries(
+              Object.values(existing.records).map((record) => [
+                record.key,
+                this.options.now() + ROUTE_CHANGE_GRACE_MS,
+              ]),
+            )
+          : {},
+    };
+    this.tabs.set(tabId, state);
+    this.evictTabs(tabId);
+    this.changed(tabId);
+    return state;
+  }
+
+  updatePage(
+    tabId: number,
+    update: {
+      pageTitle?: string;
+      meta?: PageMeta | null;
+      scanned?: boolean;
+      stats?: ScanStats | null;
+    },
+  ): void {
+    const tab = this.tabs.get(tabId);
+    if (!tab) return;
+    if (update.pageTitle) tab.pageTitle = update.pageTitle;
+    if (update.meta !== undefined) tab.meta = update.meta;
+    if (update.scanned) tab.scanned = true;
+    if (update.stats) tab.stats = update.stats;
+    tab.updatedAt = this.options.now();
+    this.changed(tabId);
+  }
+
+  /**
+   * Adds classified media and streaming-segment observations to a tab.
+   * `fromNetwork` marks observations that come only from network requests.
+   */
+  ingest(
+    tabId: number,
+    items: ClassifiedMedia[],
+    segments: number,
+    options: { fromNetwork?: boolean } = {},
+  ): void {
+    const tab = this.tabs.get(tabId);
+    if (!tab) return;
+    const now = this.options.now();
+    for (const item of items) {
+      const graceUntil = tab.previousRouteKeys?.[item.key];
+      if (options.fromNetwork && graceUntil != null && graceUntil > now) continue;
+      const id = recordId(tabId, item.key);
+      const existing = tab.records[id];
+      tab.records[id] = existing
+        ? mergeRecord(existing, item, now)
+        : createRecord(item, {
+            tabId,
+            pageKey: tab.pageKey,
+            pageUrl: tab.pageUrl,
+            pageTitle: tab.pageTitle,
+            now,
+          });
+    }
+    tab.segmentCount += segments;
+    this.updateSegmentedPlayback(tab, now);
+    this.linkThumbnails(tab);
+    this.evictRecords(tab);
+    tab.updatedAt = now;
+    this.changed(tabId);
+  }
+
+  setHidden(tabId: number, ids: string[], hidden: boolean): void {
+    const tab = this.tabs.get(tabId);
+    if (!tab) return;
+    for (const id of ids) {
+      const record = tab.records[id];
+      if (record) tab.records[id] = { ...record, hidden };
+    }
+    this.changed(tabId);
+  }
+
+  updateRecord(
+    tabId: number,
+    id: string,
+    update: (record: MediaRecord) => MediaRecord,
+  ): MediaRecord | null {
+    const tab = this.tabs.get(tabId);
+    const record = tab?.records[id];
+    if (!tab || !record) return null;
+    const next = update(record);
+    tab.records[id] = next;
+    this.changed(tabId);
+    return next;
+  }
+
+  removeTab(tabId: number): void {
+    if (!this.tabs.delete(tabId)) return;
+    this.dirty.delete(tabId);
+    this.removed.add(tabId);
+    this.scheduleFlush();
+    this.notify(tabId);
+  }
+
+  clearAll(): void {
+    for (const tabId of this.tabs.keys()) this.removed.add(tabId);
+    this.tabs.clear();
+    this.dirty.clear();
+    this.scheduleFlush();
+    for (const tabId of this.removed) this.notify(tabId);
+  }
+
+  /** Forgets records not seen for `maxAgeMs`. */
+  prune(maxAgeMs: number): void {
+    const cutoff = this.options.now() - maxAgeMs;
+    for (const tab of this.tabs.values()) {
+      let changed = false;
+      for (const [id, record] of Object.entries(tab.records)) {
+        if (record.lastSeenAt < cutoff) {
+          delete tab.records[id];
+          changed = true;
+        }
+      }
+      if (changed) this.changed(tab.tabId);
+    }
+  }
+
+  async flush(): Promise<void> {
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer);
+      this.flushTimer = null;
+    }
+    const removedKeys = [...this.removed].map((tabId) => `${KEY_PREFIX}${tabId}`);
+    const items: Record<string, unknown> = {};
+    for (const tabId of this.dirty) {
+      const tab = this.tabs.get(tabId);
+      if (tab) items[`${KEY_PREFIX}${tabId}`] = tab;
+    }
+    this.removed.clear();
+    this.dirty.clear();
+    if (removedKeys.length > 0) await this.persistence.remove(removedKeys);
+    if (Object.keys(items).length > 0) await this.persistence.set(items);
+  }
+
+  private changed(tabId: number): void {
+    this.dirty.add(tabId);
+    this.removed.delete(tabId);
+    this.scheduleFlush();
+    this.notify(tabId);
+  }
+
+  private notify(tabId: number): void {
+    for (const listener of this.listeners) listener(tabId);
+  }
+
+  private scheduleFlush(): void {
+    if (this.flushTimer) return;
+    this.flushTimer = setTimeout(() => {
+      this.flushTimer = null;
+      this.flush().catch((error: unknown) =>
+        console.warn('MediaGrab: could not persist tab state', error),
+      );
+    }, this.options.flushDelayMs);
+  }
+
+  private updateSegmentedPlayback(tab: TabState, now: number): void {
+    const syntheticKey = `${SEGMENTED_KEY_PREFIX}${tab.pageKey}`;
+    const syntheticId = recordId(tab.tabId, syntheticKey);
+    const hasStream = Object.values(tab.records).some(
+      (record) => record.category === 'stream' && !record.key.startsWith(SEGMENTED_KEY_PREFIX),
+    );
+    if (hasStream || tab.segmentCount === 0) {
+      delete tab.records[syntheticId];
+      return;
+    }
+    if (tab.records[syntheticId]) {
+      tab.records[syntheticId] = { ...tab.records[syntheticId], lastSeenAt: now };
+      return;
+    }
+    tab.records[syntheticId] = createRecord(
+      {
+        kind: 'media',
+        key: syntheticKey,
+        url: tab.pageUrl,
+        method: 'network',
+        domSource: null,
+        category: 'stream',
+        mime: null,
+        container: null,
+        codecs: null,
+        width: null,
+        height: null,
+        duration: null,
+        size: null,
+        capability: 'none',
+        unsupported: unsupported('segmented-playback'),
+        thumbnailUrl: null,
+        title: 'Segmented playback',
+        filename: 'Segmented stream',
+        variants: [],
+        likelyAd: false,
+        thumbnailOf: null,
+        subtitle: null,
+        stream: null,
+        live: null,
+        frameUrl: null,
+        confidence: 0,
+      },
+      {
+        tabId: tab.tabId,
+        pageKey: tab.pageKey,
+        pageUrl: tab.pageUrl,
+        pageTitle: tab.pageTitle,
+        now,
+      },
+    );
+  }
+
+  private linkThumbnails(tab: TabState): void {
+    for (const record of Object.values(tab.records)) {
+      if (!record.thumbnailOf) continue;
+      const target = tab.records[recordId(tab.tabId, canonicalKey(record.thumbnailOf))];
+      if (target && !target.thumbnailUrl) {
+        tab.records[target.id] = { ...target, thumbnailUrl: record.url };
+      }
+    }
+  }
+
+  private evictRecords(tab: TabState): void {
+    const records = Object.values(tab.records);
+    const excess = records.length - this.options.maxRecordsPerTab;
+    if (excess <= 0) return;
+    const victims = records
+      .sort(
+        (a, b) =>
+          Number(b.likelyAd) - Number(a.likelyAd) ||
+          EVICTION_ORDER.indexOf(a.category) - EVICTION_ORDER.indexOf(b.category) ||
+          a.lastSeenAt - b.lastSeenAt,
+      )
+      .slice(0, excess);
+    for (const victim of victims) delete tab.records[victim.id];
+  }
+
+  private evictTabs(keepTabId: number): void {
+    while (this.tabs.size > this.options.maxTabs) {
+      let oldest: TabState | null = null;
+      for (const tab of this.tabs.values()) {
+        if (tab.tabId === keepTabId) continue;
+        if (!oldest || tab.updatedAt < oldest.updatedAt) oldest = tab;
+      }
+      if (!oldest) return;
+      this.removeTab(oldest.tabId);
+    }
+  }
+}

@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Single-page app · MediaGrab</title><link rel="stylesheet" href="/assets/site.css"></head>
+<body>
+<header><h1>Single-page app</h1><p>Route changes use history.pushState without reloading.</p></header>
+<main>
+<section><nav><a href="/spa.html" data-route="one">Route one</a><a href="/spa.html?view=two" data-route="two">Route two</a></nav>
+<div id="view"></div></section>
+</main>
+<script>
+  function render(route) {
+    const view = document.getElementById('view');
+    view.replaceChildren();
+    if (route === 'one') {
+      const video = document.createElement('video');
+      video.src = '/media/video/sample.mp4';
+      video.controls = true;
+      video.width = 320;
+      video.title = 'Route one video';
+      view.append(video);
+    } else {
+      const audio = document.createElement('audio');
+      audio.src = '/media/audio/tone.mp3';
+      audio.controls = true;
+      audio.title = 'Route two audio';
+      view.append(audio);
+    }
+  }
+  for (const link of document.querySelectorAll('[data-route]')) {
+    link.addEventListener('click', (event) => {
+      event.preventDefault();
+      history.pushState({}, '', link.href);
+      render(link.dataset.route);
+    });
+  }
+  window.addEventListener('popstate', () => render(location.search.includes('two') ? 'two' : 'one'));
+  render(location.search.includes('two') ? 'two' : 'one');
+</script>
+</body>
+</html>

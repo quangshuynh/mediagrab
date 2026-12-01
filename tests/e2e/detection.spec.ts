@@ -1,0 +1,152 @@
+import { expect, SITE, test } from './harness';
+
+/** Automatic detection on sites the extension may access (e2e build: fixture origins only). */
+test.describe('automatic detection', () => {
+  test('registers the detector for granted origins only', async ({ mg }) => {
+    const scripts = await mg.worker.evaluate(() => chrome.scripting.getRegisteredContentScripts());
+    expect(scripts).toHaveLength(1);
+    expect(scripts[0]?.matches?.sort()).toEqual(['http://127.0.0.1/*', 'http://localhost/*']);
+    expect(scripts[0]?.allFrames).toBe(true);
+  });
+
+  test('detects direct video with metadata, sources and subtitle tracks', async ({ mg }) => {
+    const page = await mg.openPage('/video.html');
+    const tabId = await mg.tabId(page);
+    const records = await mg.waitForRecords(tabId, (items) => items.length >= 8);
+    const byUrl = new Map(records.map((record) => [record.url.replace(SITE, ''), record]));
+
+    expect(byUrl.get('/media/video/sample.mp4')).toMatchObject({
+      category: 'video',
+      container: 'mp4',
+      capability: 'direct',
+      width: 480,
+      height: 270,
+      title: 'Test pattern (MP4)',
+      thumbnailUrl: `${SITE}/media/video/poster.jpg`,
+    });
+    expect(byUrl.get('/media/video/sample.mp4')?.duration).toBeCloseTo(3, 0);
+    expect(byUrl.get('/media/video/sample.webm')).toMatchObject({
+      category: 'video',
+      container: 'webm',
+    });
+    expect(byUrl.get('/media/video/sample.mov')).toMatchObject({
+      category: 'video',
+      container: 'mov',
+    });
+    expect(byUrl.get('/media/video/sample.mkv')).toMatchObject({
+      category: 'video',
+      container: 'mkv',
+    });
+    expect(byUrl.get('/media/subtitles/captions-en.vtt')).toMatchObject({
+      category: 'subtitle',
+      subtitle: { kind: 'subtitles', language: 'en', label: 'English' },
+    });
+    expect(byUrl.get('/media/subtitles/captions.srt')?.category).toBe('subtitle');
+    expect(byUrl.get('/media/subtitles/captions.ttml')?.category).toBe('subtitle');
+  });
+
+  test('detects audio in elements, sources, links and frames', async ({ mg }) => {
+    const page = await mg.openPage('/audio.html');
+    const tabId = await mg.tabId(page);
+    const records = await mg.waitForRecords(tabId, (items) => items.length >= 7);
+    const formats = records
+      .filter((record) => record.category === 'audio')
+      .map((record) => record.container);
+    expect(formats.sort()).toEqual(['aac', 'flac', 'm4a', 'mp3', 'ogg', 'opus', 'wav']);
+    const mp3 = records.find((record) => record.container === 'mp3');
+    expect(mp3?.duration).toBeCloseTo(3, 0);
+  });
+
+  test('detects images, picks the largest srcset candidate and filters icons', async ({ mg }) => {
+    const page = await mg.openPage('/images.html');
+    const tabId = await mg.tabId(page);
+    const records = await mg.waitForRecords(tabId, (items) => items.length >= 9);
+    const urls = records.map((record) => record.url.replace(SITE, ''));
+    for (const format of ['png', 'webp', 'avif', 'bmp']) {
+      expect(urls).toContain(`/media/images/pattern.${format}`);
+    }
+    expect(urls).toContain('/media/images/animated.gif');
+    expect(urls).toContain('/media/images/vector.svg');
+    // srcset: the 1280w candidate becomes the downloadable image, with the others as variants.
+    const responsive = records.find((record) => record.variants.length === 3);
+    expect(responsive?.url).toBe(`${SITE}/media/images/photo-1280.jpg`);
+    // Lazy loading: the real image, not the placeholder.
+    expect(urls).toContain('/media/images/photo-640.jpg');
+    // Linked thumbnail: the full-size photo carries the thumbnail as its preview.
+    const thumb = records.find((record) => record.url.endsWith('/thumb-160.jpg'));
+    expect(thumb?.thumbnailOf).toBe(`${SITE}/media/images/photo-1280.jpg`);
+    // A 1x1 tracking pixel is never reported.
+    expect(urls).not.toContain('/media/images/pixel.gif');
+
+    // The popup applies the minimum image size: the 64x64 icon is not listed.
+    const popup = await mg.popupFor(page);
+    const list = popup.getByRole('list', { name: 'Detected media' });
+    await expect(list.getByText('Pattern (PNG)')).toBeVisible();
+    await expect(list.getByText('Icon', { exact: true })).toHaveCount(0);
+    await expect(list.getByText('Thumbnail linking to the full photo')).toHaveCount(0);
+  });
+
+  test('detects media inserted after the page loaded', async ({ mg }) => {
+    const page = await mg.openPage('/dynamic.html');
+    const tabId = await mg.tabId(page);
+    await mg.waitForRecords(
+      tabId,
+      (items) =>
+        items.some((record) => record.url.endsWith('/photo-640.jpg')) &&
+        items.some((record) => record.url.endsWith('/sample.webm')),
+    );
+    await page.getByRole('button', { name: 'Insert another video' }).click();
+    await page.getByRole('button', { name: 'Insert audio' }).click();
+    const records = await mg.waitForRecords(
+      tabId,
+      (items) =>
+        items.some((record) => record.url.endsWith('/sample.mov')) &&
+        items.some((record) => record.url.endsWith('/tone.flac')),
+    );
+    expect(records.find((record) => record.url.endsWith('/tone.flac'))?.category).toBe('audio');
+  });
+
+  test('flags media inside advertisement containers and hides it by default', async ({ mg }) => {
+    const page = await mg.openPage('/ads.html');
+    const tabId = await mg.tabId(page);
+    const records = await mg.waitForRecords(tabId, (items) => items.length >= 3);
+    expect(records.find((record) => record.url.endsWith('/sample.mp4'))?.likelyAd).toBe(false);
+    expect(records.find((record) => record.url.endsWith('/sample.webm'))?.likelyAd).toBe(true);
+    const popup = await mg.popupFor(page);
+    const list = popup.getByRole('list', { name: 'Detected media' });
+    await expect(list.getByText('Article video')).toBeVisible();
+    await expect(list.getByText('Sponsored clip')).toHaveCount(0);
+  });
+
+  test('records explicit attribution metadata of the page', async ({ mg }) => {
+    const page = await mg.openPage('/creator.html');
+    const tabId = await mg.tabId(page);
+    await mg.waitForRecords(tabId, (items) => items.length >= 1);
+    const state = await mg.tabState(tabId);
+    expect(state.meta).toEqual({
+      siteName: 'MediaGrab Fixtures',
+      author: 'MediaGrab Test Studio',
+      publisher: null,
+      license: null,
+      licenseUrl: 'https://creativecommons.org/publicdomain/zero/1.0/',
+    });
+  });
+
+  test('reports a page without media as scanned and empty', async ({ mg }) => {
+    const page = await mg.openPage('/empty.html');
+    const tabId = await mg.tabId(page);
+    const popup = await mg.popupFor(page);
+    await expect(popup.getByRole('heading', { name: 'No media found on this page' })).toBeVisible();
+    const state = await mg.tabState(tabId);
+    expect(state.records).toEqual([]);
+  });
+
+  test('shows the number of downloadable items on the toolbar badge', async ({ mg }) => {
+    const page = await mg.openPage('/audio.html');
+    const tabId = await mg.tabId(page);
+    await mg.waitForRecords(tabId, (items) => items.length >= 7);
+    await expect
+      .poll(() => mg.worker.evaluate((id) => chrome.action.getBadgeText({ tabId: id }), tabId))
+      .toBe('7');
+  });
+});
