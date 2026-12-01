@@ -42,6 +42,11 @@ function out(...parts) {
   return path;
 }
 
+/** FFmpeg on Windows writes variant paths with backslashes; use forward slashes everywhere. */
+function normalisePlaylist(path) {
+  writeFileSync(path, readFileSync(path, 'utf8').split(String.fromCharCode(92)).join('/'));
+}
+
 rmSync(media, { recursive: true, force: true });
 mkdirSync(media, { recursive: true });
 
@@ -252,6 +257,8 @@ ffmpeg([
   out('hls', 'ts', 'v%v', 'index.m3u8'),
 ]);
 
+normalisePlaylist(out('hls', 'ts', 'master.m3u8'));
+
 // HLS: fragmented MP4 with a separate audio rendition ----------------------------
 const fmp4Dir = join(media, 'hls', 'fmp4');
 mkdirSync(join(fmp4Dir, 'stream_video'), { recursive: true });
@@ -304,6 +311,8 @@ for (const variant of ['stream_video', 'stream_audio']) {
     renameSync(join(fmp4Dir, init), join(fmp4Dir, variant, init));
   }
 }
+
+normalisePlaylist(join(fmp4Dir, 'master.m3u8'));
 
 // DASH: separate video and audio adaptation sets ---------------------------------
 const dashDir = join(media, 'dash');
