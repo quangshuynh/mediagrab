@@ -151,6 +151,8 @@ describe('playerStatus', () => {
     );
     const withStream = { records: [stream()], ...readable([]) };
     expect(playerStatus(element({ started: true, mediaSource: true }), withStream)).toBe('stream');
+    // Another player's stream is not what an idle player plays.
+    expect(playerStatus(element({}), withStream)).toBe('not-started');
   });
 
   it('returns null for media resources', () => {

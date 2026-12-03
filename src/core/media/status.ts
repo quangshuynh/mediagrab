@@ -60,11 +60,12 @@ export function playerStatus(record: MediaRecord, context: StatusContext): Playe
     const origin = originOf(record.url);
     if (origin && !context.canReadOrigin(origin)) return 'permission-required';
   }
-  // The stream is listed separately: it is what a Media Source player plays.
-  if (context.records.some(isPlayableStream)) return 'stream';
+  // A player without a source plays nothing yet, whatever other players on the page stream.
   if (player.kind === 'element' && player.started === false && !player.mediaSource) {
     return 'not-started';
   }
+  // The stream is listed separately: it is what a Media Source player plays.
+  if (context.records.some(isPlayableStream)) return 'stream';
   return 'source-unavailable';
 }
 

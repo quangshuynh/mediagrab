@@ -189,6 +189,81 @@ test.describe('player guidance and diagnostics in the popup', () => {
   });
 });
 
+test.describe('several players on one page', () => {
+  test('lists each player and media item with its own status', async ({ mg }) => {
+    const page = await mg.openPage('/players/several.html');
+    const tabId = await mg.tabId(page);
+    const records = await mg.waitForRecords(
+      tabId,
+      (items) =>
+        items.some((item) => item.capability === 'direct') &&
+        items.some((item) => item.url.endsWith('master.m3u8') && item.title != null) &&
+        items.some((item) => item.player?.mediaSource) &&
+        items.some((item) => item.title === 'Replay') &&
+        items.some((item) => item.provider === 'loom') &&
+        items.some((item) => item.provider === 'youtube'),
+    );
+
+    expect(records.filter((record) => record.title === 'Introduction')).toEqual([
+      expect.objectContaining({ url: `${SITE}/media/video/sample.mp4`, capability: 'direct' }),
+    ]);
+    // The stream is named after the player that plays it, not after the idle one.
+    expect(
+      records.find((record) => record.url === `${CDN}/media/hls/fmp4/master.m3u8`),
+    ).toMatchObject({ title: 'Course stream', capability: 'stream' });
+    expect(records.find((record) => record.player?.mediaSource)).toMatchObject({
+      title: 'Course stream',
+      unsupported: { code: 'blob-url' },
+    });
+    expect(records.filter((record) => record.title === 'Replay')).toEqual([
+      expect.objectContaining({
+        unsupported: expect.objectContaining({ code: 'player-not-started' }),
+      }),
+    ]);
+    expect(records.find((record) => record.provider === 'loom')).toMatchObject({
+      title: 'Walkthrough on Loom',
+      unsupported: { code: 'embedded-player' },
+      player: { watchUrl: 'https://www.loom.com/share/fedcba9876543210fedcba9876543210' },
+    });
+    expect(records.find((record) => record.provider === 'youtube')).toMatchObject({
+      title: 'Recap on YouTube',
+      unsupported: { code: 'official-download' },
+      player: { videoId: 'MGtest00002' },
+    });
+
+    const popup = await mg.popupFor(page);
+    await expect(popup.locator('span[data-page-status]')).toHaveText('Stream detected');
+    // Opening the popup reads the master playlist: the media playlists the
+    // player fetched become parts of that one stream.
+    await mg.waitForRecords(
+      tabId,
+      (items) => items.filter((item) => item.category === 'stream').length === 1,
+    );
+    const list = popup.getByRole('list', { name: 'Detected media' });
+    const notices = list.locator('[data-player-status]');
+    await expect(notices).toHaveCount(4);
+    const statuses = await notices.evaluateAll((nodes) =>
+      nodes.map((node) => node.getAttribute('data-player-status')),
+    );
+    expect(statuses.sort()).toEqual([
+      'not-started',
+      'official-download',
+      'permission-required',
+      'stream',
+    ]);
+
+    // The file and the stream can be saved; each player only says what to do next.
+    await expect(list.getByRole('button', { name: 'Download Introduction' })).toBeVisible();
+    await expect(list.getByRole('button', { name: 'Download', exact: true })).toHaveCount(1);
+    await expect(list.getByRole('button', { name: 'Allow loom.com' })).toBeVisible();
+    await expect(list.getByRole('button', { name: 'Open YouTube Studio' })).toBeVisible();
+    await expect(list.getByText(/Start playback, then scan again/)).toHaveCount(1);
+    for (const name of ['Course stream', 'Replay', 'Walkthrough on Loom', 'Recap on YouTube']) {
+      await expect(list.getByRole('button', { name: `Download ${name}` })).toHaveCount(0);
+    }
+  });
+});
+
 test.describe('embedded players and course lessons (toolbar button only)', () => {
   test.use({ build: 'standard' });
 
