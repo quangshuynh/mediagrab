@@ -135,6 +135,10 @@ it granted when the next version, the package, makes it optional.
 - Chromium resumes some interrupted downloads by itself, so MediaGrab's own
   retry logic is tested with a server error (503) rather than a dropped
   connection.
+- The harness tells the browser it has a mouse (`--blink-settings` with a fine
+  pointer that can hover). Headless Chromium on Linux reports no pointer at
+  all, so hover styles, which apply only where the pointer can hover, never
+  showed in CI, while the same tests passed on Windows.
 
 ## What is not automated
 

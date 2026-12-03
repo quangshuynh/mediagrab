@@ -171,6 +171,9 @@ export async function startChromium(
     '--no-first-run',
     '--no-default-browser-check',
     '--window-size=1280,900',
+    // A mouse on every platform, as on the desktops MediaGrab runs on. Headless Chromium on
+    // Linux reports no pointer at all, so styles for (hover: hover) never applied there.
+    '--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4',
     ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
     ...(process.env.HEADED ? [] : ['--headless=new']),
     'about:blank',
