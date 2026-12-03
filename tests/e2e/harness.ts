@@ -452,6 +452,8 @@ export class ExtensionSession {
       type Tree = Record<string, unknown>;
       const merge = (target: Tree, source: Tree): Tree => {
         for (const [key, value] of Object.entries(source)) {
+          // Settings are plain data: never write through to an object's prototype.
+          if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
           target[key] =
             value && typeof value === 'object' && !Array.isArray(value)
               ? merge((target[key] as Tree | undefined) ?? {}, value as Tree)
@@ -532,8 +534,13 @@ export class DevToolsTarget {
         result?: unknown;
         error?: unknown;
       };
-      if (message.id != null)
-        this.pending.get(message.id)?.(message.error ? { error: message.error } : message.result);
+      // Only replies to this client's own requests, whose ids it handed out.
+      if (typeof message.id !== 'number' || !this.pending.has(message.id)) return;
+      const settle = this.pending.get(message.id);
+      this.pending.delete(message.id);
+      if (typeof settle === 'function') {
+        settle(message.error ? { error: message.error } : message.result);
+      }
     });
   }
 
