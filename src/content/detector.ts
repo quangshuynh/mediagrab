@@ -58,6 +58,12 @@ const RESOURCE_INITIATORS = new Set([
   'link',
   'track',
 ]);
+/** Media elements load files themselves; streaming players fetch them from script. */
+function initiatorOf(type: string): 'media' | 'script' | null {
+  if (type === 'video' || type === 'audio' || type === 'track') return 'media';
+  if (type === 'xmlhttprequest' || type === 'fetch') return 'script';
+  return null;
+}
 const RESOURCE_PATTERN =
   /\.(m3u8|mpd|mp4|m4v|webm|mov|mkv|mp3|m4a|aac|oga|ogg|opus|flac|wav|vtt|srt|ttml)(?:$|[?#;])/i;
 /**
@@ -423,6 +429,9 @@ class Detector implements DetectorHandle {
             thumbnailOf: null,
             element: null,
             player: null,
+            initiator: initiatorOf(entry.initiatorType),
+            // Chromium 109+ and Firefox expose the status; cross-origin entries report 0.
+            partial: (entry as { responseStatus?: number }).responseStatus === 206,
           });
         }
         if (items.length > 0) this.enqueue(items);

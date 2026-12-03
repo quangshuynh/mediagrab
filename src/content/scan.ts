@@ -112,6 +112,8 @@ function item(url: string, source: RawItem['source'], extra: Partial<RawItem> = 
     thumbnailOf: null,
     element: null,
     player: null,
+    initiator: null,
+    partial: false,
     ...extra,
   };
 }

@@ -86,6 +86,22 @@ export interface ClassifyOptions {
 
 const DEFAULT_MAX_DATA_URL_LENGTH = 2_000_000;
 const RANGE_QUERY = /[?&](range|bytes|byterange)=/i;
+/**
+ * Initialisation segments of fragmented MP4 streams ("init.mp4", "init_0.mp4",
+ * "video-init.m4a", "init-stream1.mp4"): a header that players fetch before
+ * the stream's fragments, never a video of its own.
+ */
+const INIT_SEGMENT_NAME =
+  /(?:^|[-_.])init(?:ialization)?(?:[-_.]?(?:stream)?\d+)?\.(?:mp4|m4v|m4a|cmfv|cmfa)$/i;
+
+function isInitSegmentName(url: string): boolean {
+  try {
+    const path = new URL(url).pathname;
+    return INIT_SEGMENT_NAME.test(path.slice(path.lastIndexOf('/') + 1));
+  } catch {
+    return false;
+  }
+}
 
 export const UNSUPPORTED_MESSAGES: Record<UnsupportedInfo['code'], string> = {
   'blob-url':
@@ -323,14 +339,16 @@ function classifyHttp(candidate: MediaCandidate): ClassificationResult {
     category = 'subtitle';
   }
 
+  // Streaming players fetch fragments from script; media elements load whole files.
   const scriptFetched =
-    candidate.method === 'network' &&
+    (candidate.method === 'network' || candidate.method === 'resource-timing') &&
+    candidate.requestType != null &&
     candidate.requestType !== 'media' &&
     candidate.requestType !== 'object';
   if (
     (category === 'video' || category === 'audio') &&
     scriptFetched &&
-    (candidate.partialResponse || RANGE_QUERY.test(url))
+    (candidate.partialResponse || RANGE_QUERY.test(url) || isInitSegmentName(url))
   ) {
     return { kind: 'segment', url };
   }

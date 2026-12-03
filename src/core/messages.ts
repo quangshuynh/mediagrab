@@ -68,6 +68,13 @@ export const RawItemSchema = z.object({
     })
     .nullable()
     .default(null),
+  /**
+   * Resource timing entries: whether a media element or page script (fetch or
+   * XMLHttpRequest) loaded the resource. Null when unknown.
+   */
+  initiator: z.enum(['media', 'script']).nullable().default(null),
+  /** Resource timing entries: the response was partial content (HTTP 206). */
+  partial: z.boolean().default(false),
 });
 export type RawItem = z.infer<typeof RawItemSchema>;
 export type RawItemInput = z.input<typeof RawItemSchema>;
@@ -157,6 +164,8 @@ export function rawItemToCandidate(item: RawItem, frameUrl: string | null): Medi
     thumbnailOf: item.thumbnailOf,
     elementKey: item.element,
     player: item.player,
+    requestType: item.initiator === 'script' ? 'xmlhttprequest' : item.initiator,
+    partialResponse: item.partial,
   };
 }
 
