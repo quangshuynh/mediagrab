@@ -81,6 +81,18 @@ function foundText(summary: DiagnosticsSummary): string {
   return parts.join(', ');
 }
 
+/** What was left out of the list, naming only the kinds that occurred. */
+export function filteredText(counts: DiagnosticsSummary['counts']): string {
+  const items = counts.filtered - counts.segments;
+  const parts = [
+    ...(items > 0
+      ? [plural(items, 'ad, thumbnail or hidden item', 'ads, thumbnails or hidden items')]
+      : []),
+    ...(counts.segments > 0 ? [plural(counts.segments, 'stream fragment')] : []),
+  ];
+  return parts.length > 0 ? parts.join(', ') : 'None';
+}
+
 /**
  * Why MediaGrab found (or did not find) media on the page: detector and
  * permission state, embedded frames, what was found and filtered, and what
@@ -120,11 +132,7 @@ export function DiagnosticsView({
             {players.map(([status, count]) => `${STATUS_LABELS[status]}: ${count}`).join(', ')}
           </Row>
         ) : null}
-        <Row label="Filtered">
-          {summary.counts.filtered > 0
-            ? `${summary.counts.filtered} (ads, thumbnails, hidden items and ${plural(summary.counts.segments, 'stream fragment')})`
-            : 'None'}
-        </Row>
+        <Row label="Filtered">{filteredText(summary.counts)}</Row>
         <Row label="Found by">
           {methods.length > 0
             ? methods.map(([method, count]) => `${METHOD_LABELS[method]} ${count}`).join(', ')
