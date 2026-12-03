@@ -40,6 +40,12 @@ export const FIXTURES = resolve('tests/fixtures/site');
 
 export type Build = 'standard' | 'e2e';
 
+/** An unpacked extension folder (an extracted release package), optionally with a profile to reuse. */
+export interface ExtensionFolder {
+  path: string;
+  profileDir?: string;
+}
+
 function wait(ms: number): Promise<void> {
   return new Promise((done) => setTimeout(done, ms));
 }
@@ -84,24 +90,35 @@ export interface ChromiumProcess {
   context: BrowserContext;
   child: ChildProcess;
   profileDir: string;
+  /** The profile was passed in by the caller, who removes it (to start the browser again with it). */
+  keepProfile: boolean;
   downloadsDir: string;
   /** DevTools HTTP port, for targets Playwright does not expose (popup views, workers). */
   port: string;
 }
 
 /**
- * Starts the Chromium build installed by Playwright with a fresh profile and,
- * optionally, an unpacked extension, then connects over the DevTools protocol.
+ * Starts the Chromium build installed by Playwright with a fresh profile (or
+ * the given one, to start it again with the same data) and, optionally, an
+ * unpacked extension, then connects over the DevTools protocol.
  */
-export async function startChromium(extensionPath: string | null): Promise<ChromiumProcess> {
-  const profileDir = mkdtempSync(join(tmpdir(), 'mediagrab-e2e-'));
+export async function startChromium(
+  extensionPath: string | null,
+  options: { profileDir?: string } = {},
+): Promise<ChromiumProcess> {
+  const profileDir = options.profileDir ?? mkdtempSync(join(tmpdir(), 'mediagrab-e2e-'));
   // Outside the profile: Chrome treats its own profile directory as a sensitive
   // download location and would ask where to save instead.
   const downloadsDir = mkdtempSync(join(tmpdir(), 'mediagrab-downloads-'));
   mkdirSync(join(profileDir, 'Default'), { recursive: true });
+  const preferencesFile = join(profileDir, 'Default', 'Preferences');
+  const preferences = existsSync(preferencesFile)
+    ? (JSON.parse(readFileSync(preferencesFile, 'utf8')) as Record<string, unknown>)
+    : {};
   writeFileSync(
-    join(profileDir, 'Default', 'Preferences'),
+    preferencesFile,
     JSON.stringify({
+      ...preferences,
       download: {
         default_directory: downloadsDir,
         prompt_for_download: false,
@@ -152,12 +169,29 @@ export async function startChromium(extensionPath: string | null): Promise<Chrom
   if (chromeLog) {
     args.unshift('--enable-logging=stderr', '--v=1', '--vmodule=*download*=2,*extension*=1');
   }
+  // A profile used before still names the port of its last run.
+  const portFile = join(profileDir, 'DevToolsActivePort');
+  rmSync(portFile, { force: true });
   // BROWSER_PATH runs the suite against another Chromium browser (e.g. Brave).
   const child = spawn(process.env.BROWSER_PATH ?? chromium.executablePath(), args, {
     stdio: chromeLog ? ['ignore', 'ignore', 'pipe'] : 'ignore',
   });
   if (chromeLog) child.stderr?.on('data', (chunk: Buffer) => appendFileSync(chromeLog, chunk));
-  const portFile = join(profileDir, 'DevToolsActivePort');
+  try {
+    return await connectChromium(child, portFile, profileDir, downloadsDir, options);
+  } catch (error) {
+    child.kill();
+    throw error;
+  }
+}
+
+async function connectChromium(
+  child: ChildProcess,
+  portFile: string,
+  profileDir: string,
+  downloadsDir: string,
+  options: { profileDir?: string },
+): Promise<ChromiumProcess> {
   await until(
     () => Promise.resolve(existsSync(portFile) && readFileSync(portFile, 'utf8').includes('\n')),
     Boolean,
@@ -171,22 +205,44 @@ export async function startChromium(extensionPath: string | null): Promise<Chrom
   const session = await browser.newBrowserCDPSession();
   await session.send('Browser.setDownloadBehavior', { behavior: 'default' });
   await session.detach();
-  return { browser, context, child, profileDir, downloadsDir, port };
+  const keepProfile = options.profileDir != null;
+  return { browser, context, child, profileDir, keepProfile, downloadsDir, port };
 }
 
-export async function stopChromium(running: ChromiumProcess): Promise<void> {
-  await running.browser.close().catch(() => undefined);
-  running.child.kill();
-  for (const directory of [running.profileDir, running.downloadsDir]) {
-    for (let attempt = 0; attempt < 10; attempt++) {
-      try {
-        rmSync(directory, { recursive: true, force: true });
-        break;
-      } catch {
-        await wait(300); // Windows keeps files locked briefly after the process exits.
-      }
+/** Removes a folder, retrying while Windows still holds files of a process that just exited. */
+export async function removeFolder(directory: string): Promise<void> {
+  for (let attempt = 0; attempt < 10; attempt++) {
+    try {
+      rmSync(directory, { recursive: true, force: true });
+      return;
+    } catch {
+      await wait(300);
     }
   }
+}
+
+/**
+ * Stops the browser and removes its folders (the profile only when this
+ * harness created it). `graceful` asks the browser to quit and waits for it,
+ * so profile data is written out as when a user quits; otherwise the process
+ * is ended.
+ */
+export async function stopChromium(
+  running: ChromiumProcess,
+  { graceful = false } = {},
+): Promise<void> {
+  if (graceful && running.child.exitCode == null) {
+    const exited = new Promise<void>((done) => running.child.once('exit', () => done()));
+    const session = await running.browser.newBrowserCDPSession().catch(() => null);
+    await session?.send('Browser.close').catch(() => undefined);
+    await Promise.race([exited, wait(15_000)]);
+  }
+  await running.browser.close().catch(() => undefined);
+  running.child.kill();
+  const directories = running.keepProfile
+    ? [running.downloadsDir]
+    : [running.profileDir, running.downloadsDir];
+  for (const directory of directories) await removeFolder(directory);
 }
 
 /** Targets listed by the DevTools HTTP endpoint, including popup views and workers. */
@@ -217,14 +273,19 @@ export class ExtensionSession {
     this.downloadsDir = chromium.downloadsDir;
   }
 
-  static async launch(build: Build): Promise<ExtensionSession> {
+  static async launch(build: Build | ExtensionFolder): Promise<ExtensionSession> {
+    const folder = typeof build === 'object' ? build : null;
     const extensionPath = resolve(
-      build === 'e2e' ? '.output/chrome-mv3-e2e' : '.output/chrome-mv3',
+      folder?.path ?? (build === 'e2e' ? '.output/chrome-mv3-e2e' : '.output/chrome-mv3'),
     );
     if (!existsSync(join(extensionPath, 'manifest.json'))) {
-      throw new Error(`Build ${extensionPath} is missing. Run "npm run build:test-extensions".`);
+      throw new Error(
+        folder
+          ? `${extensionPath} has no manifest.json.`
+          : `Build ${extensionPath} is missing. Run "npm run build:test-extensions".`,
+      );
     }
-    const started = await startChromium(extensionPath);
+    const started = await startChromium(extensionPath, { profileDir: folder?.profileDir });
     const { context } = started;
     const worker = await until(
       async () => {
@@ -247,8 +308,9 @@ export class ExtensionSession {
     return extension;
   }
 
-  close(): Promise<void> {
-    return stopChromium(this.chromium);
+  /** Stops the browser; `graceful` quits it as a user would (see stopChromium). */
+  close(options: { graceful?: boolean } = {}): Promise<void> {
+    return stopChromium(this.chromium, options);
   }
 
   extensionUrl(path: string): string {

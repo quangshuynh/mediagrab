@@ -44,8 +44,14 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
-      - name: Build Chrome and Edge packages
+      - name: Build and verify the Chrome and Edge packages
         run: npm run package
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Install the Chrome package in a clean profile, then update it
+        run: npm run test:package
+        env:
+          SKIP_BUILD: '1'
       - name: Release notes from the changelog
         run: node scripts/release-notes.mjs "$GITHUB_REF_NAME" > release-notes.md
       - name: Create the GitHub release

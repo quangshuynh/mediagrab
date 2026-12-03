@@ -30,6 +30,7 @@
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "test:e2e": "playwright test --project=e2e",
+    "test:package": "playwright test --project=package",
     "fixtures:generate": "node scripts/generate-fixtures.mjs",
     "icons:generate": "node scripts/generate-icons.mjs",
     "fixtures:serve": "node tests/server/serve.mjs",
