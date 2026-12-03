@@ -157,6 +157,36 @@ test.describe('player guidance and diagnostics in the popup', () => {
     await expect(status).toHaveText('Stream detected');
     await expect(list.getByText(/listed separately/)).toBeVisible();
   });
+
+  test('shows diagnostics and exports them without page addresses, titles or tokens', async ({
+    mg,
+  }) => {
+    const page = await mg.openPage('/players/classroom.html');
+    const tabId = await mg.tabId(page);
+    await mg.waitForRecords(
+      tabId,
+      (items) =>
+        items.some((item) => item.url.includes('master.m3u8')) &&
+        items.some((item) => item.player?.kind === 'element'),
+    );
+    const popup = await mg.popupFor(page);
+    await popup.getByRole('button', { name: 'Diagnostics' }).click();
+    const dialog = popup.getByRole('dialog', { name: 'Diagnostics' });
+    await expect(dialog.getByText('Stream detected', { exact: true })).toBeVisible();
+    await expect(dialog.getByText('Always on this site')).toBeVisible();
+
+    const href =
+      (await dialog.getByRole('link', { name: 'Save report' }).getAttribute('href')) ?? '';
+    const json = decodeURIComponent(href.replace(/^data:application\/json;charset=utf-8,/, ''));
+    expect(JSON.parse(json)).toMatchObject({
+      format: 'mediagrab-diagnostics/1',
+      page: { origin: SITE, status: 'stream' },
+      detector: { state: 'active' },
+    });
+    for (const secret of ['fixture-token-1', 'classroom', 'lesson=', 'Welcome', 'master.m3u8']) {
+      expect(json).not.toContain(secret);
+    }
+  });
 });
 
 test.describe('embedded players and course lessons (toolbar button only)', () => {

@@ -1,0 +1,215 @@
+import { Copy, FileDown, Globe, RefreshCw } from 'lucide-react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import type { HostAccess, TabStateResponse } from '../core/api';
+import {
+  diagnosticsReport,
+  summarizeDiagnostics,
+  type DetectorState,
+  type DiagnosticsSummary,
+} from '../core/diagnostics';
+import { STATUS_LABELS, type PlayerStatus } from '../core/media/status';
+import type { DetectionMethod } from '../core/media/types';
+import { browserVersions, ext } from '../platform/browser';
+import { requestOriginAccess } from '../platform/permissions';
+import { Button, Notice } from './components';
+import { useCopy } from './hooks';
+
+const DETECTOR_LABELS: Record<DetectorState, string> = {
+  active: 'Running',
+  'not-started': 'Not started yet',
+  blocked: 'Off on this page',
+};
+
+const ACCESS_LABELS: Record<HostAccess, string> = {
+  none: 'Only when you click MediaGrab',
+  site: 'Always on this site',
+  all: 'All sites',
+};
+
+const METHOD_LABELS: Record<DetectionMethod, string> = {
+  dom: 'Page content',
+  network: 'Network requests',
+  'resource-timing': 'Resource timing',
+};
+
+function plural(count: number, one: string, many = `${one}s`): string {
+  return `${count} ${count === 1 ? one : many}`;
+}
+
+/** The shareable report as formatted JSON: statuses, counts and origins only. */
+export function useDiagnosticsReport(state: TabStateResponse): string | null {
+  const [browser, setBrowser] = useState<string[] | null>(null);
+  useEffect(() => {
+    void browserVersions()
+      .catch(() => [])
+      .then(setBrowser);
+  }, []);
+  return useMemo(
+    () =>
+      browser
+        ? JSON.stringify(
+            diagnosticsReport(state, {
+              extensionVersion: ext.runtime.getManifest().version,
+              browser,
+              now: new Date(),
+            }),
+            null,
+            2,
+          )
+        : null,
+    [state, browser],
+  );
+}
+
+function Row({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="contents">
+      <dt className="text-muted">{label}</dt>
+      <dd className="min-w-0 text-ink tabular">{children}</dd>
+    </div>
+  );
+}
+
+function foundText(summary: DiagnosticsSummary): string {
+  const { counts } = summary;
+  const parts = [
+    plural(counts.direct, 'file'),
+    plural(counts.manifests, 'stream'),
+    plural(counts.players, 'player'),
+  ];
+  if (counts.unsupported > 0) parts.push(`${counts.unsupported} unsupported`);
+  return parts.join(', ');
+}
+
+/**
+ * Why MediaGrab found (or did not find) media on the page: detector and
+ * permission state, embedded frames, what was found and filtered, and what
+ * to try next. The report it exports never contains page content.
+ */
+export function DiagnosticsView({
+  state,
+  onRescan,
+}: {
+  state: TabStateResponse;
+  onRescan: () => void;
+}) {
+  const summary = summarizeDiagnostics(state);
+  const report = useDiagnosticsReport(state);
+  const [copied, copy] = useCopy();
+  const methods = Object.entries(summary.methods) as Array<[DetectionMethod, number]>;
+  const players = Object.entries(summary.playerStatuses) as Array<[PlayerStatus, number]>;
+  return (
+    <div className="space-y-4 p-4 text-[13px]" data-page-status={summary.status}>
+      <div>
+        <p className="text-[15px] font-semibold">{summary.statusLabel}</p>
+        {summary.rescan ? (
+          <p className="mt-1 leading-relaxed text-muted">{summary.rescan}</p>
+        ) : null}
+      </div>
+
+      <dl className="grid grid-cols-[130px_1fr] gap-x-4 gap-y-2">
+        <Row label="Page">{summary.pageOrigin ?? 'Unknown'}</Row>
+        <Row label="Detector">{DETECTOR_LABELS[summary.detector]}</Row>
+        <Row label="Site access">{ACCESS_LABELS[summary.permission]}</Row>
+        <Row label="Last scan">
+          {summary.lastScanAt ? new Date(summary.lastScanAt).toLocaleTimeString() : 'Not yet'}
+        </Row>
+        <Row label="Found">{foundText(summary)}</Row>
+        {players.length > 0 ? (
+          <Row label="Players">
+            {players.map(([status, count]) => `${STATUS_LABELS[status]}: ${count}`).join(', ')}
+          </Row>
+        ) : null}
+        <Row label="Filtered">
+          {summary.counts.filtered > 0
+            ? `${summary.counts.filtered} (ads, thumbnails, hidden items and ${plural(summary.counts.segments, 'stream fragment')})`
+            : 'None'}
+        </Row>
+        <Row label="Found by">
+          {methods.length > 0
+            ? methods.map(([method, count]) => `${METHOD_LABELS[method]} ${count}`).join(', ')
+            : 'Nothing yet'}
+        </Row>
+      </dl>
+
+      {summary.frames.length > 0 ? (
+        <section>
+          <h3 className="mb-1.5 text-[12px] font-semibold tracking-wide text-muted uppercase">
+            Embedded frames
+          </h3>
+          <ul className="divide-y divide-line rounded-md border border-line">
+            {summary.frames.map((frame) => (
+              <li key={frame.origin} className="flex items-center gap-2 px-2.5 py-1.5">
+                <span className="min-w-0 flex-1 truncate" title={frame.origin}>
+                  {frame.origin}
+                </span>
+                {frame.readable ? (
+                  <span className="text-[12px] text-success">Readable</span>
+                ) : (
+                  <button
+                    type="button"
+                    className="inline-flex items-center gap-1 text-[12px] font-medium text-ink underline-offset-2 hover:underline"
+                    onClick={() =>
+                      void requestOriginAccess([frame.origin]).then(
+                        (granted) => granted && onRescan(),
+                      )
+                    }
+                  >
+                    <Globe className="size-3.5" aria-hidden />
+                    Allow
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+
+      {summary.rejections.length > 0 ? (
+        <section>
+          <h3 className="mb-1.5 text-[12px] font-semibold tracking-wide text-muted uppercase">
+            Not listed
+          </h3>
+          <ul className="space-y-0.5">
+            {summary.rejections.map((entry) => (
+              <li key={entry.reason} className="flex justify-between gap-2">
+                <span>{entry.label}</span>
+                <span className="text-muted tabular">{entry.count}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+
+      {summary.resourceBufferFull && summary.startedLate ? (
+        <Notice tone="warning">
+          The page had already made more requests than the browser keeps for extensions when
+          MediaGrab started, so earlier media may not be visible to it.
+        </Notice>
+      ) : null}
+
+      <div className="flex flex-wrap gap-2">
+        <Button icon={RefreshCw} onClick={onRescan}>
+          Scan again
+        </Button>
+        <Button icon={Copy} disabled={!report} onClick={() => report && copy('report', report)}>
+          {copied === 'report' ? 'Copied' : 'Copy report'}
+        </Button>
+        {report ? (
+          <a
+            href={`data:application/json;charset=utf-8,${encodeURIComponent(report)}`}
+            download="mediagrab-diagnostics.json"
+            className="inline-flex h-8 items-center justify-center gap-1.5 rounded-md border border-line-strong bg-surface px-3 text-[13px] font-medium text-ink hover:bg-raised"
+          >
+            <FileDown className="size-4" aria-hidden />
+            Save report
+          </a>
+        ) : null}
+      </div>
+      <p className="text-[12px] leading-relaxed text-muted">
+        The report lists statuses, counts and site origins only. It contains no page or media
+        addresses, titles, file names, cookies or other page content.
+      </p>
+    </div>
+  );
+}

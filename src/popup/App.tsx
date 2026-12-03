@@ -15,11 +15,12 @@ import {
   RefreshCw,
   Search,
   Settings as SettingsIcon,
+  Stethoscope,
   TriangleAlert,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { ScanResponse, TabStateResponse } from '../core/api';
-import { statusContext } from '../core/diagnostics';
+import { statusContext, summarizeDiagnostics, type DiagnosticsSummary } from '../core/diagnostics';
 import type { DownloadJob } from '../core/download/types';
 import {
   countByCategory,
@@ -29,7 +30,11 @@ import {
   type CategoryFilter,
   type SortKey,
 } from '../core/media/filter';
-import { playerStatus, type PlayerStatus } from '../core/media/status';
+import {
+  playerStatus,
+  type PageStatus as PageStatusCode,
+  type PlayerStatus,
+} from '../core/media/status';
 import { MEDIA_CATEGORIES, type MediaRecord } from '../core/media/types';
 import type { StreamSelection } from '../core/messages';
 import { siteDomain } from '../core/security/url';
@@ -49,6 +54,7 @@ import {
   Sheet,
   Spinner,
 } from '../ui/components';
+import { DiagnosticsView } from '../ui/diagnostics';
 import { openManager, request, useBackground, useCopy, useSettings, useTheme } from '../ui/hooks';
 import { Logo } from '../ui/Logo';
 import {
@@ -102,9 +108,9 @@ export function PopupApp() {
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState<SortKey>('relevance');
   const [showHidden, setShowHidden] = useState(false);
-  const [sheet, setSheet] = useState<{ kind: 'preview' | 'details'; record: MediaRecord } | null>(
-    null,
-  );
+  const [sheet, setSheet] = useState<
+    { kind: 'preview' | 'details'; record: MediaRecord } | { kind: 'diagnostics' } | null
+  >(null);
   const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => {
@@ -152,7 +158,9 @@ export function PopupApp() {
   );
   const hiddenCount = records.filter((record) => record.hidden).length;
   const jobsByMedia = useMemo(() => latestJobsByMedia(jobs), [jobs]);
+  const summary = useMemo(() => (tabState ? summarizeDiagnostics(tabState) : null), [tabState]);
   const context = useMemo(() => (tabState ? statusContext(tabState) : null), [tabState]);
+  const openDiagnostics = useCallback(() => setSheet({ kind: 'diagnostics' }), []);
 
   const download = useCallback(
     (record: MediaRecord, options: { saveAs?: boolean; stream?: StreamSelection } = {}) => {
@@ -203,7 +211,13 @@ export function PopupApp() {
         <IconButton label="Settings" icon={SettingsIcon} onClick={() => openManager('settings')} />
       </header>
 
-      <PageStatus tabState={tabState} settings={settings} total={counts.all} />
+      <PageStatus
+        tabState={tabState}
+        settings={settings}
+        total={counts.all}
+        summary={summary}
+        onDiagnostics={openDiagnostics}
+      />
 
       {renderBody()}
 
@@ -222,7 +236,11 @@ export function PopupApp() {
       ) : null}
       <QueueFooter jobs={jobs} />
 
-      {sheet ? (
+      {sheet?.kind === 'diagnostics' && tabState ? (
+        <Sheet title="Diagnostics" onClose={() => setSheet(null)}>
+          <DiagnosticsView state={tabState} onRescan={runScan} />
+        </Sheet>
+      ) : sheet && sheet.kind !== 'diagnostics' ? (
         <Sheet title={mediaName(sheet.record)} onClose={() => setSheet(null)}>
           {sheet.kind === 'preview' ? (
             <PreviewView record={sheet.record} />
@@ -273,12 +291,16 @@ export function PopupApp() {
               <Button icon={RefreshCw} onClick={runScan}>
                 Scan again
               </Button>
+              <Button icon={Stethoscope} onClick={openDiagnostics} disabled={!tabState}>
+                Diagnostics
+              </Button>
               {hiddenCount > 0 ? (
                 <Button onClick={() => setShowHidden(true)}>Show {hiddenCount} hidden</Button>
               ) : null}
             </>
           }
         >
+          {summary?.rescan ? <span className="mb-2 block text-ink">{summary.rescan}</span> : null}
           If the page loads media when you press play, start playback and scan again. Small images
           below the size limit in Settings are not listed.
         </EmptyState>
@@ -344,14 +366,30 @@ export function PopupApp() {
   }
 }
 
+const STATUS_TONE: Record<PageStatusCode, string> = {
+  'no-media': 'bg-faint',
+  media: 'bg-success',
+  stream: 'bg-success',
+  player: 'bg-faint',
+  'permission-required': 'bg-warning',
+  'not-started': 'bg-warning',
+  'source-unavailable': 'bg-faint',
+  'official-download': 'bg-faint',
+  protected: 'bg-danger',
+};
+
 function PageStatus({
   tabState,
   settings,
   total,
+  summary,
+  onDiagnostics,
 }: {
   tabState: TabStateResponse | null;
   settings: Settings;
   total: number;
+  summary: DiagnosticsSummary | null;
+  onDiagnostics: () => void;
 }) {
   const domain = tabState?.pageUrl ? siteDomain(tabState.pageUrl) : null;
   const canAsk = tabState?.pageUrl && domain && !tabState.restricted && !tabState.excluded;
@@ -394,6 +432,22 @@ function PageStatus({
               </button>
             </>
           )}
+        </div>
+      ) : null}
+      {summary && tabState?.scanned && !tabState.restricted ? (
+        <div className="mt-1 flex items-center gap-2 text-[12px]">
+          <span className={cx('size-1.5 rounded-full', STATUS_TONE[summary.status])} aria-hidden />
+          <span className="flex-1 font-medium" data-page-status={summary.status}>
+            {summary.statusLabel}
+          </span>
+          <button
+            type="button"
+            className="inline-flex items-center gap-1 text-muted underline-offset-2 hover:text-ink hover:underline"
+            onClick={onDiagnostics}
+          >
+            <Stethoscope className="size-3.5" aria-hidden />
+            Diagnostics
+          </button>
         </div>
       ) : null}
     </div>

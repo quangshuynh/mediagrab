@@ -22,7 +22,7 @@ export type BrowserFamily =
   'chrome' | 'edge' | 'brave' | 'opera' | 'vivaldi' | 'chromium' | 'firefox';
 
 interface NavigatorWithBrands {
-  userAgentData?: { brands?: Array<{ brand: string }> };
+  userAgentData?: { brands?: Array<{ brand: string; version?: string }> };
   brave?: { isBrave?: () => Promise<boolean> };
 }
 
@@ -42,6 +42,24 @@ export async function detectBrowserFamily(): Promise<BrowserFamily> {
   if (brands.some((brand) => brand === 'google chrome')) return 'chrome';
   if (/firefox\//i.test(navigator.userAgent)) return 'firefox';
   return 'chromium';
+}
+
+/**
+ * Browser brands with major versions only (for example "Chromium 158"), for
+ * diagnostics reports. Nothing that identifies the device or the user.
+ */
+export async function browserVersions(): Promise<string[]> {
+  const nav = navigator as Navigator & NavigatorWithBrands;
+  const versions = (nav.userAgentData?.brands ?? [])
+    .filter((entry) => !/not.?a.?brand/i.test(entry.brand))
+    .map((entry) => `${entry.brand} ${entry.version?.split('.')[0] ?? ''}`.trim());
+  const family = await detectBrowserFamily();
+  if (family === 'brave' && !versions.some((value) => value.startsWith('Brave'))) {
+    versions.unshift('Brave');
+  }
+  const firefox = /Firefox\/(\d+)/.exec(navigator.userAgent);
+  if (versions.length === 0 && firefox) versions.push(`Firefox ${firefox[1]}`);
+  return versions;
 }
 
 export function supportsOffscreenDocuments(): boolean {
