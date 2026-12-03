@@ -10,9 +10,9 @@ import {
 import { STATUS_LABELS, type PlayerStatus } from '../core/media/status';
 import type { DetectionMethod } from '../core/media/types';
 import { browserVersions, ext } from '../platform/browser';
-import { requestOriginAccess } from '../platform/permissions';
 import { Button, Notice } from './components';
 import { useCopy } from './hooks';
+import { allowAndRescan } from './players';
 
 const DETECTOR_LABELS: Record<DetectorState, string> = {
   active: 'Running',
@@ -149,11 +149,7 @@ export function DiagnosticsView({
                   <button
                     type="button"
                     className="inline-flex items-center gap-1 text-[12px] font-medium text-ink underline-offset-2 hover:underline"
-                    onClick={() =>
-                      void requestOriginAccess([frame.origin]).then(
-                        (granted) => granted && onRescan(),
-                      )
-                    }
+                    onClick={() => void allowAndRescan([frame.origin], onRescan)}
                   >
                     <Globe className="size-3.5" aria-hidden />
                     Allow

@@ -1,8 +1,8 @@
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { MediaRecord, PlayerDetails } from '../core/media/types';
 import { copyableUrl, formatLabel } from './media';
-import { PlayerNotice, playerGuidance } from './players';
+import { allowAndRescan, PlayerNotice, playerGuidance } from './players';
 
 function player(
   details: Partial<PlayerDetails>,
@@ -139,5 +139,24 @@ describe('player records in media helpers', () => {
     expect(
       copyableUrl(player({ kind: 'element' }, { url: 'blob:https://school.test/1' })),
     ).toBeNull();
+  });
+});
+
+describe('allowAndRescan', () => {
+  const urls = ['https://player.example.test/embed/1'];
+
+  it('scans again once access is granted', async () => {
+    const rescan = vi.fn();
+    expect(await allowAndRescan(urls, rescan, () => Promise.resolve(true))).toBe(true);
+    expect(rescan).toHaveBeenCalledOnce();
+  });
+
+  it('leaves the page as it was when access is declined or the request fails', async () => {
+    const rescan = vi.fn();
+    expect(await allowAndRescan(urls, rescan, () => Promise.resolve(false))).toBe(false);
+    const outsideClick = () =>
+      Promise.reject(new Error('This function must be called during a user gesture'));
+    expect(await allowAndRescan(urls, rescan, outsideClick)).toBe(false);
+    expect(rescan).not.toHaveBeenCalled();
   });
 });

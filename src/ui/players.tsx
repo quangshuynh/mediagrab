@@ -117,6 +117,21 @@ export function openExternal(url: string): void {
 const linkClass =
   'inline-flex items-center gap-1 text-muted underline-offset-2 hover:text-ink hover:underline';
 
+/**
+ * Asks for access to the sites of `urls` and scans the page again once it is
+ * granted. A declined or failed request (for example outside a click) leaves
+ * the page as it was.
+ */
+export async function allowAndRescan(
+  urls: string[],
+  onRescan: () => void,
+  request: (urls: string[]) => Promise<boolean> = requestOriginAccess,
+): Promise<boolean> {
+  const granted = await request(urls).catch(() => false);
+  if (granted) onRescan();
+  return granted;
+}
+
 export function PlayerNotice({
   record,
   status,
@@ -143,11 +158,7 @@ export function PlayerNotice({
             <button
               type="button"
               className={linkClass}
-              onClick={() =>
-                void requestOriginAccess([guidance.accessUrl ?? '']).then(
-                  (granted) => granted && onRescan(),
-                )
-              }
+              onClick={() => void allowAndRescan([guidance.accessUrl ?? ''], onRescan)}
             >
               <Globe className="size-3.5" aria-hidden />
               Allow {host}
