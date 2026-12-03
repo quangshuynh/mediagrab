@@ -107,3 +107,16 @@ test.describe('site access (shipped build)', () => {
     ]);
   });
 });
+
+test.describe('site access and the detection list', () => {
+  // The e2e build is allowed on the fixture site.
+  test('does not offer automatic detection on an allowed site left off the list', async ({
+    mg,
+  }) => {
+    await mg.updateSettings({ detection: { scope: 'allowlist-only', allowlist: ['videos.test'] } });
+    const page = await mg.openPage('/video.html');
+    const popup = await mg.popupFor(page);
+    await expect(popup.getByText('Not on your list of sites to detect on')).toBeVisible();
+    await expect(popup.getByRole('button', { name: 'Detect automatically here' })).toHaveCount(0);
+  });
+});

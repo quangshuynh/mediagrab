@@ -414,10 +414,14 @@ function PageStatus({
               <span className="size-1.5 rounded-full bg-success" aria-hidden />
               <span>Detecting automatically on {domain}</span>
             </>
-          ) : tabState.hostAccess !== 'none' && !settings.detection.autoDetect ? (
+          ) : tabState.hostAccess !== 'none' ? (
             <>
               <span className="size-1.5 rounded-full bg-faint" aria-hidden />
-              <span>Automatic detection is off in Settings</span>
+              <span>
+                {settings.detection.autoDetect
+                  ? 'Not on your list of sites to detect on'
+                  : 'Automatic detection is off in Settings'}
+              </span>
             </>
           ) : (
             <>
