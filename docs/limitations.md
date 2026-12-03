@@ -20,12 +20,14 @@ does not do, and why.
 ## Not in this version
 
 - **Live streams** are recognised but not recorded.
-- **Separate audio and video tracks are not joined.** Streams that keep them
-  apart are saved as two files; joining needs FFmpeg (see
-  [streaming.md](streaming.md#separate-audio-and-video)) or the planned
-  [companion app](companion.md).
-- **No format conversion, trimming or re-encoding.** Files are saved as
-  delivered (`.ts` streams stay `.ts`).
+- **Separate audio and video tracks are joined only when their formats
+  allow it**: both fragmented MP4, or both MPEG-TS with H.264 and AAC. Other
+  combinations (WebM, packed audio, mixed containers) are saved as two files
+  (see [streaming.md](streaming.md#separate-audio-and-video)).
+- **No format conversion, trimming or re-encoding.** Streams are copied into
+  MP4 without re-encoding when their codecs allow it; otherwise they are saved
+  as delivered (for example `.ts` with MP3 or AC-3 audio). See
+  [streaming.md](streaming.md#mp4-output).
 - **Multi-period DASH** and HLS streams whose initialisation segment changes
   are refused, because joining them reliably needs remuxing.
 - **Adobe HDS and Microsoft Smooth Streaming** are not supported.

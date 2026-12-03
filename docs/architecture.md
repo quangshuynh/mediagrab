@@ -243,9 +243,14 @@ check against invisible control characters.
   integrate with the browser's UI, and do not pass through extension memory.
 - **Offscreen document and OPFS for streams.** The only Manifest V3-compatible
   way to join segments into a large file without holding it in memory.
-- **No muxing in the extension.** Separate audio and video tracks are saved as
-  two files. Joining them needs FFmpeg, which belongs in an optional local
-  companion (see [companion.md](companion.md)) rather than a WebAssembly build
-  of FFmpeg, tens of megabytes, inside the extension.
+- **Remuxing, not re-encoding, in the extension.** Streams become MP4 files
+  through a small purpose-built MP4 writer and readers for MPEG-TS (H.264,
+  AAC) and fragmented MP4 (`src/core/mp4`, about 2,500 lines with tests). They
+  copy compressed samples, so they need neither a codec nor a WebAssembly
+  build of FFmpeg (tens of megabytes in every install). Anything that would
+  need decoding (other codecs into MP4, trimming at arbitrary frames,
+  re-encoding) is left to the optional companion design in
+  [companion.md](companion.md); when the writer cannot produce a valid file,
+  the stream is saved in its own format instead.
 - **The test build equals the shipped build** except for host access to the
   local fixture servers, verified file by file in the end-to-end tests.

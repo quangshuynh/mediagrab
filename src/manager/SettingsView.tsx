@@ -368,7 +368,7 @@ export function SettingsView({ settings, update }: { settings: Settings; update:
         >
           <Row
             label="FFmpeg companion"
-            description="Not installed. A future version will add an optional companion app to merge separate video and audio tracks, convert formats and trim media. Ordinary downloads never need it."
+            description="Not installed. A future version may add an optional companion app for conversions a browser cannot do on its own, such as other codecs and trimming. Downloads never need it: MediaGrab joins streams into MP4 files itself when their formats allow it."
           >
             <span className="text-[13px] text-muted">Not available yet</span>
           </Row>
