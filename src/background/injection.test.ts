@@ -10,7 +10,7 @@ import { syncDetectorRegistration } from './injection';
  * access is gone.
  */
 
-type Registered = Array<{ id: string }>;
+type Registered = Array<{ id: string } & Record<string, unknown>>;
 
 /** A mock that resolves to `value` (the browser API types also declare callback overloads). */
 const resolves = (value: unknown) => (() => Promise.resolve(value)) as never;
@@ -42,6 +42,48 @@ describe('syncDetectorRegistration', () => {
         persistAcrossSessions: true,
       }),
     ]);
+  });
+
+  it('leaves an up-to-date registration in place when the service worker restarts', async () => {
+    // Registering again would first remove the detector: pages and frames that
+    // start loading in between (often the ones that woke the worker) would not be scanned.
+    const { register, unregister } = mockBrowser(
+      ['*://school.test/*', '*://*.school.test/*'],
+      [
+        {
+          // As the browser reports it.
+          id: 'mediagrab-detector',
+          js: ['detector.js'],
+          matches: ['*://*.school.test/*', '*://school.test/*'],
+          allFrames: true,
+          runAt: 'document_start',
+          persistAcrossSessions: true,
+          matchOriginAsFallback: false,
+          world: 'ISOLATED',
+        },
+      ],
+    );
+    await syncDetectorRegistration(DEFAULT_SETTINGS);
+    expect(unregister).not.toHaveBeenCalled();
+    expect(register).not.toHaveBeenCalled();
+
+    // A new exclusion changes the registration.
+    const excluded = mockBrowser(
+      ['*://school.test/*'],
+      [
+        {
+          id: 'mediagrab-detector',
+          js: ['detector.js'],
+          matches: ['*://school.test/*'],
+          allFrames: true,
+          runAt: 'document_start',
+          persistAcrossSessions: true,
+        },
+      ],
+    );
+    await syncDetectorRegistration(migrateSettings({ detection: { blocklist: ['bank.test'] } }));
+    expect(excluded.unregister).toHaveBeenCalledOnce();
+    expect(excluded.register).toHaveBeenCalledOnce();
   });
 
   it('removes the detector when the last site access is revoked', async () => {
