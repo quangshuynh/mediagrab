@@ -161,6 +161,9 @@ export async function startChromium(
     '--disable-search-engine-choice-screen',
     '--password-store=basic',
     '--use-mock-keychain',
+    // Names under .test (reserved for testing) reach the fixture servers, for pages on
+    // ordinary domain names, which MediaGrab treats differently from IP addresses.
+    '--host-resolver-rules=MAP *.test 127.0.0.1',
     // Background tabs keep normal timer behaviour so detection timing is predictable.
     '--disable-background-timer-throttling',
     '--disable-backgrounding-occluded-windows',

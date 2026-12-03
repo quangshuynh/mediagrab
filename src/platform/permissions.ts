@@ -6,6 +6,10 @@ import { ext } from './browser';
  * time: users grant it per site or for all sites, and can revoke it at any time
  * from MediaGrab's settings or the browser's extension page.
  *
+ * The browser refuses a whole request unless each match pattern in it lies
+ * within one of the manifest's optional host permissions (every http address,
+ * every https address) on its own. `*://` patterns do not: they mean both.
+ *
  * `request*` functions must be called from a user gesture in an extension page.
  */
 
@@ -21,8 +25,8 @@ const IP_OR_LOCAL = /^(\d{1,3}(\.\d{1,3}){3}|\[[0-9a-f:.]+\]|localhost)$/i;
 export function siteAccessPatterns(url: string): string[] {
   const domain = siteDomain(url);
   if (!domain) return [];
-  if (IP_OR_LOCAL.test(domain)) return [`http://${domain}/*`, `https://${domain}/*`];
-  return [`*://${domain}/*`, `*://*.${domain}/*`];
+  const hosts = IP_OR_LOCAL.test(domain) ? [domain] : [domain, `*.${domain}`];
+  return hosts.flatMap((host) => [`http://${host}/*`, `https://${host}/*`]);
 }
 
 export async function grantedOrigins(): Promise<string[]> {
@@ -34,11 +38,11 @@ export async function hasAllSitesAccess(): Promise<boolean> {
   return ext.permissions.contains({ origins: ALL_SITES_ORIGINS });
 }
 
+/** How MediaGrab may read a page without a click: as one of all websites, as an allowed site, or not. */
 export async function hostAccessFor(url: string | null | undefined): Promise<HostAccess> {
+  if (!url || !/^https?:\/\//i.test(url)) return 'none';
   if (await hasAllSitesAccess()) return 'all';
-  const patterns = url ? siteAccessPatterns(url) : [];
-  if (patterns.length === 0) return 'none';
-  return (await ext.permissions.contains({ origins: patterns.slice(0, 1) })) ? 'site' : 'none';
+  return (await hasOriginAccess(url)) ? 'site' : 'none';
 }
 
 export async function hasOriginAccess(url: string): Promise<boolean> {
