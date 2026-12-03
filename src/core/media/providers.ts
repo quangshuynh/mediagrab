@@ -1,0 +1,269 @@
+/**
+ * Video provider recognition.
+ *
+ * MediaGrab recognises well-known video platforms from the public addresses a
+ * page uses to embed or show them (an iframe's `src`, the page URL, the host a
+ * manifest is loaded from). Recognition never contacts the provider and never
+ * reads a player's private API: it only names the provider, the video id that
+ * is already part of the address, and the provider's own download policy, so
+ * the interface can explain what is possible.
+ */
+
+export const PROVIDER_IDS = [
+  'youtube',
+  'vimeo',
+  'loom',
+  'wistia',
+  'skool',
+  'mux',
+  'dailymotion',
+  'jwplayer',
+  'brightcove',
+  'vidyard',
+  'bunny',
+  'cloudflare',
+  'google-drive',
+  'streamable',
+  'facebook',
+  'tiktok',
+  'twitch',
+] as const;
+export type ProviderId = (typeof PROVIDER_IDS)[number];
+
+/**
+ * How a provider handles downloads:
+ * - `official`: the provider does not allow downloading files from its player;
+ *   only its own tools (for example YouTube Studio for your own uploads) can.
+ * - `owner`: the video's owner decides; when allowed, the provider's page
+ *   offers its own download button.
+ * - `stream`: the player streams plain HLS/DASH or files that MediaGrab can
+ *   save when they are unencrypted and visible to it.
+ */
+export type ProviderPolicy = 'official' | 'owner' | 'stream';
+
+export interface ProviderInfo {
+  id: ProviderId;
+  name: string;
+  policy: ProviderPolicy;
+  /** The video id as it appears in the address, when it does. */
+  videoId: string | null;
+  /** The provider's public page for the video (never a media file URL). */
+  watchUrl: string | null;
+}
+
+interface ProviderMeta {
+  name: string;
+  policy: ProviderPolicy;
+}
+
+export const PROVIDERS: Record<ProviderId, ProviderMeta> = {
+  youtube: { name: 'YouTube', policy: 'official' },
+  vimeo: { name: 'Vimeo', policy: 'owner' },
+  loom: { name: 'Loom', policy: 'owner' },
+  wistia: { name: 'Wistia', policy: 'owner' },
+  skool: { name: 'Skool', policy: 'stream' },
+  mux: { name: 'Mux', policy: 'stream' },
+  dailymotion: { name: 'Dailymotion', policy: 'official' },
+  jwplayer: { name: 'JW Player', policy: 'stream' },
+  brightcove: { name: 'Brightcove', policy: 'stream' },
+  vidyard: { name: 'Vidyard', policy: 'owner' },
+  bunny: { name: 'Bunny Stream', policy: 'stream' },
+  cloudflare: { name: 'Cloudflare Stream', policy: 'stream' },
+  'google-drive': { name: 'Google Drive', policy: 'owner' },
+  streamable: { name: 'Streamable', policy: 'owner' },
+  facebook: { name: 'Facebook', policy: 'official' },
+  tiktok: { name: 'TikTok', policy: 'official' },
+  twitch: { name: 'Twitch', policy: 'official' },
+};
+
+export function providerName(id: ProviderId): string {
+  return PROVIDERS[id].name;
+}
+
+export function isProviderId(value: unknown): value is ProviderId {
+  return typeof value === 'string' && (PROVIDER_IDS as readonly string[]).includes(value);
+}
+
+function info(id: ProviderId, videoId: string | null, watchUrl: string | null): ProviderInfo {
+  return { id, ...PROVIDERS[id], videoId, watchUrl };
+}
+
+function parse(url: string): URL | null {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function hostIs(host: string, domain: string): boolean {
+  return host === domain || host.endsWith(`.${domain}`);
+}
+
+const YOUTUBE_ID = /^[A-Za-z0-9_-]{11}$/;
+
+function youtube(url: URL): ProviderInfo | null {
+  const host = url.hostname.toLowerCase();
+  const segments = url.pathname.split('/').filter(Boolean);
+  let id: string | null = null;
+  if (host === 'youtu.be') {
+    id = segments[0] ?? null;
+  } else if (hostIs(host, 'youtube.com') || hostIs(host, 'youtube-nocookie.com')) {
+    const [first, second] = segments;
+    if (first === 'watch') id = url.searchParams.get('v');
+    else if (first === 'embed' || first === 'shorts' || first === 'live' || first === 'v') {
+      // "videoseries" embeds a playlist and happens to be 11 characters long.
+      id = second === 'videoseries' ? null : (second ?? null);
+    }
+    // Channel, playlist and other YouTube pages are still YouTube, without a video id.
+  } else {
+    return null;
+  }
+  const videoId = id && YOUTUBE_ID.test(id) ? id : null;
+  return info('youtube', videoId, videoId ? `https://www.youtube.com/watch?v=${videoId}` : null);
+}
+
+function vimeo(url: URL): ProviderInfo | null {
+  const host = url.hostname.toLowerCase();
+  if (!hostIs(host, 'vimeo.com')) return null;
+  const segments = url.pathname.split('/').filter(Boolean);
+  let id: string | null = null;
+  if (host === 'player.vimeo.com' && segments[0] === 'video') id = segments[1] ?? null;
+  else if (/^\d+$/.test(segments[0] ?? '')) id = segments[0] ?? null;
+  const videoId = id && /^\d{1,12}$/.test(id) ? id : null;
+  // Unlisted videos need their privacy hash in the page address.
+  const hash = url.searchParams.get('h') ?? (videoId && segments[1]) ?? null;
+  const safeHash = hash && /^[0-9a-f]{6,20}$/i.test(hash) ? hash : null;
+  return info(
+    'vimeo',
+    videoId,
+    videoId ? `https://vimeo.com/${videoId}${safeHash ? `/${safeHash}` : ''}` : null,
+  );
+}
+
+function loom(url: URL): ProviderInfo | null {
+  if (!hostIs(url.hostname.toLowerCase(), 'loom.com')) return null;
+  const segments = url.pathname.split('/').filter(Boolean);
+  const id =
+    (segments[0] === 'embed' || segments[0] === 'share') &&
+    /^[0-9a-f]{32}$/i.test(segments[1] ?? '')
+      ? (segments[1] ?? null)
+      : null;
+  return info('loom', id, id ? `https://www.loom.com/share/${id}` : null);
+}
+
+const WISTIA_ID = /^[a-z0-9]{10}$/i;
+
+function wistia(url: URL): ProviderInfo | null {
+  const host = url.hostname.toLowerCase();
+  if (!hostIs(host, 'wistia.net') && !hostIs(host, 'wistia.com') && !hostIs(host, 'wi.st')) {
+    return null;
+  }
+  const segments = url.pathname.split('/').filter(Boolean);
+  const index = segments.findIndex((segment) => segment === 'iframe' || segment === 'medias');
+  const candidate = index >= 0 ? (segments[index + 1] ?? '').replace(/\.(jsonp?|m3u8)$/, '') : '';
+  return info('wistia', WISTIA_ID.test(candidate) ? candidate : null, null);
+}
+
+function mux(url: URL): ProviderInfo | null {
+  const host = url.hostname.toLowerCase();
+  if (!hostIs(host, 'mux.com')) return null;
+  const segments = url.pathname.split('/').filter(Boolean);
+  const id = host === 'player.mux.com' || host === 'stream.mux.com' ? (segments[0] ?? '') : '';
+  const playbackId = id.replace(/\.m3u8$/, '');
+  return info('mux', /^[A-Za-z0-9]{10,80}$/.test(playbackId) ? playbackId : null, null);
+}
+
+function skool(url: URL): ProviderInfo | null {
+  return hostIs(url.hostname.toLowerCase(), 'skool.com') ? info('skool', null, null) : null;
+}
+
+/** Other common players, recognised by host and embed path only. */
+const EMBED_HOSTS: Array<[ProviderId, (host: string, path: string) => boolean]> = [
+  ['dailymotion', (host) => hostIs(host, 'dailymotion.com') || host === 'dai.ly'],
+  ['jwplayer', (host) => hostIs(host, 'jwplayer.com') || hostIs(host, 'jwplatform.com')],
+  ['brightcove', (host) => host === 'players.brightcove.net'],
+  ['vidyard', (host) => hostIs(host, 'vidyard.com')],
+  ['bunny', (host) => hostIs(host, 'mediadelivery.net')],
+  [
+    'cloudflare',
+    (host) => host === 'iframe.videodelivery.net' || hostIs(host, 'cloudflarestream.com'),
+  ],
+  ['google-drive', (host, path) => host === 'drive.google.com' && path.startsWith('/file/')],
+  ['streamable', (host) => hostIs(host, 'streamable.com')],
+  ['facebook', (host, path) => hostIs(host, 'facebook.com') && path.startsWith('/plugins/video')],
+  ['tiktok', (host, path) => hostIs(host, 'tiktok.com') && /^\/(embed|player)\//.test(path)],
+  ['twitch', (host) => host === 'player.twitch.tv' || host === 'clips.twitch.tv'],
+];
+
+const RECOGNISERS = [youtube, vimeo, loom, wistia, mux, skool];
+
+/** Recognises the provider of an embedded player from its iframe address. */
+export function providerFromEmbedUrl(url: string): ProviderInfo | null {
+  const parsed = parse(url);
+  if (!parsed) return null;
+  for (const recognise of RECOGNISERS) {
+    const found = recognise(parsed);
+    if (found) return found;
+  }
+  const host = parsed.hostname.toLowerCase();
+  const match = EMBED_HOSTS.find(([, matches]) => matches(host, parsed.pathname));
+  return match ? info(match[0], null, null) : null;
+}
+
+/** Recognises a provider's own video page (a YouTube watch page, a Loom share page...). */
+export function providerFromPageUrl(url: string): ProviderInfo | null {
+  return providerFromEmbedUrl(url);
+}
+
+/**
+ * Attributes a media or manifest address to the provider that serves it, for
+ * example a manifest on `stream.video.skool.com` to Skool's native video.
+ */
+export function providerFromMediaUrl(url: string): ProviderId | null {
+  const parsed = parse(url);
+  if (!parsed) return null;
+  const host = parsed.hostname.toLowerCase();
+  if (hostIs(host, 'skool.com')) return 'skool';
+  if (hostIs(host, 'mux.com')) return 'mux';
+  if (hostIs(host, 'googlevideo.com') || hostIs(host, 'ytimg.com')) return 'youtube';
+  if (hostIs(host, 'vimeocdn.com') || hostIs(host, 'vimeo.com')) return 'vimeo';
+  if (hostIs(host, 'loom.com')) return 'loom';
+  if (hostIs(host, 'wistia.com') || hostIs(host, 'wistia.net')) return 'wistia';
+  if (hostIs(host, 'mediadelivery.net') || hostIs(host, 'b-cdn.net')) return 'bunny';
+  if (hostIs(host, 'videodelivery.net') || hostIs(host, 'cloudflarestream.com'))
+    return 'cloudflare';
+  if (hostIs(host, 'jwpcdn.com') || hostIs(host, 'jwplayer.com')) return 'jwplayer';
+  if (hostIs(host, 'brightcovecdn.com') || hostIs(host, 'boltdns.net')) return 'brightcove';
+  return null;
+}
+
+/** Public thumbnail of a video when the provider documents a fixed address for it. */
+export function providerThumbnail(provider: ProviderInfo): string | null {
+  if (provider.id === 'youtube' && provider.videoId) {
+    return `https://i.ytimg.com/vi/${provider.videoId}/hqdefault.jpg`;
+  }
+  return null;
+}
+
+/** Where the official download method of a provider is documented or offered. */
+export interface OfficialDownload {
+  label: string;
+  url: string;
+}
+
+export function officialDownloads(id: ProviderId): OfficialDownload[] {
+  switch (id) {
+    case 'youtube':
+      return [
+        { label: 'Open YouTube Studio', url: 'https://studio.youtube.com/' },
+        {
+          label: 'Download your own videos (YouTube Help)',
+          url: 'https://support.google.com/youtube/answer/56100',
+        },
+      ];
+    default:
+      return [];
+  }
+}
