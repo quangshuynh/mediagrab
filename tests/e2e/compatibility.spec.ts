@@ -86,6 +86,39 @@ test.describe('streams played by script', () => {
 test.describe('toolbar-only access on a busy page', () => {
   test.use({ build: 'standard' });
 
+  test('reads and saves a stream from a video CDN without site access', async ({ mg }) => {
+    // The CDN allows any site to read its files, but only without cookies
+    // (Access-Control-Allow-Origin: *), like many video CDNs.
+    const page = await mg.openPage('/players/classroom.html');
+    await page.waitForFunction(
+      () => document.querySelector<HTMLElement>('lesson-player')?.shadowRoot != null,
+    );
+    await mg.triggerAction(page);
+    const tabId = await mg.tabId(page);
+    const records = await mg.waitForRecords(tabId, (items) =>
+      items.some((record) => record.url.includes('/hls/fmp4/master.m3u8')),
+    );
+    const master = records.find((record) => record.url.includes('/hls/fmp4/master.m3u8'));
+    if (!master) throw new Error('missing master playlist');
+    await mg.send({ type: 'stream/analyze', tabId, mediaId: master.id });
+    const analysed = await mg.waitForRecords(tabId, (items) => {
+      const state = items.find((record) => record.id === master.id)?.stream?.state;
+      return state === 'ready' || state === 'failed';
+    });
+    const stream = analysed.find((record) => record.id === master.id);
+    expect(stream?.stream).toMatchObject({ state: 'ready', error: null });
+
+    if (!stream) throw new Error('stream disappeared');
+    await mg.download([stream]);
+    const [job] = await mg.waitForJobs(
+      (jobs) => jobs[0]?.state === 'completed' || jobs[0]?.state === 'failed',
+      60_000,
+    );
+    expect(job?.error ?? null).toBeNull();
+    expect(job?.state).toBe('completed');
+    expect(job?.stream?.outputs.map((output) => output.role).sort()).toEqual(['audio', 'video']);
+  });
+
   test('reports that the stream may have been missed and how to find it', async ({ mg }) => {
     const page = await mg.openPage('/players/heavy-stream.html');
     // The player has loaded its stream before the user clicks the toolbar button.

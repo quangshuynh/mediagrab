@@ -67,8 +67,10 @@ addresses the page itself uses:
 - the segments and manifests of an HLS or DASH stream you download, and the
   manifest of a stream shown in the popup (to list its qualities). These
   requests go to the stream's own server, and the browser attaches the cookies
-  it would attach for the page's player. MediaGrab never reads or stores those
-  cookies;
+  it would attach for the page's player. When the server accepts the request
+  only without cookies (as many video CDNs do), MediaGrab repeats it without
+  them and sends later requests to that server without them too. MediaGrab
+  never reads or stores those cookies;
 - preview images of detected media, if _Show thumbnails_ is on, and the media
   you choose to preview.
 
