@@ -56,7 +56,7 @@ jobs:
             echo
             echo "Nothing was tagged or published. Download the artifact below to test the packages."
           } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: mediagrab-${{ env.VERSION }}-rc-${{ github.run_number }}
           path: |
@@ -65,7 +65,7 @@ jobs:
             .output/SHA256SUMS.txt
             release-notes.md
           retention-days: 30
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: rc-test-results
