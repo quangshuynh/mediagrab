@@ -208,6 +208,10 @@ export class DownloadManager {
             segmentsDone: event.segmentsDone,
             segmentsTotal: event.segmentsTotal,
           },
+          // A new phase measures new work: start its speed and time left afresh.
+          ...(event.phase !== job.stream.phase
+            ? { bytesReceived: 0, speed: null, eta: null, lastProgressAt: null }
+            : {}),
         });
         this.apply(job.id, {
           type: 'progress',

@@ -116,7 +116,7 @@ test.describe('toolbar-only access on a busy page', () => {
     );
     expect(job?.error ?? null).toBeNull();
     expect(job?.state).toBe('completed');
-    expect(job?.stream?.outputs.map((output) => output.role).sort()).toEqual(['audio', 'video']);
+    expect(job?.stream?.outputs.map((output) => output.role)).toEqual(['muxed']);
   });
 
   test('reports that the stream may have been missed and how to find it', async ({ mg }) => {

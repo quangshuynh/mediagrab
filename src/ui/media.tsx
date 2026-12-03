@@ -344,7 +344,9 @@ export function JobStatus({ job, compact = false }: { job: DownloadJob; compact?
           : job.kind === 'stream' && job.stream
             ? job.stream.phase === 'saving'
               ? 'Saving file'
-              : `Segment ${job.stream.segmentsDone} of ${job.stream.segmentsTotal || '?'}`
+              : job.stream.phase === 'converting'
+                ? 'Creating MP4 file'
+                : `Segment ${job.stream.segmentsDone} of ${job.stream.segmentsTotal || '?'}`
             : `${formatBytes(job.bytesReceived)}${job.totalBytes ? ` of ${formatBytes(job.totalBytes)}` : ''}`;
   return (
     <div className="mt-1.5">
@@ -562,7 +564,8 @@ export function StreamControls({
       {separateTracks ? (
         <p className="flex w-full items-start gap-1.5 text-[11px] leading-snug text-muted">
           <Info className="mt-px size-3.5 shrink-0" aria-hidden />
-          Video and audio are separate in this stream and are saved as two files.
+          Video and audio are separate tracks in this stream. MediaGrab joins them into one MP4 file
+          when their formats allow it, and otherwise saves two files.
         </p>
       ) : null}
     </div>

@@ -47,7 +47,7 @@ export interface StreamJobInfo {
   subtitleUri: string | null;
   segmentsDone: number;
   segmentsTotal: number;
-  phase: 'planning' | 'fetching' | 'saving' | 'done';
+  phase: 'planning' | 'fetching' | 'converting' | 'saving' | 'done';
   outputs: StreamJobOutput[];
 }
 

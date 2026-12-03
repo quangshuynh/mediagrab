@@ -259,6 +259,35 @@ ffmpeg([
 
 normalisePlaylist(out('hls', 'ts', 'master.m3u8'));
 
+// HLS: transport stream with MP3 audio, which MP4 output cannot hold as is ------
+ffmpeg([
+  '-i',
+  source,
+  '-vf',
+  'scale=240:136',
+  ...h264,
+  '-g',
+  '24',
+  '-keyint_min',
+  '24',
+  '-sc_threshold',
+  '0',
+  '-c:a',
+  'libmp3lame',
+  '-b:a',
+  '64k',
+  '-f',
+  'hls',
+  '-hls_time',
+  '1',
+  '-hls_playlist_type',
+  'vod',
+  '-hls_segment_filename',
+  out('hls', 'ts-mp3', 'seg%03d.ts'),
+  out('hls', 'ts-mp3', 'index.m3u8'),
+]);
+normalisePlaylist(out('hls', 'ts-mp3', 'index.m3u8'));
+
 // HLS: fragmented MP4 with a separate audio rendition ----------------------------
 const fmp4Dir = join(media, 'hls', 'fmp4');
 mkdirSync(join(fmp4Dir, 'stream_video'), { recursive: true });

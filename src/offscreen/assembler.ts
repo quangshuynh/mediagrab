@@ -1,7 +1,12 @@
+import { FragmentedSource } from '../core/mp4/fragmented';
+import type { Mp4TrackKind } from '../core/mp4/muxer';
+import { inspectMp4, remuxToMp4 } from '../core/mp4/remux';
+import type { ChunkSource } from '../core/mp4/source';
+import { TsSource } from '../core/mp4/ts';
 import type { OffscreenEvent, OffscreenRequest } from '../core/offscreen-protocol';
 import { parseDashManifest, planDashRepresentation } from '../core/streaming/dash';
 import { parseHlsPlaylist, planHlsMedia, StreamError } from '../core/streaming/hls';
-import { outputMime, type SegmentPlan } from '../core/streaming/plan';
+import { outputMime, remuxable, type SegmentPlan } from '../core/streaming/plan';
 import { mergeWebVttSegments } from '../core/streaming/webvtt';
 import { ext } from '../platform/browser';
 import { fetchManifest, fetchSegment, fetchSegmentText } from './fetching';
@@ -14,9 +19,13 @@ import { fetchManifest, fetchSegment, fetchSegmentText } from './fetching';
  * downloads API. Temporary files are deleted after the download completes,
  * on cancellation, and on the next start-up.
  *
- * Joining is a byte-level concatenation, which is valid for MPEG-TS and for
- * fragmented MP4 (init segment + media segments). Separate audio and video
- * tracks are saved as separate files; combining them needs a muxer.
+ * Segments are first joined byte for byte, which is valid for MPEG-TS and for
+ * fragmented MP4 (init segment + media segments). Then, when the codecs allow
+ * it, a second local pass copies the samples into one standard MP4 file: a
+ * transport stream with H.264 and AAC, or separate fragmented MP4 video and
+ * audio tracks. Nothing is re-encoded. When that is not possible the joined
+ * files are delivered as they are, so a download never fails or degrades
+ * because of the conversion.
  */
 
 const DIRECTORY = 'mediagrab-streams';
@@ -25,6 +34,26 @@ const PROGRESS_INTERVAL_MS = 250;
 
 type StartRequest = Extract<OffscreenRequest, { type: 'start' }>;
 type Role = 'video' | 'audio' | 'subtitle' | 'muxed';
+type Phase = Extract<OffscreenEvent, { type: 'stream/progress' }>['phase'];
+
+interface Output {
+  role: Role;
+  extension: string;
+  blobUrl: string;
+  bytes: number;
+}
+
+/** A track joined into a temporary file. */
+interface JoinedTrack {
+  role: Role;
+  plan: SegmentPlan;
+  name: string;
+  file: File;
+  /** Byte offset where each segment starts. */
+  segmentStarts: number[];
+  /** Byte offsets of segments that start a new timeline. */
+  breaks: number[];
+}
 
 interface JobState {
   controller: AbortController;
@@ -171,7 +200,12 @@ export class StreamAssembler {
     let segmentsDone = 0;
     let bytes = 0;
     let lastProgress = 0;
-    const progress = (force = false) => {
+    const progress = (
+      force = false,
+      phase: Phase = 'fetching',
+      done = bytes,
+      total = estimatedTotal,
+    ) => {
       const now = performance.now();
       if (!force && now - lastProgress < PROGRESS_INTERVAL_MS) return;
       lastProgress = now;
@@ -179,22 +213,23 @@ export class StreamAssembler {
         target: 'background',
         type: 'stream/progress',
         jobId: request.jobId,
-        phase: 'fetching',
+        phase,
         segmentsDone,
         segmentsTotal,
-        bytes,
-        estimatedTotal,
+        bytes: done,
+        estimatedTotal: total,
       });
     };
     progress(true);
 
     const folder = await directory();
-    const outputs: Array<{ role: Role; extension: string; blobUrl: string; bytes: number }> = [];
+    const joined: JoinedTrack[] = [];
     for (const [index, track] of tracks.entries()) {
       const name = `${request.jobId}-${index}.${track.plan.extension}`;
       job.files.push(name);
       const handle = await folder.getFileHandle(name, { create: true });
       const writable = await handle.createWritable();
+      let layout: { segmentStarts: number[]; breaks: number[] } = { segmentStarts: [], breaks: [] };
       try {
         if (track.plan.container === 'vtt') {
           const texts: string[] = [];
@@ -207,7 +242,7 @@ export class StreamAssembler {
           await writable.write(merged);
           bytes += merged.byteLength;
         } else {
-          await this.writeSegments(track.plan, writable, signal, (written) => {
+          layout = await this.writeSegments(track.plan, writable, signal, (written) => {
             segmentsDone += 1;
             bytes += written;
             progress();
@@ -221,38 +256,139 @@ export class StreamAssembler {
       const file = await handle.getFile();
       if (file.size === 0) throw new StreamError('The assembled file is empty.', 'empty');
       await assertContainer(file, track.plan);
+      joined.push({ ...track, name, file, ...layout });
+    }
+    progress(true);
+
+    const media = joined.filter((track) => track.role !== 'subtitle');
+    const subtitles = joined.filter((track) => track.role === 'subtitle');
+    let mediaOutputs: Output[] | null = null;
+    if (remuxable(media.map((track) => track.plan.container)) && (await hasRoomFor(media))) {
+      const total = media.reduce((sum, track) => sum + track.file.size, 0);
+      progress(true, 'converting', 0, total);
+      try {
+        mediaOutputs = [
+          await this.remux(media, request.jobId, job, folder, signal, (read) =>
+            progress(false, 'converting', read, total),
+          ),
+        ];
+        progress(true, 'converting', total, total);
+      } catch (error) {
+        if (signal.aborted) throw error;
+        // The joined files are complete and valid as they are: deliver them instead.
+      }
+    }
+    if (mediaOutputs) {
+      for (const track of media) await this.removeFile(job, folder, track.name);
+    }
+    const outputs: Output[] = [];
+    for (const track of mediaOutputs ? subtitles : joined) {
       // slice() re-labels the file-backed data with the right type without copying it.
       const blobUrl = URL.createObjectURL(
-        file.slice(0, file.size, outputMime(track.plan, track.role)),
+        track.file.slice(0, track.file.size, outputMime(track.plan, track.role)),
       );
       job.blobUrls.push(blobUrl);
       outputs.push({
         role: track.role,
         extension: track.plan.extension,
         blobUrl,
-        bytes: file.size,
+        bytes: track.file.size,
       });
     }
-    progress(true);
-    return outputs;
+    return [...(mediaOutputs ?? []), ...outputs];
   }
 
-  /** Fetches segments with bounded concurrency and appends them strictly in order. */
+  /** Copies the joined tracks' samples into one MP4 file. */
+  private async remux(
+    media: JoinedTrack[],
+    jobId: string,
+    job: JobState,
+    folder: FileSystemDirectoryHandle,
+    signal: AbortSignal,
+    onProgress: (bytesRead: number) => void,
+  ): Promise<Output> {
+    const separate = media.length > 1;
+    const sources: ChunkSource[] = media.map((track) => {
+      // With separate tracks, each file supplies only its own kind.
+      const kinds: Mp4TrackKind[] | undefined = separate
+        ? [track.role === 'audio' ? 'audio' : 'video']
+        : undefined;
+      return track.plan.container === 'ts'
+        ? new TsSource(track.file, { breaks: track.breaks, kinds })
+        : new FragmentedSource(track.file, { segmentStarts: track.segmentStarts, kinds });
+    });
+    const name = `${jobId}-joined.mp4`;
+    job.files.push(name);
+    try {
+      const handle = await folder.getFileHandle(name, { create: true });
+      const writable = await handle.createWritable();
+      let kinds: Mp4TrackKind[];
+      try {
+        ({ kinds } = await remuxToMp4(
+          sources,
+          {
+            write: (data) => writable.write(data),
+            writeAt: (position, data) => writable.write({ type: 'write', position, data }),
+          },
+          { signal, onProgress },
+        ));
+        await writable.close();
+      } catch (error) {
+        await writable.abort().catch(() => undefined);
+        throw error;
+      }
+      const file = await handle.getFile();
+      // Never deliver a file whose structure does not hold together.
+      await inspectMp4(file);
+      const audioOnly = !kinds.includes('video');
+      const blobUrl = URL.createObjectURL(
+        file.slice(0, file.size, audioOnly ? 'audio/mp4' : 'video/mp4'),
+      );
+      job.blobUrls.push(blobUrl);
+      return {
+        role: audioOnly ? 'audio' : kinds.includes('audio') ? 'muxed' : 'video',
+        extension: audioOnly ? 'm4a' : 'mp4',
+        blobUrl,
+        bytes: file.size,
+      };
+    } catch (error) {
+      await this.removeFile(job, folder, name);
+      throw error;
+    }
+  }
+
+  private async removeFile(
+    job: JobState,
+    folder: FileSystemDirectoryHandle,
+    name: string,
+  ): Promise<void> {
+    await folder.removeEntry(name).catch(() => undefined);
+    job.files = job.files.filter((entry) => entry !== name);
+  }
+
+  /**
+   * Fetches segments with bounded concurrency and appends them strictly in
+   * order. Returns where each segment starts in the file, and which of them
+   * start a new timeline.
+   */
   private writeSegments(
     plan: SegmentPlan,
     writable: FileSystemWritableFileStream,
     signal: AbortSignal,
     onWritten: (bytes: number) => void,
-  ): Promise<void> {
+  ): Promise<{ segmentStarts: number[]; breaks: number[] }> {
     const refs = plan.init ? [plan.init, ...plan.segments] : plan.segments;
     const ready = new Map<number, Uint8Array<ArrayBuffer>>();
+    const segmentStarts: number[] = [];
+    const breaks: number[] = [];
+    let offset = 0;
     let nextFetch = 0;
     let nextWrite = 0;
     let active = 0;
     let writing = Promise.resolve();
     let failed = false;
 
-    return new Promise<void>((resolve, reject) => {
+    return new Promise((resolve, reject) => {
       const fail = (error: unknown) => {
         if (failed) return;
         failed = true;
@@ -263,12 +399,15 @@ export class StreamAssembler {
           const chunk = ready.get(nextWrite);
           ready.delete(nextWrite);
           if (chunk) {
+            segmentStarts.push(offset);
+            if (refs[nextWrite]?.discontinuity) breaks.push(offset);
             await writable.write(chunk);
+            offset += chunk.byteLength;
             onWritten(chunk.byteLength);
           }
           nextWrite += 1;
         }
-        if (nextWrite === refs.length) resolve();
+        if (nextWrite === refs.length) resolve({ segmentStarts, breaks });
       };
       const launch = () => {
         // Back-pressure: never hold more than a few completed segments in memory.
@@ -291,10 +430,17 @@ export class StreamAssembler {
             .catch(fail);
         }
       };
-      if (refs.length === 0) resolve();
+      if (refs.length === 0) resolve({ segmentStarts, breaks });
       else launch();
     });
   }
+}
+
+/** Whether there is room for one more copy of the joined tracks. */
+async function hasRoomFor(tracks: JoinedTrack[]): Promise<boolean> {
+  const size = tracks.reduce((sum, track) => sum + track.file.size, 0);
+  const { quota = 0, usage = 0 } = await navigator.storage.estimate();
+  return quota === 0 || size * 1.05 < quota - usage;
 }
 
 /** Sanity-checks the first bytes so an HTML error page is never saved as video. */

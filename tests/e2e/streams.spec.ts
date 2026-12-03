@@ -3,6 +3,7 @@ import { basename } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { DownloadJob } from '../../src/core/download/types';
 import type { MediaRecord } from '../../src/core/media/types';
+import { inspectMp4, type Mp4Summary } from '../../src/core/mp4/remux';
 import { expect, fixtureFile, sha256, test, until, type ExtensionSession } from './harness';
 
 async function analysedStream(
@@ -58,21 +59,57 @@ async function outputPaths(mg: ExtensionSession, job: DownloadJob): Promise<stri
   return items;
 }
 
-async function playableDuration(mg: ExtensionSession, path: string): Promise<number> {
+function inspect(path: string): Promise<Mp4Summary> {
+  return inspectMp4(new Blob([readFileSync(path)]));
+}
+
+interface Playback {
+  duration: number;
+  width: number;
+  height: number;
+  /** Bytes the browser decoded while playing and seeking (Chromium counters). */
+  videoBytes: number;
+  audioBytes: number;
+}
+
+/** Opens a saved file in the browser, plays it briefly and seeks to its end. */
+async function playback(mg: ExtensionSession, path: string): Promise<Playback> {
   const viewer = await mg.context.newPage();
   await viewer.goto(pathToFileURL(path).href);
-  const duration = await viewer.evaluate(
-    () =>
-      new Promise<number>((resolve) => {
-        const media = document.querySelector<HTMLMediaElement>('video, audio');
-        if (!media) return resolve(-1);
-        if (media.readyState >= 1) return resolve(media.duration);
-        media.addEventListener('loadedmetadata', () => resolve(media.duration), { once: true });
-        media.addEventListener('error', () => resolve(-2), { once: true });
-      }),
-  );
+  const result = await viewer.evaluate(async () => {
+    const media = document.querySelector<HTMLVideoElement>('video, audio');
+    if (!media) throw new Error('no media element');
+    const event = (name: string) =>
+      new Promise<void>((resolve, reject) => {
+        media.addEventListener(name, () => resolve(), { once: true });
+        media.addEventListener(
+          'error',
+          () => reject(new Error(`media error ${media.error?.code ?? '?'}`)),
+          { once: true },
+        );
+      });
+    if (media.readyState < 1) await event('loadedmetadata');
+    media.muted = true;
+    await media.play();
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    media.pause();
+    const seeked = event('seeked');
+    media.currentTime = Math.max(0, media.duration - 0.25);
+    await seeked;
+    const counters = media as HTMLVideoElement & {
+      webkitVideoDecodedByteCount?: number;
+      webkitAudioDecodedByteCount?: number;
+    };
+    return {
+      duration: media.duration,
+      width: media.videoWidth,
+      height: media.videoHeight,
+      videoBytes: counters.webkitVideoDecodedByteCount ?? 0,
+      audioBytes: counters.webkitAudioDecodedByteCount ?? 0,
+    };
+  });
   await viewer.close();
-  return duration;
+  return result;
 }
 
 test.describe('streams', () => {
@@ -104,23 +141,47 @@ test.describe('streams', () => {
     expect(state.records.some((record) => record.url.endsWith('.ts'))).toBe(false);
   });
 
-  test('saves an HLS transport-stream quality as one file made of its segments', async ({ mg }) => {
+  test('saves an HLS transport-stream quality as one MP4 file without re-encoding it', async ({
+    mg,
+  }) => {
     const stream = await analysedStream(mg, '/streams.html', '/hls/ts/master.m3u8');
     const low = stream.stream?.analysis?.video[1];
     await mg.download([stream], { stream: { videoId: low?.id, audioId: null, subtitleId: null } });
     const job = await finishedStreamJob(mg);
-    const [path] = await outputPaths(mg, job);
-    expect(basename(path ?? '')).toBe('HLS (MPEG-TS, two qualities).ts');
-    const saved = readFileSync(path ?? '');
+    expect(job.stream?.outputs.map((output) => output.role)).toEqual(['muxed']);
+    const [path = ''] = await outputPaths(mg, job);
+    expect(basename(path)).toBe('HLS (MPEG-TS, two qualities).mp4');
+    const summary = await inspect(path);
+    expect(summary.tracks).toEqual([
+      expect.objectContaining({ kind: 'video', codec: 'avc1', samples: 72, height: 136 }),
+      expect.objectContaining({ kind: 'audio', codec: 'mp4a' }),
+    ]);
+    const played = await playback(mg, path);
+    expect(played.duration).toBeCloseTo(3, 0);
+    // 240x136 pixels with a 136:135 pixel aspect ratio, shown 16:9 like the original.
+    expect(played).toMatchObject({ width: 242, height: 136 });
+    expect(played.videoBytes).toBeGreaterThan(0);
+    expect(played.audioBytes).toBeGreaterThan(0);
+  });
+
+  test('keeps a transport stream as it is when an MP4 file cannot hold its codecs', async ({
+    mg,
+  }) => {
+    const stream = await analysedStream(mg, '/streams-other.html', '/hls/ts-mp3/index.m3u8');
+    await mg.download([stream]);
+    const job = await finishedStreamJob(mg);
+    const [path = ''] = await outputPaths(mg, job);
+    expect(basename(path)).toBe('HLS (MPEG-TS with MP3 audio).ts');
+    const saved = readFileSync(path);
     const expected = concat(
-      ['seg000', 'seg001', 'seg002'].map((name) => `media/hls/ts/v1/${name}.ts`),
+      ['seg000', 'seg001', 'seg002'].map((name) => `media/hls/ts-mp3/${name}.ts`),
     );
     expect(sha256(saved)).toBe(sha256(expected));
     // MPEG-TS packets are 188 bytes long and start with the sync byte 0x47.
     expect([saved[0], saved[188], saved[188 * 10]]).toEqual([0x47, 0x47, 0x47]);
   });
 
-  test('saves HLS fragmented MP4 video and its separate audio track as playable files', async ({
+  test('joins HLS fragmented MP4 video and its separate audio track into one MP4 file', async ({
     mg,
   }) => {
     const stream = await analysedStream(mg, '/streams.html', '/hls/fmp4/master.m3u8');
@@ -128,62 +189,35 @@ test.describe('streams', () => {
     expect(stream.stream?.analysis?.audio).toHaveLength(1);
     await mg.download([stream]);
     const job = await finishedStreamJob(mg);
-    const paths = await outputPaths(mg, job);
-    const video = paths.find((path) => path.endsWith('.mp4')) ?? '';
-    const audio = paths.find((path) => path.endsWith('(audio).m4a')) ?? '';
-    expect(sha256(readFileSync(video))).toBe(
-      sha256(
-        concat(
-          ['init_0.mp4', 'seg000.m4s', 'seg001.m4s', 'seg002.m4s'].map(
-            (name) => `media/hls/fmp4/stream_video/${name}`,
-          ),
-        ),
-      ),
-    );
-    expect(sha256(readFileSync(audio))).toBe(
-      sha256(
-        concat(
-          ['init_1.mp4', 'seg000.m4s', 'seg001.m4s', 'seg002.m4s', 'seg003.m4s'].map(
-            (name) => `media/hls/fmp4/stream_audio/${name}`,
-          ),
-        ),
-      ),
-    );
-    expect(await playableDuration(mg, video)).toBeCloseTo(3, 0);
-    expect(await playableDuration(mg, audio)).toBeCloseTo(3, 0);
+    expect(job.stream?.outputs.map((output) => output.role)).toEqual(['muxed']);
+    const [path = ''] = await outputPaths(mg, job);
+    expect(basename(path)).toBe('HLS (fragmented MP4, separate audio).mp4');
+    const summary = await inspect(path);
+    expect(summary.tracks).toEqual([
+      expect.objectContaining({ kind: 'video', codec: 'avc1', samples: 72, width: 480 }),
+      expect.objectContaining({ kind: 'audio', codec: 'mp4a' }),
+    ]);
+    const played = await playback(mg, path);
+    expect(played.duration).toBeCloseTo(3, 0);
+    expect(played).toMatchObject({ width: 480, height: 270 });
+    expect(played.videoBytes).toBeGreaterThan(0);
+    expect(played.audioBytes).toBeGreaterThan(0);
   });
 
-  test('saves DASH video and audio representations as playable files', async ({ mg }) => {
+  test('joins DASH video and audio representations into one MP4 file', async ({ mg }) => {
     const stream = await analysedStream(mg, '/streams.html', '/dash/manifest.mpd');
     expect(stream.stream?.analysis?.video[0]).toMatchObject({ width: 480, height: 270 });
     await mg.download([stream]);
     const job = await finishedStreamJob(mg);
-    const paths = await outputPaths(mg, job);
-    const video = paths.find((path) => path.endsWith('.mp4')) ?? '';
-    const audio = paths.find((path) => path.endsWith('.m4a')) ?? '';
-    expect(sha256(readFileSync(video))).toBe(
-      sha256(
-        concat(
-          ['init-0.m4s', 'chunk-0-00001.m4s', 'chunk-0-00002.m4s', 'chunk-0-00003.m4s'].map(
-            (name) => `media/dash/${name}`,
-          ),
-        ),
-      ),
-    );
-    expect(sha256(readFileSync(audio))).toBe(
-      sha256(
-        concat(
-          [
-            'init-1.m4s',
-            'chunk-1-00001.m4s',
-            'chunk-1-00002.m4s',
-            'chunk-1-00003.m4s',
-            'chunk-1-00004.m4s',
-          ].map((name) => `media/dash/${name}`),
-        ),
-      ),
-    );
-    expect(await playableDuration(mg, video)).toBeCloseTo(3, 0);
+    expect(job.stream?.outputs.map((output) => output.role)).toEqual(['muxed']);
+    const [path = ''] = await outputPaths(mg, job);
+    expect(path).toMatch(/\.mp4$/);
+    const summary = await inspect(path);
+    expect(summary.tracks.map((track) => track.codec)).toEqual(['avc1', 'mp4a']);
+    const played = await playback(mg, path);
+    expect(played.duration).toBeCloseTo(3, 0);
+    expect(played.videoBytes).toBeGreaterThan(0);
+    expect(played.audioBytes).toBeGreaterThan(0);
   });
 
   test('removes temporary stream files after saving', async ({ mg }) => {
