@@ -31,7 +31,7 @@ jobs:
       - run: npm run format:check
       - name: Unit tests with coverage
         run: npm run test:coverage
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: coverage
@@ -53,7 +53,7 @@ jobs:
         run: npx playwright install --with-deps chromium
       - name: Build the extension and run the end-to-end tests
         run: npm run test:e2e
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: e2e-results
@@ -81,14 +81,14 @@ jobs:
         run: npm run test:package
         env:
           SKIP_BUILD: '1'
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: mediagrab-packages
           path: |
             .output/*.zip
             .output/SHA256SUMS.txt
           retention-days: 30
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: package-test-results
