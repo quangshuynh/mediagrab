@@ -20,6 +20,7 @@
     "zip": "wxt zip",
     "zip:edge": "wxt zip -b edge",
     "package": "node scripts/package-release.mjs",
+    "verify:package": "node scripts/verify-package.mjs",
     "postinstall": "wxt prepare",
     "typecheck": "tsc --noEmit",
     "lint": "eslint . && node scripts/check-source-chars.mjs",
