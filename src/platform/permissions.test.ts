@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EXPECTED_MANIFEST } from '../../scripts/lib/package-check.mjs';
 import { ext } from './browser';
-import { ALL_SITES_ORIGINS, hostAccessFor, siteAccessPatterns } from './permissions';
+import { ALL_SITES_ORIGINS, hostAccessFor, siteAccess, siteAccessPatterns } from './permissions';
 
 /**
  * Whether one match pattern contains another, as Chrome decides it for a
@@ -99,5 +99,28 @@ describe('hostAccessFor', () => {
     await expect(hostAccessFor(null)).resolves.toBe('none');
     grant([]);
     await expect(hostAccessFor('chrome://extensions/')).resolves.toBe('none');
+  });
+});
+
+describe('siteAccess', () => {
+  it('reports access to all websites apart from the sites allowed one by one', async () => {
+    grant([
+      'http://*/*',
+      'https://*/*',
+      ...siteAccessPatterns('https://www.skool.com/'),
+      ...siteAccessPatterns('http://127.0.0.1:4173/'),
+    ]);
+    await expect(siteAccess()).resolves.toEqual({
+      allSites: true,
+      sites: [
+        { site: '127.0.0.1', origins: ['http://127.0.0.1/*', 'https://127.0.0.1/*'] },
+        { site: 'skool.com', origins: siteAccessPatterns('https://www.skool.com/') },
+      ],
+    });
+  });
+
+  it('reports nothing allowed on a new installation', async () => {
+    grant([]);
+    await expect(siteAccess()).resolves.toEqual({ allSites: false, sites: [] });
   });
 });

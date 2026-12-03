@@ -1,4 +1,4 @@
-import { Download, Globe, RotateCcw, Trash2, Upload } from 'lucide-react';
+import { Download, RotateCcw, Trash2, Upload } from 'lucide-react';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { renderTemplate, TEMPLATE_TOKENS, validateTemplate } from '../core/download/template';
 import { AUDIO_FORMAT_PREFERENCES, VIDEO_QUALITY_PREFERENCES } from '../core/media/quality';
@@ -15,12 +15,13 @@ import { ext } from '../platform/browser';
 import { clearHistory, clearInventory, listHistory, listInventory } from '../platform/db';
 import {
   ALL_SITES_ORIGINS,
-  grantedOrigins,
   hasNotificationsPermission,
   requestAllSitesAccess,
   requestNotificationsPermission,
   revokeNotificationsPermission,
   revokeOrigins,
+  siteAccess,
+  type SiteAccess,
 } from '../platform/permissions';
 import { CATEGORY_META } from '../ui/categories';
 import { Button, cx, Notice, Select, Switch } from '../ui/components';
@@ -584,9 +585,11 @@ function NotificationSwitch({
 }
 
 function SiteAccessSection() {
-  const [origins, setOrigins] = useState<string[] | null>(null);
+  const [access, setAccess] = useState<SiteAccess | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
   useEffect(() => {
-    const load = () => void grantedOrigins().then(setOrigins);
+    // The browser's answer, wherever it was given: here, in the popup or on its extensions page.
+    const load = () => void siteAccess().then(setAccess);
     load();
     ext.permissions.onAdded.addListener(load);
     ext.permissions.onRemoved.addListener(load);
@@ -595,32 +598,35 @@ function SiteAccessSection() {
       ext.permissions.onRemoved.removeListener(load);
     };
   }, []);
-  const allSites = ALL_SITES_ORIGINS.every((origin) => origins?.includes(origin));
-  const sites = (origins ?? []).filter((origin) => !ALL_SITES_ORIGINS.includes(origin));
+  const allSites = access?.allSites ?? false;
+  const sites = access?.sites ?? [];
   return (
     <Section
       id="site-access"
       title="Site access"
-      description="MediaGrab installs without access to any website. Clicking its button lets it read the current page once. Allow a site to detect media automatically there."
+      description="MediaGrab installs without access to any website. Clicking its button lets it read the current page once. Allow a site, or all websites, to detect media there automatically."
     >
-      <Row
-        label="All websites"
+      <Switch
+        label="Allow access to all websites"
         description={
           allSites
-            ? 'MediaGrab can detect media on every website you visit.'
-            : 'Not allowed. Detection runs only on the sites below and when you click the button.'
+            ? 'MediaGrab can detect media on every website you open, except sites excluded under Detection. Turn this off to remove the access.'
+            : 'Detect media on every website without allowing sites one by one. The browser asks you to confirm.'
         }
-      >
-        {allSites ? (
-          <Button variant="danger" onClick={() => void revokeOrigins(ALL_SITES_ORIGINS)}>
-            Remove access
-          </Button>
-        ) : (
-          <Button icon={Globe} onClick={() => void requestAllSitesAccess()}>
-            Allow on all sites
-          </Button>
-        )}
-      </Row>
+        checked={allSites}
+        disabled={access == null}
+        onChange={(value) => {
+          setProblem(null);
+          if (!value) {
+            void revokeOrigins(ALL_SITES_ORIGINS);
+            return;
+          }
+          void requestAllSitesAccess().then((granted) => {
+            if (!granted) setProblem('Access to all websites was not allowed, so this stays off.');
+          });
+        }}
+      />
+      {problem ? <p className="pb-2 text-[12px] text-danger">{problem}</p> : null}
       <div className="py-2.5">
         <span className="block text-sm font-medium">Allowed sites</span>
         {sites.length === 0 ? (
@@ -628,20 +634,28 @@ function SiteAccessSection() {
             No individual sites. Use "Detect automatically here" in the popup to add one.
           </p>
         ) : (
-          <ul className="mt-2 divide-y divide-line rounded-md border border-line">
-            {sites.map((origin) => (
-              <li key={origin} className="flex items-center justify-between gap-3 px-3 py-1.5">
-                <span className="truncate text-[13px]">{origin}</span>
-                <Button
-                  variant="ghost"
-                  className="h-7"
-                  onClick={() => void revokeOrigins([origin])}
-                >
-                  Remove
-                </Button>
-              </li>
-            ))}
-          </ul>
+          <>
+            {allSites ? (
+              <p className="mt-1 text-[13px] text-muted">
+                Turning off access to all websites removes these too.
+              </p>
+            ) : null}
+            <ul className="mt-2 divide-y divide-line rounded-md border border-line">
+              {sites.map(({ site, origins }) => (
+                <li key={site} className="flex items-center justify-between gap-3 px-3 py-1.5">
+                  <span className="truncate text-[13px]">{site}</span>
+                  <Button
+                    variant="ghost"
+                    className="h-7"
+                    aria-label={`Remove ${site}`}
+                    onClick={() => void revokeOrigins(origins)}
+                  >
+                    Remove
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          </>
         )}
       </div>
     </Section>

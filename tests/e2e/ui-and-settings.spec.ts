@@ -185,16 +185,3 @@ test.describe('creator workflow and data controls', () => {
     await expect(inventory.getByRole('heading', { name: 'Your inventory is empty' })).toBeVisible();
   });
 });
-
-test.describe('site access (shipped build)', () => {
-  test.use({ build: 'standard' });
-
-  test('explains that no website access has been granted', async ({ mg }) => {
-    const settings = await mg.extensionPage('manager.html#settings');
-    await expect(
-      settings.getByText(/Not allowed\. Detection runs only on the sites below/),
-    ).toBeVisible();
-    await expect(settings.getByRole('button', { name: 'Allow on all sites' })).toBeVisible();
-    await expect(settings.getByText(/No individual sites/)).toBeVisible();
-  });
-});

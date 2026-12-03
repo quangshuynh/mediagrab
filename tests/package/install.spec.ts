@@ -73,6 +73,43 @@ async function saveFixtureVideo(mg: ExtensionSession): Promise<void> {
   expect(sha256(readFileSync(saved ?? ''))).toBe(sha256(fixtureFile('media/video/sample.mp4')));
 }
 
+/** The id of a page's tab, which MediaGrab may not be able to read the address of. */
+async function activeTabId(mg: ExtensionSession, page: Page): Promise<number> {
+  await page.bringToFront();
+  const [tab] = await mg.worker.evaluate(() =>
+    chrome.tabs.query({ active: true, lastFocusedWindow: true }),
+  );
+  if (tab?.id == null) throw new Error('No active tab');
+  return tab.id;
+}
+
+const ALL_WEBSITES = { name: 'Allow access to all websites' };
+/** A site MediaGrab was never allowed on by itself (the fixture site under another name). */
+const SITE_PAGE = 'http://videos.test:4173/video.html';
+const EXCLUDED_PAGE = 'http://excluded.test:4173/video.html';
+
+/** Checks that MediaGrab has access to all websites and detects media on them by itself. */
+async function expectAccessToAllWebsites(mg: ExtensionSession): Promise<void> {
+  expect((await mg.worker.evaluate(() => chrome.permissions.getAll())).origins).toEqual([
+    'http://*/*',
+    'https://*/*',
+  ]);
+  const settings = await mg.extensionPage('manager.html#settings');
+  await expect(settings.getByRole('switch', ALL_WEBSITES)).toBeChecked();
+  await settings.close();
+
+  const page = await mg.openPage(SITE_PAGE);
+  await mg.waitForRecords(await mg.tabId(page), (items) =>
+    items.some((record) => record.url.endsWith('sample.mp4')),
+  );
+  // Excluded sites stay excluded.
+  const excluded = await mg.openPage(EXCLUDED_PAGE);
+  await excluded.waitForTimeout(1500);
+  expect((await mg.tabState(await mg.tabId(excluded))).records).toEqual([]);
+  await page.close();
+  await excluded.close();
+}
+
 test.afterAll(async () => {
   for (const folder of folders) await removeFolder(folder);
 });
@@ -138,6 +175,81 @@ test.describe('release package', () => {
       );
       const history = await mg.extensionPage('manager.html#history');
       await expect(history.getByText('Test pattern (MP4)').first()).toBeVisible();
+    } finally {
+      await mg.close();
+    }
+  });
+
+  test('keeps access to all websites through restarts and updates until it is turned off', async () => {
+    test.setTimeout(240_000);
+    const extension = extractPackage();
+    const profileDir = temporaryFolder('mediagrab-profile-');
+    const manifestPath = join(extension, 'manifest.json');
+    const packaged = readFileSync(manifestPath, 'utf8');
+    const manifest = JSON.parse(packaged) as {
+      version: string;
+      optional_host_permissions: string[];
+    };
+
+    // The browser asks the user before granting optional access, and a test cannot answer
+    // its prompt. A first version that requires the access stands in for that answer: the
+    // browser keeps access it granted when the next version, the package, makes it optional.
+    writeFileSync(
+      manifestPath,
+      JSON.stringify({ ...manifest, host_permissions: manifest.optional_host_permissions }),
+    );
+    let mg = await ExtensionSession.launch({ path: extension, profileDir });
+    await mg.close({ graceful: true });
+    writeFileSync(manifestPath, packaged);
+
+    mg = await ExtensionSession.launch({ path: extension, profileDir });
+    try {
+      await mg.updateSettings({ detection: { blocklist: ['excluded.test'] } });
+      await expectAccessToAllWebsites(mg);
+    } finally {
+      await mg.close({ graceful: true });
+    }
+
+    // The browser starts again.
+    mg = await ExtensionSession.launch({ path: extension, profileDir });
+    try {
+      await expectAccessToAllWebsites(mg);
+    } finally {
+      await mg.close({ graceful: true });
+    }
+
+    // MediaGrab is updated.
+    writeFileSync(manifestPath, JSON.stringify({ ...manifest, version: `${version}.1` }));
+    mg = await ExtensionSession.launch({ path: extension, profileDir });
+    try {
+      expect(await mg.worker.evaluate(() => chrome.runtime.getManifest().version)).toBe(
+        `${version}.1`,
+      );
+      await expectAccessToAllWebsites(mg);
+
+      // Turned off in Settings: nothing is detected by itself any more...
+      const settings = await mg.extensionPage('manager.html#settings');
+      await settings.getByRole('switch', ALL_WEBSITES).click();
+      await expect(settings.getByRole('switch', ALL_WEBSITES)).not.toBeChecked();
+      expect((await mg.worker.evaluate(() => chrome.permissions.getAll())).origins).toEqual([]);
+      const page = await mg.openPage(SITE_PAGE);
+      const tabId = await activeTabId(mg, page);
+      await page.waitForTimeout(1500);
+      expect((await mg.tabState(tabId)).records).toEqual([]);
+      // ...but clicking MediaGrab's button still scans the page.
+      await mg.triggerAction(page);
+      await mg.waitForRecords(tabId, (items) =>
+        items.some((record) => record.url.endsWith('sample.mp4')),
+      );
+    } finally {
+      await mg.close({ graceful: true });
+    }
+
+    mg = await ExtensionSession.launch({ path: extension, profileDir });
+    try {
+      expect((await mg.worker.evaluate(() => chrome.permissions.getAll())).origins).toEqual([]);
+      const settings = await mg.extensionPage('manager.html#settings');
+      await expect(settings.getByRole('switch', ALL_WEBSITES)).not.toBeChecked();
     } finally {
       await mg.close();
     }

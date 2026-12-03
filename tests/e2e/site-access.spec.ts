@@ -74,6 +74,23 @@ async function expectPendingRequest(page: Page, origins: string[]): Promise<void
 test.describe('site access (shipped build)', () => {
   test.use({ build: 'standard' });
 
+  test('installs without access to any website', async ({ mg }) => {
+    const settings = await mg.extensionPage('manager.html#settings');
+    await expect(
+      settings.getByRole('switch', { name: 'Allow access to all websites' }),
+    ).not.toBeChecked();
+    await expect(settings.getByText(/No individual sites/)).toBeVisible();
+  });
+
+  test('asks the browser for access to all websites when that is turned on', async ({ mg }) => {
+    const settings = await openRecordingRequests(mg, 'manager.html#settings');
+    const allSites = settings.getByRole('switch', { name: 'Allow access to all websites' });
+    await allSites.click();
+    await expectPendingRequest(settings, ['http://*/*', 'https://*/*']);
+    // Nothing changes until the user allows it.
+    await expect(allSites).not.toBeChecked();
+  });
+
   test('asks for access to a site in a form the browser accepts', async ({ mg }) => {
     const page = await mg.openPage(DOMAIN_PAGE);
     await mg.triggerAction(page);

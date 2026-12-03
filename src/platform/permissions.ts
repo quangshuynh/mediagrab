@@ -45,6 +45,35 @@ export async function hostAccessFor(url: string | null | undefined): Promise<Hos
   return (await hasOriginAccess(url)) ? 'site' : 'none';
 }
 
+/** A site the user allowed by itself, with the patterns granted for it. */
+export interface AllowedSite {
+  site: string;
+  origins: string[];
+}
+
+export interface SiteAccess {
+  allSites: boolean;
+  /** Sites allowed one by one, apart from access to all websites. */
+  sites: AllowedSite[];
+}
+
+/** What MediaGrab may read without a click, as the user allowed it. */
+export async function siteAccess(): Promise<SiteAccess> {
+  const [allSites, origins] = await Promise.all([hasAllSitesAccess(), grantedOrigins()]);
+  const sites = new Map<string, string[]>();
+  for (const origin of origins) {
+    // The host without its subdomain wildcard. Patterns for all websites have none.
+    const site = /^[^:]+:\/\/(?:\*\.)?([^/*]+)\//.exec(origin)?.[1];
+    if (site) sites.set(site, [...(sites.get(site) ?? []), origin]);
+  }
+  return {
+    allSites,
+    sites: [...sites]
+      .map(([site, siteOrigins]) => ({ site, origins: siteOrigins }))
+      .sort((a, b) => a.site.localeCompare(b.site)),
+  };
+}
+
 export async function hasOriginAccess(url: string): Promise<boolean> {
   try {
     const origin = new URL(url);
