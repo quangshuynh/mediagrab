@@ -265,6 +265,37 @@ describe('TabStore players', () => {
   });
 });
 
+describe('TabStore stream names', () => {
+  const stream = () => classified('https://cdn.site.test/hls/master.m3u8', { method: 'network' });
+  const mediaSourcePlayer = (elementKey: string, title: string | null) =>
+    classified(`blob:https://site1.test/${elementKey}`, {
+      domSource: 'video',
+      elementKey,
+      title,
+      player: { started: true, encrypted: false, mediaSource: true, audio: false },
+    });
+  const streamTitle = (store: TabStore) =>
+    store.records(1).find((record) => record.category === 'stream')?.title;
+
+  it('names an unnamed stream after the titled Media Source player on the page', () => {
+    const { store } = createStore();
+    store.startPage(1, page(1));
+    store.ingest(1, [stream()], 0);
+    expect(streamTitle(store)).toBeNull();
+    store.ingest(1, [mediaSourcePlayer('m1', 'Lesson 1: Welcome')], 0);
+    expect(streamTitle(store)).toBe('Lesson 1: Welcome');
+  });
+
+  it('leaves the stream unnamed when players disagree or have no title of their own', () => {
+    const { store } = createStore();
+    store.startPage(1, page(1));
+    store.ingest(1, [stream(), mediaSourcePlayer('m1', null)], 0);
+    expect(streamTitle(store)).toBeNull();
+    store.ingest(1, [mediaSourcePlayer('m2', 'Preview'), mediaSourcePlayer('m3', 'Lesson')], 0);
+    expect(streamTitle(store)).toBeNull();
+  });
+});
+
 describe('TabStore stream parts', () => {
   const master = 'https://cdn.site.test/hls/master.m3u8?token=a';
   const rendition = (name: string) => `https://cdn.site.test/hls/${name}/index.m3u8?token=a`;

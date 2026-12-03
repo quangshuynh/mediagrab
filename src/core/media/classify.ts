@@ -245,6 +245,7 @@ function classifyPlayer(
       started: embed ? null : player.started,
       encrypted: player.encrypted,
       mediaSource: player.mediaSource,
+      titleFromPage: base.title != null,
     },
     confidence: 0,
   };

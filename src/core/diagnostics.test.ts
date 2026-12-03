@@ -60,6 +60,7 @@ function player(details: Partial<PlayerDetails>, overrides: Partial<MediaRecord>
       started: null,
       encrypted: false,
       mediaSource: false,
+      titleFromPage: false,
       ...details,
     },
     ...overrides,

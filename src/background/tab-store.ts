@@ -291,6 +291,7 @@ export class TabStore {
           });
     }
     tab.segmentCount += segments;
+    this.nameStreams(tab);
     this.updateSegmentedPlayback(tab, now);
     this.linkThumbnails(tab);
     this.evictRecords(tab);
@@ -363,6 +364,28 @@ export class TabStore {
     }
     this.changed(tabId);
     return next;
+  }
+
+  /**
+   * A stream found in network requests has no name of its own, while the
+   * player that plays it often has one (a lesson title, for example). When
+   * the page's Media Source players carry a single title, unnamed streams
+   * take it, so they are listed and saved under that name.
+   */
+  private nameStreams(tab: TabState): void {
+    const titles = new Set<string>();
+    for (const record of Object.values(tab.records)) {
+      if (record.player?.mediaSource && record.player.titleFromPage && record.title) {
+        titles.add(record.title);
+      }
+    }
+    if (titles.size !== 1) return;
+    const [title] = titles;
+    for (const [id, record] of Object.entries(tab.records)) {
+      if (record.category === 'stream' && record.stream && record.title == null) {
+        tab.records[id] = { ...record, title: title ?? null };
+      }
+    }
   }
 
   /**

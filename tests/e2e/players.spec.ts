@@ -82,6 +82,8 @@ test.describe('embedded players and course lessons', () => {
     );
     expect(records.find((record) => record.category === 'stream')).toMatchObject({
       url: `${CDN}/media/hls/fmp4/master.m3u8?token=fixture-token-1`,
+      // Named after the lesson's player, so it is not saved as "master".
+      title: 'Lesson 1: Welcome',
     });
     expect(records.find((record) => record.player?.kind === 'element')).toMatchObject({
       title: 'Lesson 1: Welcome',

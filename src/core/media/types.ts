@@ -132,6 +132,8 @@ export interface PlayerDetails {
   encrypted: boolean;
   /** The element plays through Media Source Extensions (a blob: address). */
   mediaSource: boolean;
+  /** The title comes from the page (a label or attribute), not a generic name. */
+  titleFromPage: boolean;
 }
 
 /** Page-level metadata that a page exposes explicitly (never inferred). */
