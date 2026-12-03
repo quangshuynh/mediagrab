@@ -136,7 +136,7 @@ jobs:
           fi
       - uses: actions/checkout@v4
         if: steps.graph.outputs.available == 'true'
-      - uses: actions/dependency-review-action@v4
+      - uses: actions/dependency-review-action@v5
         if: steps.graph.outputs.available == 'true'
         with:
           fail-on-severity: moderate
