@@ -82,6 +82,8 @@ export interface ClassifyOptions {
    * that provider.
    */
   documentUrl?: string | null;
+  /** Title of that document: on a provider's page for one video, the video's title. */
+  documentTitle?: string | null;
 }
 
 const DEFAULT_MAX_DATA_URL_LENGTH = 2_000_000;
@@ -168,7 +170,9 @@ export function classifyCandidate(
 ): ClassificationResult {
   const scheme = classifyScheme(candidate.url);
   if (scheme === 'rejected') return { kind: 'ignore', reason: 'scheme' };
-  if (candidate.player) return classifyPlayer(candidate, options.documentUrl ?? null);
+  if (candidate.player) {
+    return classifyPlayer(candidate, options.documentUrl ?? null, options.documentTitle ?? null);
+  }
   if (scheme === 'blob') return classifyBlob(candidate);
   if (scheme === 'data-media') {
     return classifyDataUrl(candidate, options.maxDataUrlLength ?? DEFAULT_MAX_DATA_URL_LENGTH);
@@ -194,9 +198,25 @@ function classifyBlob(candidate: MediaCandidate): ClassificationResult {
   };
 }
 
+/**
+ * The title of a provider's page for one video (a YouTube watch or Shorts
+ * page, a Vimeo video page) is the video's title, followed by the provider's
+ * name ("Me at the zoo - YouTube") and sometimes preceded by a count of
+ * unread notifications ("(3) ").
+ */
+function providerPageTitle(documentTitle: string | null, provider: ProviderInfo): string | null {
+  if (!documentTitle || !provider.videoId) return null;
+  const name = provider.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // "Title - YouTube", "Title | Loom", "Title on Vimeo" (hyphen, en or em dash, bar, dot, colon).
+  const suffix = new RegExp(`\\s*(?:[-\\u2013\\u2014|\\u00b7:]|\\bon)\\s*${name}\\s*$`, 'i');
+  const title = cleanText(documentTitle.replace(/^\(\d+\+?\)\s*/, '').replace(suffix, ''), 200);
+  return title && title.toLowerCase() !== provider.name.toLowerCase() ? title : null;
+}
+
 function classifyPlayer(
   candidate: MediaCandidate,
   documentUrl: string | null,
+  documentTitle: string | null,
 ): ClassificationResult {
   const player = candidate.player;
   if (!player) return { kind: 'ignore', reason: 'not-a-player' };
@@ -217,6 +237,7 @@ function classifyPlayer(
   else if (player.mediaSource) reason = 'blob-url';
   else reason = 'player-not-started';
   const base = baseResult(candidate, candidate.url);
+  const pageTitle = !embed && provider ? providerPageTitle(documentTitle, provider) : null;
   const fallbackTitle = provider
     ? `${provider.name} ${category}`
     : player.mediaSource
@@ -234,7 +255,7 @@ function classifyPlayer(
     category,
     capability: 'none',
     unsupported: unsupported(reason),
-    title: base.title ?? fallbackTitle,
+    title: base.title ?? pageTitle ?? fallbackTitle,
     filename: category,
     thumbnailUrl: base.thumbnailUrl ?? (provider ? providerThumbnail(provider) : null),
     provider: provider?.id ?? null,
@@ -245,7 +266,7 @@ function classifyPlayer(
       started: embed ? null : player.started,
       encrypted: player.encrypted,
       mediaSource: player.mediaSource,
-      titleFromPage: base.title != null,
+      titleFromPage: base.title != null || pageTitle != null,
     },
     confidence: 0,
   };

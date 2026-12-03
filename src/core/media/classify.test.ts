@@ -537,6 +537,35 @@ describe('classifyCandidate: players', () => {
     });
   });
 
+  it("names the player on a provider's video page after the page", () => {
+    const player = (documentUrl: string, documentTitle: string, title: string | null = null) =>
+      media(
+        classifyCandidate(
+          candidate('blob:https://video.test/5c1e', {
+            domSource: 'video',
+            elementKey: 'm1',
+            title,
+            player: { started: true, encrypted: false, mediaSource: true, audio: false },
+          }),
+          { documentUrl, documentTitle },
+        ),
+      );
+    const watch = 'https://www.youtube.com/watch?v=jNQXAC9IVRw';
+    expect(player(watch, '(3) Me at the zoo - YouTube')).toMatchObject({
+      title: 'Me at the zoo',
+      player: { titleFromPage: true },
+    });
+    expect(player('https://vimeo.com/76979871', 'A short film on Vimeo').title).toBe(
+      'A short film',
+    );
+    // The element's own title wins; pages that are not one video keep the generic name.
+    expect(player(watch, 'Me at the zoo - YouTube', 'Player title').title).toBe('Player title');
+    expect(player('https://www.youtube.com/@channel', 'Channel - YouTube').title).toBe(
+      'YouTube video',
+    );
+    expect(player(watch, 'YouTube').title).toBe('YouTube video');
+  });
+
   it('ignores player reports without an element or with unusable addresses', () => {
     expect(
       classifyCandidate(

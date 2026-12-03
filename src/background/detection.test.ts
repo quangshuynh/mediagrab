@@ -133,3 +133,58 @@ describe('DetectionService.handleHello', () => {
     expect(store.get(tabId)?.pageUrl).toBe('https://site.test/next/lesson-2');
   });
 });
+
+describe('DetectionService.handleReport', () => {
+  it("names the player of a provider's video page after the page", () => {
+    const store = new TabStore(new MemoryPersistence(), {
+      maxRecordsPerTab: 50,
+      maxTabs: 5,
+      now: () => 1000,
+      flushDelayMs: 0,
+    });
+    const pageUrl = 'https://www.youtube.com/watch?v=jNQXAC9IVRw';
+    store.startPage(tabId, { documentId: 'doc', pageUrl, pageTitle: '', incognito: false });
+    const detection = new DetectionService(
+      store,
+      () => DEFAULT_SETTINGS,
+      'chrome-extension://self/',
+    );
+    detection.handleReport(
+      {
+        type: 'detector/report',
+        pageUrl,
+        pageTitle: 'Me at the zoo - YouTube',
+        frameUrl: pageUrl,
+        isTop: true,
+        topOrigin: null,
+        frameOrigins: [],
+        stats: null,
+        items: [
+          {
+            url: 'blob:https://www.youtube.com/0b9c1f2e-1111-4222-8333-944455556666',
+            source: 'video',
+            mime: null,
+            width: 640,
+            height: 360,
+            duration: 19,
+            live: false,
+            title: null,
+            thumbnailUrl: null,
+            track: null,
+            variants: [],
+            ad: false,
+            thumbnailOf: null,
+            element: 'v1',
+            player: { started: true, encrypted: false, mediaSource: true, audio: false },
+            initiator: null,
+            partial: false,
+          },
+        ],
+      },
+      { tab: { id: tabId, incognito: false } as never, frameId: 0 },
+    );
+    expect(store.records(tabId)).toMatchObject([
+      { title: 'Me at the zoo', provider: 'youtube', unsupported: { code: 'official-download' } },
+    ]);
+  });
+});

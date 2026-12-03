@@ -44,6 +44,7 @@ export class DetectionService {
   private classify(
     candidates: MediaCandidate[],
     documentUrl: string | null = null,
+    documentTitle: string | null = null,
   ): { media: ClassifiedMedia[]; segments: number; rejected: Record<string, number> } {
     const media: ClassifiedMedia[] = [];
     const rejected: Record<string, number> = {};
@@ -52,6 +53,7 @@ export class DetectionService {
       const result = classifyCandidate(candidate, {
         maxDataUrlLength: MAX_STORED_DATA_URL,
         documentUrl,
+        documentTitle,
       });
       if (result.kind === 'media') media.push(result);
       else if (result.kind === 'segment') segments += 1;
@@ -138,6 +140,8 @@ export class DetectionService {
     const { media, segments, rejected } = this.classify(
       message.items.map((item) => rawItemToCandidate(item, frameUrl)),
       message.isTop ? tab.pageUrl : message.frameUrl,
+      // The reporting document's own title (the frame's, for frames).
+      message.pageTitle,
     );
     this.store.ingest(tabId, media, segments);
     this.store.noteDiagnostics(tabId, {
