@@ -9,6 +9,14 @@ updates:
     commit-message:
       prefix: build(deps)
       prefix-development: build(deps-dev)
+    ignore:
+      # typescript-eslint declares which TypeScript releases it supports
+      # (8.74: below 6.1), and TypeScript minor releases can change behaviour.
+      # Move TypeScript past a patch release by hand, together with a
+      # typescript-eslint release that supports it
+      # (https://github.com/quangshuynh/mediagrab/pull/7).
+      - dependency-name: typescript
+        update-types: ['version-update:semver-minor', 'version-update:semver-major']
     groups:
       react:
         patterns: ['react', 'react-dom', '@types/react', '@types/react-dom']
