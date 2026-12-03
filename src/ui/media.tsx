@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { DownloadStartResponse } from '../core/api';
 import { isTerminal } from '../core/download/state';
 import type { DownloadJob } from '../core/download/types';
+import { PROVIDERS } from '../core/media/providers';
 import { selectAudioRendition, selectVideoRendition } from '../core/media/quality';
 import type { MediaRecord } from '../core/media/types';
 import type { StreamSelection } from '../core/messages';
@@ -27,6 +28,11 @@ export function mediaName(record: MediaRecord): string {
 }
 
 export function formatLabel(record: MediaRecord): string {
+  if (record.player) {
+    if (record.provider) return PROVIDERS[record.provider].name;
+    if (record.player.mediaSource) return 'Media Source';
+    return record.player.kind === 'embed' ? 'Embedded player' : 'Player';
+  }
   if (record.stream) return record.stream.protocol === 'hls' ? 'HLS' : 'DASH';
   if (record.unsupported?.code === 'blob-url') return 'Media Source';
   return record.container?.toUpperCase() ?? 'Unknown format';
@@ -161,50 +167,81 @@ function methodLabel(record: MediaRecord): string {
   return record.methods.map((method) => labels[method] ?? method).join(', ');
 }
 
+function playerRows(record: MediaRecord): Array<[string, ReactNode]> {
+  const player = record.player;
+  if (!player) return [];
+  const rows: Array<[string, ReactNode]> = [
+    ['Name', mediaName(record)],
+    [
+      'Player',
+      player.kind === 'embed' ? 'Embedded from another page' : 'Media element on the page',
+    ],
+    ['Provider', record.provider ? PROVIDERS[record.provider].name : 'Not recognised'],
+    ['Video ID', player.videoId ?? 'Unknown'],
+    [
+      'Video page',
+      player.watchUrl ? <span className="break-all">{player.watchUrl}</span> : 'Unknown',
+    ],
+    ['Playback', player.started == null ? 'Unknown' : player.started ? 'Started' : 'Not started'],
+    ['Media Source Extensions', player.mediaSource ? 'Yes' : 'No'],
+    ['Encrypted (DRM)', player.encrypted ? 'Yes' : 'No'],
+    ['Downloadable', `No. ${record.unsupported?.message ?? ''}`],
+    ['Detected by', methodLabel(record)],
+    ['Detected at', new Date(record.detectedAt).toLocaleString()],
+  ];
+  if (player.kind === 'embed') {
+    rows.push(['Player address', <span className="break-all">{record.url}</span>]);
+  }
+  rows.push(['Source page', <span className="break-all">{record.pageUrl}</span>]);
+  return rows;
+}
+
 /** Every field of a record; unknown values read "Unknown". */
 export function DetailsView({ record, actions }: { record: MediaRecord; actions?: ReactNode }) {
   const unknown = 'Unknown';
-  const rows: Array<[string, ReactNode]> = [
-    ['Name', mediaName(record)],
-    ['File name', record.filename],
-    ['Category', CATEGORY_META[record.category].label],
-    ['Format', formatLabel(record)],
-    [
-      'MIME type',
-      record.mime
-        ? `${record.mime}${record.confidence <= 1 ? ' (from file extension)' : ''}`
-        : unknown,
-    ],
-    ['Codecs', record.codecs ?? unknown],
-    ['Resolution', formatResolution(record.width, record.height)],
-    ['Duration', formatDuration(record.duration)],
-    ['Size', formatBytes(record.size, record.sizeIsEstimate)],
-    ['Bitrate', formatBitrate(record.bitrate)],
-    [
-      'Quality variants',
-      record.variants.length > 0
-        ? record.variants.map((variant) => variant.label).join(', ')
-        : 'None listed',
-    ],
-    [
-      'Downloadable',
-      record.capability === 'none'
-        ? `No. ${record.unsupported?.message ?? ''}`
-        : record.capability === 'stream'
-          ? 'Yes, as a stream'
-          : 'Yes',
-    ],
-    ['Detected by', methodLabel(record)],
-    ['Detected at', new Date(record.detectedAt).toLocaleString()],
-    ['Likely advertisement', record.likelyAd ? 'Yes' : 'No'],
-    [
-      'Media URL',
-      <span className="break-all">
-        {record.url.startsWith('data:') ? 'Embedded data URL' : record.url}
-      </span>,
-    ],
-    ['Source page', <span className="break-all">{record.pageUrl}</span>],
-  ];
+  const rows: Array<[string, ReactNode]> = record.player
+    ? playerRows(record)
+    : [
+        ['Name', mediaName(record)],
+        ['File name', record.filename],
+        ['Category', CATEGORY_META[record.category].label],
+        ['Format', formatLabel(record)],
+        [
+          'MIME type',
+          record.mime
+            ? `${record.mime}${record.confidence <= 1 ? ' (from file extension)' : ''}`
+            : unknown,
+        ],
+        ['Codecs', record.codecs ?? unknown],
+        ['Resolution', formatResolution(record.width, record.height)],
+        ['Duration', formatDuration(record.duration)],
+        ['Size', formatBytes(record.size, record.sizeIsEstimate)],
+        ['Bitrate', formatBitrate(record.bitrate)],
+        [
+          'Quality variants',
+          record.variants.length > 0
+            ? record.variants.map((variant) => variant.label).join(', ')
+            : 'None listed',
+        ],
+        [
+          'Downloadable',
+          record.capability === 'none'
+            ? `No. ${record.unsupported?.message ?? ''}`
+            : record.capability === 'stream'
+              ? 'Yes, as a stream'
+              : 'Yes',
+        ],
+        ['Detected by', methodLabel(record)],
+        ['Detected at', new Date(record.detectedAt).toLocaleString()],
+        ['Likely advertisement', record.likelyAd ? 'Yes' : 'No'],
+        [
+          'Media URL',
+          <span className="break-all">
+            {record.url.startsWith('data:') ? 'Embedded data URL' : record.url}
+          </span>,
+        ],
+        ['Source page', <span className="break-all">{record.pageUrl}</span>],
+      ];
   if (record.frameUrl) rows.push(['Frame', <span className="break-all">{record.frameUrl}</span>]);
   if (record.subtitle) {
     rows.push(['Subtitle language', record.subtitle.language ?? unknown]);
@@ -354,7 +391,14 @@ export async function startDownloads(
   });
 }
 
+/** The address to copy: the media file, or for a player the video's public page. */
 export function copyableUrl(record: MediaRecord): string | null {
+  if (record.player) {
+    if (record.player.watchUrl) return record.player.watchUrl;
+    return record.player.kind === 'embed' && classifyScheme(record.url) === 'http'
+      ? record.url
+      : null;
+  }
   return classifyScheme(record.url) === 'http' ? record.url : null;
 }
 

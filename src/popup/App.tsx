@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { ScanResponse, TabStateResponse } from '../core/api';
+import { statusContext } from '../core/diagnostics';
 import type { DownloadJob } from '../core/download/types';
 import {
   countByCategory,
@@ -28,6 +29,7 @@ import {
   type CategoryFilter,
   type SortKey,
 } from '../core/media/filter';
+import { playerStatus, type PlayerStatus } from '../core/media/status';
 import { MEDIA_CATEGORIES, type MediaRecord } from '../core/media/types';
 import type { StreamSelection } from '../core/messages';
 import { siteDomain } from '../core/security/url';
@@ -66,6 +68,7 @@ import {
   StreamControls,
   UnsupportedReason,
 } from '../ui/media';
+import { openExternal, PlayerNotice } from '../ui/players';
 
 const SORT_OPTIONS: ReadonlyArray<{ value: SortKey; label: string }> = [
   { value: 'relevance', label: 'Best first' },
@@ -149,6 +152,7 @@ export function PopupApp() {
   );
   const hiddenCount = records.filter((record) => record.hidden).length;
   const jobsByMedia = useMemo(() => latestJobsByMedia(jobs), [jobs]);
+  const context = useMemo(() => (tabState ? statusContext(tabState) : null), [tabState]);
 
   const download = useCallback(
     (record: MediaRecord, options: { saveAs?: boolean; stream?: StreamSelection } = {}) => {
@@ -313,11 +317,13 @@ export function PopupApp() {
               <MediaRow
                 key={record.id}
                 record={record}
+                status={context ? playerStatus(record, context) : null}
                 job={jobsByMedia.get(record.id) ?? null}
                 settings={settings}
                 onDownload={download}
                 onHide={hide}
                 onOpen={(kind) => setSheet({ kind, record })}
+                onRescan={runScan}
               />
             ))}
           </ul>
@@ -440,13 +446,17 @@ function CategoryLanes({
 
 function MediaRow({
   record,
+  status,
   job,
   settings,
   onDownload,
   onHide,
   onOpen,
+  onRescan,
 }: {
   record: MediaRecord;
+  /** Set for players: what MediaGrab can tell about the video they show. */
+  status: PlayerStatus | null;
   job: DownloadJob | null;
   settings: Settings;
   onDownload: (
@@ -455,8 +465,10 @@ function MediaRow({
   ) => void;
   onHide: (record: MediaRecord, hidden: boolean) => void;
   onOpen: (kind: 'preview' | 'details') => void;
+  onRescan: () => void;
 }) {
   const [copied, copy] = useCopy();
+  const watchUrl = record.player?.watchUrl ?? null;
   const meta = CATEGORY_META[record.category];
   const url = copyableUrl(record);
   const unsupported = record.capability === 'none';
@@ -492,7 +504,11 @@ function MediaRow({
         {record.likelyAd ? (
           <p className="mt-0.5 text-[11px] text-warning">Likely advertisement</p>
         ) : null}
-        <UnsupportedReason record={record} />
+        {status ? (
+          <PlayerNotice record={record} status={status} onRescan={onRescan} />
+        ) : (
+          <UnsupportedReason record={record} />
+        )}
         {record.capability === 'stream' ? (
           <StreamControls
             record={record}
@@ -535,11 +551,20 @@ function MediaRow({
               disabled: !canPreview(record),
             },
             {
-              label: 'Copy media link',
+              label: record.player ? 'Copy video link' : 'Copy media link',
               icon: Link,
               onSelect: () => url && copy('media', url),
               disabled: !url,
             },
+            ...(watchUrl
+              ? [
+                  {
+                    label: 'Open video page',
+                    icon: ExternalLink,
+                    onSelect: () => openExternal(watchUrl),
+                  },
+                ]
+              : []),
             { label: 'Copy page link', icon: Copy, onSelect: () => copy('page', record.pageUrl) },
             {
               label: 'Open source page',

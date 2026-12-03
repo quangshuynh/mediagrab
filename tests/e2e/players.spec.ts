@@ -127,6 +127,38 @@ test.describe('embedded players and course lessons', () => {
   });
 });
 
+test.describe('player guidance and diagnostics in the popup', () => {
+  test('explains what each lesson offers and what to do next', async ({ mg }) => {
+    const page = await mg.openPage('/players/classroom.html?lesson=3');
+    const tabId = await mg.tabId(page);
+    await mg.waitForRecords(tabId, (items) => items.some((item) => item.provider === 'youtube'));
+    const popup = await mg.popupFor(page);
+    const status = popup.locator('span[data-page-status]');
+    const list = popup.getByRole('list', { name: 'Detected media' });
+
+    await expect(status).toHaveText('Official download required');
+    await expect(list.getByRole('button', { name: 'Open on YouTube' })).toBeVisible();
+    await expect(list.getByRole('button', { name: 'Open YouTube Studio' })).toBeVisible();
+    await expect(list.getByRole('button', { name: /YouTube Help/ })).toBeVisible();
+    // A player is explained, never offered for download.
+    await expect(list.getByRole('button', { name: 'Download Lesson 3: Recap' })).toHaveCount(0);
+
+    // The Loom frame's site was never allowed: MediaGrab cannot look inside it.
+    await page.getByRole('link', { name: '2. Walkthrough' }).click();
+    await expect(status).toHaveText('Additional site permission required');
+    await expect(list.getByRole('button', { name: 'Allow loom.com' })).toBeVisible();
+    await expect(list.getByRole('button', { name: 'Open on Loom' })).toBeVisible();
+
+    await page.getByRole('link', { name: '4. Replay' }).click();
+    await expect(status).toHaveText('Playback has not started');
+    await expect(list.getByText(/Start playback, then scan again/)).toBeVisible();
+
+    await page.getByRole('link', { name: '1. Welcome' }).click();
+    await expect(status).toHaveText('Stream detected');
+    await expect(list.getByText(/listed separately/)).toBeVisible();
+  });
+});
+
 test.describe('embedded players and course lessons (toolbar button only)', () => {
   test.use({ build: 'standard' });
 
