@@ -74,7 +74,56 @@ describe('classifyCandidate: direct files', () => {
     expect(result).toMatchObject({
       category: 'audio',
       container: 'mp3',
-      filename: 'stream.php.mp3',
+      // A script or opaque extension in the URL is replaced, not kept as "stream.php.mp3".
+      filename: 'stream.mp3',
+    });
+  });
+
+  it('replaces a misleading .bin extension with the one of the media type', () => {
+    const result = media(
+      classifyCandidate(
+        candidate('https://embed.test/deliveries/4f2a9c.bin', {
+          method: 'network',
+          mimeHint: 'video/mp4',
+          mimeFromHeader: true,
+          requestType: 'media',
+        }),
+      ),
+    );
+    expect(result).toMatchObject({ category: 'video', container: 'mp4', filename: '4f2a9c.mp4' });
+  });
+
+  it('keeps dots that are part of a name when adding the extension', () => {
+    const result = media(
+      classifyCandidate(
+        candidate('https://x.test/lesson-1.2', {
+          method: 'network',
+          mimeHint: 'video/webm',
+          mimeFromHeader: true,
+          requestType: 'media',
+        }),
+      ),
+    );
+    expect(result.filename).toBe('lesson-1.2.webm');
+  });
+
+  it('classifies a generic download by its Content-Disposition file name', () => {
+    const result = media(
+      classifyCandidate(
+        candidate('https://files.test/download?id=42', {
+          method: 'network',
+          mimeHint: 'application/octet-stream',
+          mimeFromHeader: true,
+          contentDisposition: "attachment; filename*=UTF-8''Lesson%2042.mp4",
+          requestType: 'xmlhttprequest',
+        }),
+      ),
+    );
+    expect(result).toMatchObject({
+      category: 'video',
+      container: 'mp4',
+      capability: 'direct',
+      filename: 'Lesson 42.mp4',
     });
   });
 

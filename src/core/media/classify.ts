@@ -6,8 +6,10 @@ import { canonicalKey } from './canonical';
 import {
   extensionForMime,
   extensionFromUrl,
+  extensionOfFilename,
   filenameFromContentDisposition,
   isGenericMime,
+  isOpaqueExtension,
   lookupExtension,
   lookupMime,
   normalizeMime,
@@ -156,7 +158,7 @@ function classifyHttp(candidate: MediaCandidate): ClassificationResult {
   const url = best?.url ?? candidate.url;
   const dispositionName = filenameFromContentDisposition(candidate.contentDisposition);
   const extension =
-    (dispositionName ? extensionOfName(dispositionName) : null) ?? extensionFromUrl(url);
+    (dispositionName ? extensionOfFilename(dispositionName) : null) ?? extensionFromUrl(url);
   const extensionInfo = extension ? lookupExtension(extension) : null;
   const { mime: hintedMime, codecs } = normalizeMime(candidate.mimeHint);
   const specificMime = hintedMime && !isGenericMime(hintedMime) ? hintedMime : null;
@@ -317,13 +319,6 @@ function safeMediaUrl(url: string | null): string | null {
   return scheme === 'http' || scheme === 'data-media' ? url : null;
 }
 
-function extensionOfName(name: string): string | null {
-  const dot = name.lastIndexOf('.');
-  if (dot <= 0) return null;
-  const extension = name.slice(dot + 1).toLowerCase();
-  return /^[a-z0-9]{1,5}$/.test(extension) ? extension : null;
-}
-
 function deriveFilename(
   dispositionName: string | null,
   url: string,
@@ -347,7 +342,7 @@ function deriveFilename(
     }
   }
   if (!name) name = category;
-  const ownExtension = extensionOfName(name);
+  const ownExtension = extensionOfFilename(name);
   const ownInfo = ownExtension ? lookupExtension(ownExtension) : null;
   const mimeExtension = mime ? extensionForMime(mime) : null;
   if (
@@ -355,7 +350,10 @@ function deriveFilename(
     mimeExtension &&
     mimeExtension !== ownExtension
   ) {
-    return `${name}.${mimeExtension}`;
+    // "4f2a9c.bin" or "stream.php" become "4f2a9c.mp4" / "stream.mp3"; other dots
+    // ("Lesson 1.2") are part of the name and are kept.
+    const stem = isOpaqueExtension(ownExtension) ? name.slice(0, name.lastIndexOf('.')) : name;
+    return `${stem || category}.${mimeExtension}`;
   }
   return name;
 }
