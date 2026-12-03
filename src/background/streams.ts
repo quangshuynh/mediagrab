@@ -26,6 +26,8 @@ export class StreamCoordinator {
   }
 
   private async ensureDocument(): Promise<void> {
+    // A document being created is listed before its script listens for messages.
+    if (this.creating) return this.creating;
     if (await this.hasDocument()) return;
     this.creating ??= ext.offscreen
       .createDocument({
