@@ -24,7 +24,7 @@ import {
   type SiteAccess,
 } from '../platform/permissions';
 import { CATEGORY_META } from '../ui/categories';
-import { Button, cx, Notice, Select, Switch } from '../ui/components';
+import { Button, buttonClass, cx, Notice, Select, Switch } from '../ui/components';
 import { request } from '../ui/hooks';
 import { PageHeader } from './App';
 
@@ -114,7 +114,7 @@ function CommitInput({
         if (event.key === 'Enter') (event.target as HTMLInputElement).blur();
       }}
       className={cx(
-        'h-8 rounded-md border border-line-strong bg-surface px-2.5 text-[13px]',
+        'h-8 rounded-md border border-line-strong bg-surface px-2.5 text-[13px] transition-colors enabled:hover:border-faint',
         className,
       )}
     />
@@ -144,7 +144,7 @@ function DomainList({
       onChange={(event) => setDraft(event.target.value)}
       onBlur={() => onCommit(draft.split(/[\s,]+/).filter(Boolean))}
       placeholder="example.com"
-      className="min-h-20 w-full rounded-md border border-line-strong bg-surface px-2.5 py-2 text-[13px] sm:w-72"
+      className="min-h-20 w-full rounded-md border border-line-strong bg-surface px-2.5 py-2 text-[13px] transition-colors enabled:hover:border-faint sm:w-72"
     />
   );
 }
@@ -220,9 +220,12 @@ export function SettingsView({ settings, update }: { settings: Settings; update:
             />
           </Row>
           <Row label="Media types to list">
-            <div className="flex flex-wrap gap-3">
+            <div className="-mx-1.5 -my-1 flex flex-wrap gap-y-1">
               {MEDIA_CATEGORIES.map((category) => (
-                <label key={category} className="flex items-center gap-1.5 text-[13px]">
+                <label
+                  key={category}
+                  className="flex items-center gap-1.5 rounded-md px-1.5 py-1 text-[13px] transition-colors hover:bg-hover"
+                >
                   <input
                     type="checkbox"
                     checked={detection.categories[category]}
@@ -441,8 +444,8 @@ function DownloadSection({
             save((s) => ({ ...s, downloads: { ...s.downloads, filenameTemplate: template } }))
           }
           className={cx(
-            'mt-2 h-8 w-full rounded-md border bg-surface px-2.5 text-[13px]',
-            validation.valid ? 'border-line-strong' : 'border-danger',
+            'mt-2 h-8 w-full rounded-md border bg-surface px-2.5 text-[13px] transition-colors',
+            validation.valid ? 'border-line-strong enabled:hover:border-faint' : 'border-danger',
           )}
         />
         <p className={cx('mt-1.5 text-[12px]', validation.valid ? 'text-muted' : 'text-danger')}>
@@ -855,7 +858,7 @@ function SettingsFileSection({ settings, update }: { settings: Settings; update:
         >
           Export settings
         </Button>
-        <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border border-line-strong bg-surface px-3 text-[13px] font-medium hover:bg-raised">
+        <label className={cx(buttonClass(), 'cursor-pointer')}>
           <Upload className="size-4" aria-hidden />
           Import settings
           <input

@@ -1,5 +1,64 @@
 import { readFileSync } from 'node:fs';
+import type { Locator } from '@playwright/test';
 import { expect, listFiles, test, until } from './harness';
+
+/** A colour as its red, green and blue channels, from 0 to 255. */
+type Rgb = [number, number, number];
+
+/** How a control is painted on screen: its fill, and its edge if it has one. */
+interface Look {
+  fill: Rgb;
+  edge: Rgb | null;
+}
+
+function lookOf(control: Locator): Promise<Look> {
+  return control.evaluate((element) => {
+    const context = document.createElement('canvas').getContext('2d', {
+      willReadFrequently: true,
+    });
+    if (!context) throw new Error('No canvas to paint on');
+    // The backgrounds from the page down to the control, so see-through colours mix as on screen.
+    const layers: string[] = [];
+    for (let node: Element | null = element; node; node = node.parentElement) {
+      layers.unshift(getComputedStyle(node).backgroundColor);
+    }
+    const paint = (colors: string[]): Rgb => {
+      context.fillStyle = '#ffffff';
+      context.fillRect(0, 0, 1, 1);
+      for (const color of colors) {
+        context.fillStyle = color;
+        context.fillRect(0, 0, 1, 1);
+      }
+      const [red = 0, green = 0, blue = 0] = context.getImageData(0, 0, 1, 1).data;
+      return [red, green, blue];
+    };
+    const style = getComputedStyle(element);
+    return {
+      fill: paint(layers),
+      edge: parseFloat(style.borderTopWidth) > 0 ? paint([...layers, style.borderTopColor]) : null,
+    };
+  });
+}
+
+function luminance([red, green, blue]: Rgb): number {
+  const linear = (channel: number) => {
+    const value = channel / 255;
+    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue);
+}
+
+/** The WCAG contrast ratio of two colours: 1 when they are the same. */
+function contrast(first: Rgb, second: Rgb): number {
+  const [a, b] = [luminance(first), luminance(second)];
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+}
+
+/** How clearly the pointer changes a control: the larger change of its fill or its edge. */
+function hoverChange(resting: Look, hovered: Look): number {
+  const edge = resting.edge && hovered.edge ? contrast(resting.edge, hovered.edge) : 1;
+  return Math.max(contrast(resting.fill, hovered.fill), edge);
+}
 
 test.describe('popup', () => {
   test('filters by category, searches and sorts', async ({ mg }) => {
@@ -90,6 +149,109 @@ test.describe('settings', () => {
       expect(knob.right).toBeGreaterThanOrEqual(0);
       if (knob.on) expect(knob.right).toBeLessThan(knob.left);
       else expect(knob.left).toBeLessThan(knob.right);
+    }
+  });
+
+  test('marks the control under the pointer, in the light and the dark theme', async ({ mg }) => {
+    const settings = await mg.extensionPage('manager.html#settings');
+    // Colours change at once instead of fading in, so each look can be read straight away.
+    await settings.emulateMedia({ reducedMotion: 'reduce' });
+    // Shows a button that deletes and a quiet one beside it.
+    await settings.getByRole('button', { name: 'Clear', exact: true }).first().click();
+    const switchThatIsOff = settings.getByRole('switch', { name: 'Show likely advertisements' });
+    const controls: Array<{
+      name: string;
+      control: Locator;
+      pointAt?: Locator;
+      clickable: boolean;
+    }> = [
+      {
+        name: 'a switch that is on',
+        control: settings.getByRole('switch', { name: 'Watch network requests' }),
+        clickable: true,
+      },
+      { name: 'a switch that is off', control: switchThatIsOff, clickable: true },
+      {
+        name: 'the label of a switch',
+        control: switchThatIsOff,
+        pointAt: settings.getByText('Show likely advertisements', { exact: true }),
+        clickable: true,
+      },
+      {
+        name: 'a drop-down list',
+        control: settings.getByRole('combobox', { name: 'Theme' }),
+        clickable: true,
+      },
+      {
+        name: 'a text box',
+        control: settings.getByRole('textbox', { name: 'Current project' }),
+        clickable: false,
+      },
+      {
+        name: 'a number box',
+        control: settings.getByRole('spinbutton', { name: 'Minimum file size in kilobytes' }),
+        clickable: false,
+      },
+      {
+        name: 'a list of sites',
+        control: settings.getByRole('textbox', { name: 'Never scan these sites' }),
+        clickable: false,
+      },
+      {
+        name: 'the file name template',
+        control: settings.getByRole('textbox', { name: 'File name template' }),
+        clickable: false,
+      },
+      {
+        name: 'a checkbox with its label',
+        control: settings
+          .locator('label')
+          .filter({ has: settings.getByRole('checkbox', { name: 'Video' }) }),
+        clickable: true,
+      },
+      {
+        name: 'a button',
+        control: settings.getByRole('button', { name: 'Export settings' }),
+        clickable: true,
+      },
+      {
+        name: 'the button that picks a file',
+        control: settings.locator('label').filter({ hasText: 'Import settings' }),
+        clickable: true,
+      },
+      {
+        name: 'a button that deletes',
+        control: settings.getByRole('button', { name: 'Clear detected media' }),
+        clickable: true,
+      },
+      {
+        name: 'a quiet button',
+        control: settings.getByRole('button', { name: 'Cancel' }),
+        clickable: true,
+      },
+    ];
+
+    for (const theme of ['light', 'dark'] as const) {
+      await settings.getByRole('combobox', { name: 'Theme' }).selectOption(theme);
+      await expect(settings.locator('html')).toHaveAttribute('data-theme', theme);
+      for (const { name, control, pointAt = control, clickable } of controls) {
+        // The top left corner of the page holds no control.
+        await settings.mouse.move(0, 0);
+        const resting = await lookOf(control);
+        await pointAt.hover();
+        await expect
+          .poll(async () => hoverChange(resting, await lookOf(control)), {
+            message: `${name} changes clearly under the pointer in the ${theme} theme`,
+            timeout: 5000,
+          })
+          .toBeGreaterThanOrEqual(1.1);
+        if (clickable) {
+          expect(
+            await pointAt.evaluate((element) => getComputedStyle(element).cursor),
+            `the pointer over ${name}`,
+          ).toBe('pointer');
+        }
+      }
     }
   });
 

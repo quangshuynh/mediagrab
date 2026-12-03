@@ -11,7 +11,7 @@ import {
 import { STATUS_LABELS, type PlayerStatus } from '../core/media/status';
 import type { DetectionMethod } from '../core/media/types';
 import { browserVersions, ext } from '../platform/browser';
-import { Button, Notice } from './components';
+import { Button, buttonClass, Notice } from './components';
 import { useCopy } from './hooks';
 import { allowAndRescan } from './players';
 
@@ -217,7 +217,7 @@ export function DiagnosticsView({
           <a
             href={`data:application/json;charset=utf-8,${encodeURIComponent(report)}`}
             download="mediagrab-diagnostics.json"
-            className="inline-flex h-8 items-center justify-center gap-1.5 rounded-md border border-line-strong bg-surface px-3 text-[13px] font-medium text-ink hover:bg-raised"
+            className={buttonClass()}
           >
             <FileDown className="size-4" aria-hidden />
             Save report

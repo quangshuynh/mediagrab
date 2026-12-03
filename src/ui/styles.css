@@ -20,6 +20,8 @@
   --color-action: var(--mg-action);
   --color-action-ink: var(--mg-action-ink);
   --color-focus: var(--mg-focus);
+  /* Laid over a control under the pointer: darker on light surfaces, lighter on dark ones. */
+  --color-hover: color-mix(in srgb, var(--mg-ink) 8%, transparent);
   --color-video: var(--mg-video);
   --color-audio: var(--mg-audio);
   --color-image: var(--mg-image);
@@ -94,6 +96,16 @@ body {
 :focus-visible {
   outline: 2px solid var(--mg-focus);
   outline-offset: 1px;
+}
+
+/* A pointing hand over what can be clicked. Tailwind leaves buttons with the arrow. */
+@layer base {
+  button:not(:disabled),
+  select:not(:disabled),
+  input:is([type='checkbox'], [type='radio']):not(:disabled),
+  label:has(> input:is([type='checkbox'], [type='radio']):not(:disabled)) {
+    cursor: pointer;
+  }
 }
 
 ::selection {

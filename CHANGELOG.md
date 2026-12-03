@@ -60,7 +60,8 @@ The first release: media detection and downloading for Chromium browsers.
   state, tags, projects, file name templates and inventory export to CSV,
   JSON and Markdown.
 - Settings for detection, downloads, privacy and appearance, with import,
-  export and reset; light and dark themes.
+  export and reset; light and dark themes. Buttons, switches, drop-down
+  lists, text boxes and checkboxes change when the pointer is over them.
 - Documentation, real screenshots, unit tests, end-to-end tests in real
   Chromium and reproducible performance measurements.
 - Release packages that are checked automatically before publishing
