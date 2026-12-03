@@ -97,6 +97,16 @@ export interface ChromiumProcess {
   port: string;
 }
 
+/** The profile's browser preferences; none yet in a new profile. */
+function readPreferences(file: string): Record<string, unknown> {
+  try {
+    return JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
+    throw error;
+  }
+}
+
 /**
  * Starts the Chromium build installed by Playwright with a fresh profile (or
  * the given one, to start it again with the same data) and, optionally, an
@@ -112,9 +122,7 @@ export async function startChromium(
   const downloadsDir = mkdtempSync(join(tmpdir(), 'mediagrab-downloads-'));
   mkdirSync(join(profileDir, 'Default'), { recursive: true });
   const preferencesFile = join(profileDir, 'Default', 'Preferences');
-  const preferences = existsSync(preferencesFile)
-    ? (JSON.parse(readFileSync(preferencesFile, 'utf8')) as Record<string, unknown>)
-    : {};
+  const preferences = readPreferences(preferencesFile);
   writeFileSync(
     preferencesFile,
     JSON.stringify({
