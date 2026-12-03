@@ -167,8 +167,10 @@ export function parseSps(unit: Uint8Array): SpsInfo {
   const cropY = (chromaFormat === 0 ? 1 : subHeight) * (2 - frameMbsOnly);
   let sar: readonly [number, number] = [1, 1];
   try {
-    if (bits.u(1) && bits.u(1)) {
-      // vui_parameters_present_flag, aspect_ratio_info_present_flag
+    const vuiParametersPresent = bits.u(1) === 1;
+    // Present only in usability information.
+    const aspectRatioInfoPresent = vuiParametersPresent && bits.u(1) === 1;
+    if (aspectRatioInfoPresent) {
       const idc = bits.u(8);
       sar = idc === EXTENDED_SAR ? [bits.u(16), bits.u(16)] : (ASPECT_RATIOS[idc] ?? [1, 1]);
     }
