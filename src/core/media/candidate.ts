@@ -1,5 +1,13 @@
 import type { DetectionMethod, DomSource, SubtitleInfo } from './types';
 
+/** Player state reported for embedded frames and media elements without a visible file. */
+export interface CandidatePlayer {
+  started: boolean | null;
+  encrypted: boolean;
+  mediaSource: boolean;
+  audio: boolean;
+}
+
 /** A srcset or <picture> alternative reported by the DOM detector. */
 export interface CandidateVariant {
   url: string;
@@ -40,6 +48,10 @@ export interface MediaCandidate {
   adHint: boolean;
   /** This image is a thumbnail that links to the given (larger) media URL. */
   thumbnailOf: string | null;
+  /** Identifies the media element within its document (players and their sources). */
+  elementKey: string | null;
+  /** Set when the observation is a player rather than a media resource. */
+  player: CandidatePlayer | null;
 }
 
 export function emptyCandidate(url: string, method: DetectionMethod): MediaCandidate {
@@ -63,5 +75,7 @@ export function emptyCandidate(url: string, method: DetectionMethod): MediaCandi
     variants: [],
     adHint: false,
     thumbnailOf: null,
+    elementKey: null,
+    player: null,
   };
 }

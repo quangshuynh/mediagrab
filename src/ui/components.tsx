@@ -14,12 +14,23 @@ export function cx(...classes: Array<string | false | null | undefined>): string
 
 type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger';
 
+// Hover styles skip disabled buttons, and also apply to links and labels drawn as buttons.
 const BUTTON_VARIANTS: Record<ButtonVariant, string> = {
-  primary: 'bg-action text-action-ink hover:opacity-90',
-  secondary: 'border border-line-strong bg-surface text-ink hover:bg-raised',
-  ghost: 'text-ink hover:bg-raised',
-  danger: 'border border-line-strong bg-surface text-danger hover:bg-raised',
+  primary: 'bg-action text-action-ink not-disabled:hover:opacity-90',
+  secondary:
+    'border border-line-strong bg-surface text-ink not-disabled:hover:border-faint not-disabled:hover:bg-hover',
+  ghost: 'text-ink not-disabled:hover:bg-hover',
+  danger:
+    'border border-line-strong bg-surface text-danger not-disabled:hover:border-danger/50 not-disabled:hover:bg-danger/8',
 };
+
+/** The look of a button, for a link or a label that acts as one. */
+export function buttonClass(variant: ButtonVariant = 'secondary'): string {
+  return cx(
+    'inline-flex h-8 items-center justify-center gap-1.5 rounded-md px-3 text-[13px] font-medium whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:opacity-50',
+    BUTTON_VARIANTS[variant],
+  );
+}
 
 export function Button({
   variant = 'secondary',
@@ -38,11 +49,7 @@ export function Button({
       type="button"
       {...props}
       disabled={props.disabled || busy}
-      className={cx(
-        'inline-flex h-8 items-center justify-center gap-1.5 rounded-md px-3 text-[13px] font-medium whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:opacity-50',
-        BUTTON_VARIANTS[variant],
-        className,
-      )}
+      className={cx(buttonClass(variant), className)}
     >
       {busy ? (
         <LoaderCircle className="size-4 animate-spin" aria-hidden />
@@ -74,8 +81,8 @@ export function IconButton({
       className={cx(
         'inline-flex size-8 shrink-0 items-center justify-center rounded-md transition-colors disabled:cursor-not-allowed disabled:opacity-40',
         tone === 'strong'
-          ? 'bg-action text-action-ink hover:opacity-90'
-          : 'text-muted hover:bg-raised hover:text-ink',
+          ? 'bg-action text-action-ink enabled:hover:opacity-90'
+          : 'text-muted enabled:hover:bg-hover enabled:hover:text-ink',
         className,
       )}
     >
@@ -104,7 +111,8 @@ export function Switch({
   const id = useId();
   return (
     <div className="flex items-start justify-between gap-6 py-2.5">
-      <label htmlFor={id} className="min-w-0 cursor-pointer">
+      {/* peer: pointing at the label, which also flips the switch, marks the switch too. */}
+      <label htmlFor={id} className={cx('peer min-w-0', !disabled && 'cursor-pointer')}>
         <span className="block text-sm font-medium text-ink">{label}</span>
         {description ? (
           <span className="mt-0.5 block text-[13px] text-muted">{description}</span>
@@ -119,7 +127,9 @@ export function Switch({
         onClick={() => onChange(!checked)}
         className={cx(
           'relative mt-0.5 h-5 w-9 shrink-0 rounded-full transition-colors disabled:opacity-50',
-          checked ? 'bg-action' : 'bg-line-strong',
+          checked
+            ? 'bg-action enabled:hover:bg-action/85 enabled:peer-hover:bg-action/85'
+            : 'bg-line-strong enabled:hover:bg-faint enabled:peer-hover:bg-faint',
         )}
       >
         <span
@@ -154,7 +164,7 @@ export function Select<T extends string>({
       value={value}
       onChange={(event) => onChange(event.target.value as T)}
       className={cx(
-        'h-8 rounded-md border border-line-strong bg-surface px-2 text-[13px] text-ink',
+        'h-8 rounded-md border border-line-strong bg-surface px-2 text-[13px] text-ink transition-colors enabled:hover:border-faint',
         className,
       )}
     >

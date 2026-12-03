@@ -1,6 +1,8 @@
 import { emptyCandidate, type MediaCandidate } from './media/candidate';
 import {
   extensionFromUrl,
+  extensionOfFilename,
+  filenameFromContentDisposition,
   isGenericMime,
   lookupExtension,
   lookupMime,
@@ -55,7 +57,13 @@ export function candidateFromResponse(response: ResponseLike): MediaCandidate | 
   const mimeIsMedia = mime != null && !isGenericMime(mime) && lookupMime(mime) != null;
   const extension = extensionFromUrl(response.url);
   const extensionIsMedia = extension != null && lookupExtension(extension) != null;
-  if (!mimeIsMedia && !extensionIsMedia) return null;
+  // Downloads served as application/octet-stream from opaque URLs often name the
+  // real file in Content-Disposition ("attachment; filename=lesson.mp4").
+  const attachmentName = filenameFromContentDisposition(headers.get('content-disposition'));
+  const attachmentExtension = attachmentName ? extensionOfFilename(attachmentName) : null;
+  const attachmentIsMedia =
+    attachmentExtension != null && lookupExtension(attachmentExtension) != null;
+  if (!mimeIsMedia && !extensionIsMedia && !attachmentIsMedia) return null;
 
   const partial = response.statusCode === 206 || headers.has('content-range');
   const size = partial

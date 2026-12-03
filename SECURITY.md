@@ -34,14 +34,17 @@ In scope, for example:
   traffic of sites it was not given access to;
 - secrets (tokens, signatures, credentials) left unredacted in stored history,
   the inventory or exports;
+- the diagnostics report containing page or media addresses, titles, file
+  names, tokens or other page content;
 - path traversal or unsafe characters in saved file names;
 - downloads started without a user action;
 - weaknesses in the build, release or dependency pipeline.
 
 Out of scope:
 
-- requests to add DRM removal, decryption, paywall or login bypass, or other
-  circumvention. These are not security issues and will not be implemented;
+- requests to add DRM removal, decryption, signature deciphering, paywall or
+  login bypass, player restriction workarounds or other circumvention. These
+  are not security issues and will not be implemented;
 - issues that need a compromised browser or operating system;
 - media a site serves openly being downloadable.
 
@@ -63,3 +66,13 @@ Out of scope:
 - A source check rejects invisible and bidirectional control characters
   (Trojan Source) in the code base. Dependencies are kept current by Dependabot
   and checked in CI.
+- Players are recognised from their public addresses only. MediaGrab does not
+  call players' private APIs, decipher signed addresses or load anything a
+  player keeps from the page.
+- The diagnostics report is built from statuses, counts and origins; tests
+  check that it contains no page addresses, titles, file names or tokens.
+- Release packages are checked before they are published: exact permissions,
+  no host permissions or static content scripts, no source maps, test data or
+  anything that looks like a key or token, and matching checksums
+  (`SHA256SUMS.txt`). CI installs the release package in a clean profile and
+  updates it in place.

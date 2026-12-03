@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Busy page with a stream · MediaGrab</title><link rel="stylesheet" href="/assets/site.css"></head>
+<body>
+<header><h1>Busy page with a stream</h1><p>Hundreds of requests happen before the player loads its stream from another origin.</p></header>
+<main>
+<section><h2>Player</h2><video id="player" controls muted width="320" aria-label="Busy page video"></video></section>
+<section><h2>Other resources</h2><div id="resources" hidden></div></section>
+</main>
+<script src="/assets/mini-player.js"></script>
+<script>
+  const cdn = 'http://localhost:' + (Number(location.port) + 1);
+  // 300 small requests fill the browser's resource timing buffer (250 entries by default).
+  const requests = [];
+  for (let index = 0; index < 300; index++) {
+    requests.push(fetch('/generated/asset-' + index + '.bin?bytes=16').then((r) => r.arrayBuffer()));
+  }
+  Promise.all(requests).then(() =>
+    MiniPlayer.playHls(document.getElementById('player'), cdn + '/media/hls/fmp4/master.m3u8'),
+  );
+</script>
+</body>
+</html>

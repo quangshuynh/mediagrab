@@ -1,6 +1,6 @@
 import type { ScanResponse } from '../core/api';
 import type { Settings } from '../core/settings/settings';
-import { ext, lastErrorMessage } from '../platform/browser';
+import { ext, lastErrorMessage, type Browser } from '../platform/browser';
 import { grantedOrigins } from '../platform/permissions';
 
 /**
@@ -21,6 +21,32 @@ function exclusionPatterns(blocklist: string[]): string[] {
   );
 }
 
+type DetectorScript = Browser.scripting.RegisteredContentScript;
+
+const path = (file: string) => file.replace(/^\//, '');
+
+function sameSet(a: readonly string[] = [], b: readonly string[] = []): boolean {
+  return a.length === b.length && a.every((value) => b.includes(value));
+}
+
+/** The browser already runs the detector exactly as wanted. */
+function isCurrent(registered: DetectorScript, wanted: DetectorScript): boolean {
+  return (
+    sameSet(registered.js?.map(path), wanted.js?.map(path)) &&
+    sameSet(registered.matches, wanted.matches) &&
+    sameSet(registered.excludeMatches, wanted.excludeMatches) &&
+    registered.allFrames === wanted.allFrames &&
+    registered.runAt === wanted.runAt &&
+    registered.persistAcrossSessions === wanted.persistAcrossSessions
+  );
+}
+
+/**
+ * Registers the detector for the granted sites, or removes it. Runs whenever
+ * the service worker starts, so an up-to-date registration is left in place:
+ * replacing it would leave a moment in which loading pages and frames are not
+ * scanned, and the worker is usually woken by exactly such a page.
+ */
 export async function syncDetectorRegistration(settings: Settings): Promise<void> {
   const origins = (await grantedOrigins()).filter((origin) => /^(\*|https?):\/\//.test(origin));
   const registered = await ext.scripting.getRegisteredContentScripts({ ids: [DETECTOR_SCRIPT_ID] });
@@ -31,15 +57,18 @@ export async function syncDetectorRegistration(settings: Settings): Promise<void
     return;
   }
   const excludeMatches = exclusionPatterns(settings.detection.blocklist);
-  const script = {
+  const script: DetectorScript = {
     id: DETECTOR_SCRIPT_ID,
     js: [DETECTOR_FILE],
     matches: origins,
     ...(excludeMatches.length > 0 ? { excludeMatches } : {}),
     allFrames: true,
-    runAt: 'document_idle' as const,
+    // From the start of page load, so requests made before the page finishes are seen too.
+    runAt: 'document_start',
     persistAcrossSessions: true,
   };
+  const current = registered[0];
+  if (registered.length === 1 && current && isCurrent(current, script)) return;
   if (registered.length > 0) {
     // Re-register instead of updating so removed exclusions are cleared too.
     await ext.scripting.unregisterContentScripts({ ids: [DETECTOR_SCRIPT_ID] });

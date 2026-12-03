@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Embedded players · MediaGrab</title><link rel="stylesheet" href="/assets/site.css"></head>
+<body>
+<header><h1>Embedded players</h1><p>Players served from another site (the fixture "CDN" origin), as on course and blog pages.</p></header>
+<main>
+<section><h2>Cross-origin stream player</h2>
+<iframe id="embed" title="Lesson 1: Welcome" width="360" height="220" allow="autoplay; fullscreen"></iframe>
+<p class="note">The frame comes from another origin and plays an HLS stream through Media Source Extensions.</p></section>
+</main>
+<script>
+  // The frame lives on the "CDN" origin: port + 1 on localhost.
+  const cdn = 'http://localhost:' + (Number(location.port) + 1);
+  document.getElementById('embed').src = cdn + '/players/frame-stream.html';
+</script>
+</body>
+</html>

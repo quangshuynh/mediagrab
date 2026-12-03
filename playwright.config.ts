@@ -27,5 +27,7 @@ export default defineConfig({
     { name: 'screenshots', testMatch: /screenshots\.spec\.ts/ },
     // Measurements, not pass/fail checks: run alone with `npm run perf`.
     { name: 'perf', testDir: 'tests/perf' },
+    // The release package itself: run with `npm run test:package` after `npm run package`.
+    { name: 'package', testDir: 'tests/package' },
   ],
 });

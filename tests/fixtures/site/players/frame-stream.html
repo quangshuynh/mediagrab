@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Embedded stream player · MediaGrab</title><link rel="stylesheet" href="/assets/site.css"></head>
+<body>
+<main>
+<video id="player" controls muted width="320" aria-label="Embedded lesson video"></video>
+</main>
+<script src="/assets/mini-player.js"></script>
+<script>
+  // Starts like a real embed: the player fetches its manifest itself and plays through a blob: URL.
+  MiniPlayer.playHls(document.getElementById('player'), '/media/hls/fmp4/master.m3u8');
+</script>
+</body>
+</html>

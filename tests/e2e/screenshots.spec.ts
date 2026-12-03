@@ -63,6 +63,29 @@ test('popup screenshots', async ({ mg }) => {
   await popupShot(mg, '/video.html', 'popup-dark');
 });
 
+test('player guidance and diagnostics screenshots', async ({ mg }) => {
+  await popupShot(mg, '/players/several.html', 'popup-players', async (popup) => {
+    await popup.getByRole('button', { name: 'Allow loom.com' }).waitFor();
+    await popup.getByRole('button', { name: 'Download', exact: true }).waitFor();
+  });
+  await popupShot(mg, '/players/classroom.html?lesson=3', 'popup-youtube', async (popup) => {
+    await popup.getByRole('button', { name: 'Open YouTube Studio' }).waitFor();
+  });
+  const { popup } = await popupShot(
+    mg,
+    '/players/classroom.html',
+    'popup-lesson-stream',
+    async (shown) => {
+      await shown.getByRole('button', { name: 'Download', exact: true }).waitFor();
+    },
+  );
+  await popup.getByRole('button', { name: 'Diagnostics' }).click();
+  const dialog = popup.getByRole('dialog', { name: 'Diagnostics' });
+  await dialog.getByText('Stream detected', { exact: true }).waitFor();
+  await popup.waitForTimeout(400);
+  await popup.screenshot({ path: join(OUT, 'popup-diagnostics.png') });
+});
+
 test('manager screenshots', async ({ mg }) => {
   for (const path of ['/video.html', '/audio.html', '/images.html', '/creator.html']) {
     const page = await mg.openPage(path);

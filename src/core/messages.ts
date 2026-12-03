@@ -52,8 +52,32 @@ export const RawItemSchema = z.object({
     .max(32),
   ad: z.boolean(),
   thumbnailOf: urlString.nullable(),
+  /** Identifies the media element within its document. */
+  element: z
+    .string()
+    .regex(/^[a-z0-9-]{1,40}$/)
+    .nullable()
+    .default(null),
+  /** Present when the item is a player (embedded frame or element without a visible file). */
+  player: z
+    .object({
+      started: z.boolean().nullable(),
+      encrypted: z.boolean(),
+      mediaSource: z.boolean(),
+      audio: z.boolean(),
+    })
+    .nullable()
+    .default(null),
+  /**
+   * Resource timing entries: whether a media element or page script (fetch or
+   * XMLHttpRequest) loaded the resource. Null when unknown.
+   */
+  initiator: z.enum(['media', 'script']).nullable().default(null),
+  /** Resource timing entries: the response was partial content (HTTP 206). */
+  partial: z.boolean().default(false),
 });
 export type RawItem = z.infer<typeof RawItemSchema>;
+export type RawItemInput = z.input<typeof RawItemSchema>;
 
 export const PageMetaSchema = z.object({
   siteName: text(200),
@@ -68,6 +92,12 @@ const pageFields = {
   pageTitle: z.string().transform((value) => value.slice(0, 500)),
   frameUrl: urlString.nullable(),
   isTop: z.boolean(),
+  /**
+   * Origin of the top-level page, as the browser reports it to an embedded
+   * frame (`location.ancestorOrigins`). Used for site rules when the tab's own
+   * address is not visible to MediaGrab.
+   */
+  topOrigin: urlString.nullable().default(null),
 };
 
 const DetectorMessageSchema = z.discriminatedUnion('type', [
@@ -77,7 +107,8 @@ const DetectorMessageSchema = z.discriminatedUnion('type', [
     navigation: z.boolean(),
     /** Injected on demand by the popup rather than by automatic registration. */
     manual: z.boolean().default(false),
-    meta: PageMetaSchema,
+    /** Null while the page is still loading (its metadata is not parsed yet) and in frames. */
+    meta: PageMetaSchema.nullable(),
   }),
   z.object({
     type: z.literal('detector/report'),
@@ -87,10 +118,21 @@ const DetectorMessageSchema = z.discriminatedUnion('type', [
       .max(5000)
       .transform((items) => items.slice(0, MAX_REPORT_ITEMS)),
     /** Scan cost measured by the detector, shown as diagnostics. */
+    /** Origins of the frames embedded in this document (diagnostics). */
+    frameOrigins: z.array(z.string().max(300)).max(50).default([]),
     stats: z
       .object({
         scanMs: z.number().finite().nonnegative().max(600_000),
         elements: z.number().int().nonnegative().max(10_000_000),
+        /** Shadow roots searched for media. */
+        shadowRoots: z.number().int().nonnegative().max(10_000_000).default(0),
+        /**
+         * The browser's resource timing buffer was already full when the detector
+         * started, so requests made earlier may be missing.
+         */
+        resourceBufferFull: z.boolean().default(false),
+        /** The detector started after the page had finished loading (on demand). */
+        startedLate: z.boolean().default(false),
       })
       .nullable()
       .default(null),
@@ -120,6 +162,10 @@ export function rawItemToCandidate(item: RawItem, frameUrl: string | null): Medi
     variants: item.variants,
     adHint: item.ad,
     thumbnailOf: item.thumbnailOf,
+    elementKey: item.element,
+    player: item.player,
+    requestType: item.initiator === 'script' ? 'xmlhttprequest' : item.initiator,
+    partialResponse: item.partial,
   };
 }
 

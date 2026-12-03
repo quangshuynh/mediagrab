@@ -43,7 +43,13 @@ sha256sum mediagrab-1.0.0-chrome.zip
 - **When you choose _Detect automatically here_:** the browser asks whether
   MediaGrab may read and change data on that site. Allow it to have MediaGrab
   watch the site's pages as you browse. Allowed sites are listed under
-  _Settings → Site access_, where you can remove them or allow all sites.
+  _Settings → Site access_, where you can remove them.
+- **When you turn on _Allow access to all websites_** (_Settings → Site
+  access_): the browser asks whether MediaGrab may read and change data on
+  all websites. Allow it to have MediaGrab watch every website as you browse,
+  except the sites under _Never scan these sites_. The browser keeps this
+  access when it restarts and when MediaGrab is updated. Turning the switch
+  off removes it, together with the sites allowed one by one.
 - **When you turn on download notifications:** the browser asks for the
   notifications permission.
 
@@ -62,8 +68,10 @@ settings.
    you used a new folder, remove the old card and load the new folder).
 
 Settings, history and the media inventory are kept when you reload the same
-folder. Loading a different folder installs a separate copy with its own
-data.
+folder (the release package test checks this on every change: it installs
+the package in a clean profile, changes settings, saves a file, updates the
+extension in place and checks that all of it is still there). Loading a
+different folder installs a separate copy with its own data.
 
 ## Removing
 

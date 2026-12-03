@@ -2,11 +2,33 @@
 
 Status: design only. Nothing in MediaGrab 1.0 needs or uses a companion.
 
-Some jobs are beyond what a browser extension can do well: joining separate
-audio and video tracks into one file, remuxing MPEG-TS to MP4, extracting
-audio, trimming. FFmpeg does all of these quickly and losslessly. This
-document describes an optional desktop helper, the _MediaGrab companion_, that
-lets MediaGrab ask FFmpeg for those specific operations.
+Some jobs are beyond what a browser extension can do well. This document
+describes an optional desktop helper, the _MediaGrab companion_, that would
+let MediaGrab ask FFmpeg for specific operations.
+
+## Evaluation for 1.0
+
+The two most requested jobs, remuxing MPEG-TS to MP4 and joining separate
+audio and video tracks, turned out not to need FFmpeg: they copy compressed
+samples from one container into another, which MediaGrab now does itself (see
+[streaming.md](streaming.md#mp4-output)). That covers the common stream
+formats (H.264 and AAC in MPEG-TS, any codec in fragmented MP4) without an
+install, a native host or a new permission, and downloads never depend on a
+helper.
+
+A companion remains the right tool, and stays a design, for what needs a
+decoder or many container formats:
+
+- transport streams with other codecs (HEVC, MP3, AC-3, E-AC-3) into MP4, and
+  WebM or mixed-container tracks into one file;
+- extracting audio into other formats, trimming at arbitrary frames,
+  re-encoding;
+- verifying playback-level details (A/V sync drift, decode errors) beyond the
+  structural check MediaGrab runs.
+
+It was not built for 1.0: the remaining cases are uncommon on the sites
+MediaGrab targets, and a native helper adds an installer, signing and a
+second release process. The design below is kept for when that changes.
 
 ## Principles
 

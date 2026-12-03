@@ -36,6 +36,42 @@ function networkError(error: unknown, what: string): StreamError {
   );
 }
 
+/**
+ * Requests include the browser's cookies for the stream's site, as the page's
+ * own player may. Many video CDNs let any site read their files, but only
+ * without cookies (Access-Control-Allow-Origin: *), which the browser enforces
+ * when MediaGrab has no access to the CDN's site. Such a request fails before
+ * reaching the server; it is repeated without cookies, and later requests to
+ * that origin go without them straight away. This sends less, never more,
+ * than the first attempt.
+ */
+const credentialsByOrigin = new Map<string, RequestCredentials>();
+
+function originKey(url: string): string {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return url;
+  }
+}
+
+export async function request(url: string, init: RequestInit = {}): Promise<Response> {
+  const origin = originKey(url);
+  const credentials = credentialsByOrigin.get(origin) ?? 'include';
+  try {
+    return await fetch(url, { ...init, credentials });
+  } catch (error) {
+    // fetch rejects with a TypeError for network and CORS failures; timeouts and
+    // cancellations are DOMExceptions and are not repeated.
+    if (credentials === 'omit' || !(error instanceof TypeError) || init.signal?.aborted) {
+      throw error;
+    }
+    const response = await fetch(url, { ...init, credentials: 'omit' });
+    credentialsByOrigin.set(origin, 'omit');
+    return response;
+  }
+}
+
 /** Fetches a manifest as text. Returns the final URL (after redirects) for resolving relative URIs. */
 export async function fetchManifest(
   url: string,
@@ -43,7 +79,7 @@ export async function fetchManifest(
 ): Promise<{ text: string; url: string }> {
   let response: Response;
   try {
-    response = await fetch(url, { credentials: 'include', signal: withTimeout(signal) });
+    response = await request(url, { signal: withTimeout(signal) });
   } catch (error) {
     throw networkError(error, 'the manifest');
   }
@@ -77,8 +113,7 @@ export async function fetchSegment(
   for (let attempt = 1; ; attempt++) {
     try {
       const range = ref.byteRange;
-      const response = await fetch(ref.url, {
-        credentials: 'include',
+      const response = await request(ref.url, {
         signal: withTimeout(signal),
         ...(range
           ? { headers: { Range: `bytes=${range.offset}-${range.offset + range.length - 1}` } }

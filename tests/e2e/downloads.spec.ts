@@ -101,6 +101,11 @@ test.describe('downloads', () => {
     );
     const signed = records.find((record) => record.url.includes('token='));
     if (!signed) throw new Error('missing signed link');
+    await until(
+      () => mg.tabState(tabId),
+      (state) => state.meta?.author != null,
+      { what: 'page metadata' },
+    );
     await mg.download([signed]);
     await mg.waitForJobs((jobs) => jobs[0]?.state === 'completed');
 

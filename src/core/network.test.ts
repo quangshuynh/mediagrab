@@ -74,6 +74,49 @@ describe('candidateFromResponse', () => {
     ).not.toBeNull();
   });
 
+  it('accepts a generic MIME type when Content-Disposition names a media file', () => {
+    const candidate = candidateFromResponse(
+      response({
+        url: 'https://files.test/download?id=42',
+        type: 'xmlhttprequest',
+        responseHeaders: [
+          { name: 'Content-Type', value: 'application/octet-stream' },
+          { name: 'Content-Disposition', value: "attachment; filename*=UTF-8''Lesson%2042.mp4" },
+        ],
+      }),
+    );
+    expect(candidate).toMatchObject({
+      mimeHint: 'application/octet-stream',
+      contentDisposition: "attachment; filename*=UTF-8''Lesson%2042.mp4",
+    });
+  });
+
+  it('accepts media served from extensionless URLs by its Content-Type', () => {
+    expect(
+      candidateFromResponse(
+        response({
+          url: 'https://media.test/v/8f3a1c',
+          responseHeaders: [{ name: 'Content-Type', value: 'video/webm' }],
+        }),
+      ),
+    ).toMatchObject({ mimeHint: 'video/webm' });
+  });
+
+  it('ignores generic downloads whose attachment name is not media', () => {
+    expect(
+      candidateFromResponse(
+        response({
+          url: 'https://files.test/download?id=7',
+          type: 'xmlhttprequest',
+          responseHeaders: [
+            { name: 'Content-Type', value: 'application/octet-stream' },
+            { name: 'Content-Disposition', value: 'attachment; filename="report.pdf"' },
+          ],
+        }),
+      ),
+    ).toBeNull();
+  });
+
   it('ignores responses that are neither media by type nor by extension', () => {
     expect(
       candidateFromResponse(

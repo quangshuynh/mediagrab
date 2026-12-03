@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Media behind opaque URLs · MediaGrab</title><link rel="stylesheet" href="/assets/site.css"></head>
+<body>
+<header><h1>Media behind opaque URLs</h1><p>Media without a file extension, with a generic MIME type, or with a misleading extension.</p></header>
+<main>
+<section><h2>Fetched by script</h2>
+<video id="fetched" controls width="280" aria-label="Lesson 42 recording"></video>
+<p class="note">Fetched as <code>application/octet-stream</code> from an extensionless URL; the file name comes from <code>Content-Disposition</code>.</p></section>
+<section><h2>Misleading extension</h2>
+<video id="bin" controls width="280" src="/served/deliveries/4f2a9c.bin?file=media/video/sample.mp4&amp;type=video/mp4" aria-label="Delivered as .bin"></video>
+<p class="note">An MP4 file served from a <code>.bin</code> URL with <code>Content-Type: video/mp4</code>.</p></section>
+</main>
+<script>
+  fetch('/served/lesson-42?file=media/video/sample.mp4&type=application/octet-stream&disposition=Lesson%2042.mp4')
+    .then((response) => response.blob())
+    .then((blob) => {
+      document.getElementById('fetched').src = URL.createObjectURL(blob);
+    });
+</script>
+</body>
+</html>

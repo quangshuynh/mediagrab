@@ -31,6 +31,10 @@ const item: RawItem = {
   variants: [],
   ad: false,
   thumbnailOf: null,
+  element: null,
+  player: null,
+  initiator: null,
+  partial: false,
 };
 
 describe('parseDetectorMessage', () => {
@@ -95,6 +99,16 @@ describe('rawItemToCandidate', () => {
     expect(rawItemToCandidate({ ...item, source: 'resource' }, null)).toMatchObject({
       method: 'resource-timing',
       domSource: null,
+    });
+  });
+
+  it('keeps how a resource was loaded and whether the response was partial', () => {
+    expect(
+      rawItemToCandidate({ ...item, source: 'resource', initiator: 'script', partial: true }, null),
+    ).toMatchObject({ requestType: 'xmlhttprequest', partialResponse: true });
+    expect(rawItemToCandidate({ ...item, source: 'resource' }, null)).toMatchObject({
+      requestType: null,
+      partialResponse: false,
     });
   });
 

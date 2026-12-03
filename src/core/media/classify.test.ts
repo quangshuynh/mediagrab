@@ -74,7 +74,56 @@ describe('classifyCandidate: direct files', () => {
     expect(result).toMatchObject({
       category: 'audio',
       container: 'mp3',
-      filename: 'stream.php.mp3',
+      // A script or opaque extension in the URL is replaced, not kept as "stream.php.mp3".
+      filename: 'stream.mp3',
+    });
+  });
+
+  it('replaces a misleading .bin extension with the one of the media type', () => {
+    const result = media(
+      classifyCandidate(
+        candidate('https://embed.test/deliveries/4f2a9c.bin', {
+          method: 'network',
+          mimeHint: 'video/mp4',
+          mimeFromHeader: true,
+          requestType: 'media',
+        }),
+      ),
+    );
+    expect(result).toMatchObject({ category: 'video', container: 'mp4', filename: '4f2a9c.mp4' });
+  });
+
+  it('keeps dots that are part of a name when adding the extension', () => {
+    const result = media(
+      classifyCandidate(
+        candidate('https://x.test/lesson-1.2', {
+          method: 'network',
+          mimeHint: 'video/webm',
+          mimeFromHeader: true,
+          requestType: 'media',
+        }),
+      ),
+    );
+    expect(result.filename).toBe('lesson-1.2.webm');
+  });
+
+  it('classifies a generic download by its Content-Disposition file name', () => {
+    const result = media(
+      classifyCandidate(
+        candidate('https://files.test/download?id=42', {
+          method: 'network',
+          mimeHint: 'application/octet-stream',
+          mimeFromHeader: true,
+          contentDisposition: "attachment; filename*=UTF-8''Lesson%2042.mp4",
+          requestType: 'xmlhttprequest',
+        }),
+      ),
+    );
+    expect(result).toMatchObject({
+      category: 'video',
+      container: 'mp4',
+      capability: 'direct',
+      filename: 'Lesson 42.mp4',
     });
   });
 
@@ -302,6 +351,37 @@ describe('classifyCandidate: streams and segments', () => {
     ).toBe('segment');
   });
 
+  it.each([
+    'https://cdn.x.test/v/stream_video/init_0.mp4',
+    'https://cdn.x.test/v/init.mp4',
+    'https://cdn.x.test/v/720p-init.mp4?token=t',
+    'https://cdn.x.test/v/audio_init-2.m4a',
+    'https://cdn.x.test/v/init-stream1.mp4',
+  ])('treats the initialisation segment %s fetched by a player script as a segment', (url) => {
+    for (const method of ['network', 'resource-timing'] as const) {
+      expect(
+        classifyCandidate(candidate(url, { method, requestType: 'xmlhttprequest' })).kind,
+      ).toBe('segment');
+    }
+  });
+
+  it('keeps files named like segments when a media element loads them', () => {
+    const url = 'https://cdn.x.test/v/init.mp4';
+    expect(classifyCandidate(candidate(url, { domSource: 'video' })).kind).toBe('media');
+    expect(
+      classifyCandidate(candidate(url, { method: 'resource-timing', requestType: 'media' })).kind,
+    ).toBe('media');
+  });
+
+  it('keeps whole files fetched by scripts, unless the response was partial', () => {
+    const url = 'https://cdn.x.test/v/initial-briefing.mp4';
+    const fetched = { method: 'resource-timing' as const, requestType: 'xmlhttprequest' };
+    expect(classifyCandidate(candidate(url, fetched)).kind).toBe('media');
+    expect(classifyCandidate(candidate(url, { ...fetched, partialResponse: true })).kind).toBe(
+      'segment',
+    );
+  });
+
   it('keeps partial responses requested by media elements as direct files', () => {
     expect(
       classifyCandidate(
@@ -332,5 +412,195 @@ describe('classifyCandidate: advertisements', () => {
 
   it('does not flag ordinary media', () => {
     expect(media(classifyCandidate(candidate('https://x.test/clip.mp4'))).likelyAd).toBe(false);
+  });
+});
+
+describe('classifyCandidate: players', () => {
+  const notStarted = { started: false, encrypted: false, mediaSource: false, audio: false };
+  const embedded = { started: null, encrypted: false, mediaSource: false, audio: false };
+
+  it('lists an embedded YouTube player as needing the official download method', () => {
+    const result = media(
+      classifyCandidate(
+        candidate('https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?rel=0', {
+          domSource: 'iframe',
+          title: 'Course trailer',
+          player: embedded,
+        }),
+      ),
+    );
+    expect(result).toMatchObject({
+      key: 'player:embed:https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?rel=0',
+      category: 'video',
+      capability: 'none',
+      unsupported: { code: 'official-download' },
+      provider: 'youtube',
+      title: 'Course trailer',
+      thumbnailUrl: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg',
+      player: {
+        kind: 'embed',
+        watchUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+        videoId: 'dQw4w9WgXcQ',
+        started: null,
+      },
+    });
+  });
+
+  it('explains embedded players of other providers', () => {
+    const result = media(
+      classifyCandidate(
+        candidate('https://www.loom.com/embed/0123456789abcdef0123456789abcdef', {
+          domSource: 'iframe',
+          player: embedded,
+        }),
+      ),
+    );
+    expect(result).toMatchObject({
+      unsupported: { code: 'embedded-player' },
+      provider: 'loom',
+      title: 'Loom video',
+      player: { watchUrl: 'https://www.loom.com/share/0123456789abcdef0123456789abcdef' },
+    });
+  });
+
+  it('keys element players by their element, not their Media Source address', () => {
+    const first = media(
+      classifyCandidate(
+        candidate('blob:https://school.test/7d0d6c2e', {
+          domSource: 'video',
+          elementKey: 'm4',
+          player: { ...notStarted, started: true, mediaSource: true },
+        }),
+      ),
+    );
+    const second = media(
+      classifyCandidate(
+        candidate('blob:https://school.test/a51f9b10', {
+          domSource: 'video',
+          elementKey: 'm4',
+          player: { ...notStarted, started: true, mediaSource: true },
+        }),
+      ),
+    );
+    expect(first.key).toBe('player:top#m4');
+    expect(second.key).toBe(first.key);
+    expect(first).toMatchObject({
+      unsupported: { code: 'blob-url' },
+      title: 'Streaming video',
+      player: { kind: 'element', started: true, mediaSource: true },
+    });
+  });
+
+  it('distinguishes players that have not started from protected ones', () => {
+    const idle = media(
+      classifyCandidate(
+        candidate('https://school.test/classroom/lesson-2', {
+          domSource: 'video',
+          elementKey: 'm1',
+          frameUrl: 'https://player.school.test/v/9',
+          player: notStarted,
+        }),
+      ),
+    );
+    expect(idle).toMatchObject({
+      key: 'player:https://player.school.test/v/9#m1',
+      unsupported: { code: 'player-not-started' },
+      title: 'Video player',
+    });
+    const protectedPlayer = media(
+      classifyCandidate(
+        candidate('blob:https://tv.test/1', {
+          domSource: 'video',
+          elementKey: 'm2',
+          player: { started: true, encrypted: true, mediaSource: true, audio: false },
+        }),
+      ),
+    );
+    expect(protectedPlayer.unsupported?.code).toBe('encrypted');
+  });
+
+  it("recognises the player on a provider's own page", () => {
+    const result = media(
+      classifyCandidate(
+        candidate('blob:https://www.youtube.com/5c1e', {
+          domSource: 'video',
+          elementKey: 'm1',
+          player: { started: true, encrypted: false, mediaSource: true, audio: false },
+        }),
+        { documentUrl: 'https://www.youtube.com/shorts/aB3_-x9Zk0Q' },
+      ),
+    );
+    expect(result).toMatchObject({
+      provider: 'youtube',
+      unsupported: { code: 'official-download' },
+      player: { videoId: 'aB3_-x9Zk0Q', watchUrl: 'https://www.youtube.com/watch?v=aB3_-x9Zk0Q' },
+    });
+  });
+
+  it("names the player on a provider's video page after the page", () => {
+    const player = (documentUrl: string, documentTitle: string, title: string | null = null) =>
+      media(
+        classifyCandidate(
+          candidate('blob:https://video.test/5c1e', {
+            domSource: 'video',
+            elementKey: 'm1',
+            title,
+            player: { started: true, encrypted: false, mediaSource: true, audio: false },
+          }),
+          { documentUrl, documentTitle },
+        ),
+      );
+    const watch = 'https://www.youtube.com/watch?v=jNQXAC9IVRw';
+    expect(player(watch, '(3) Me at the zoo - YouTube')).toMatchObject({
+      title: 'Me at the zoo',
+      player: { titleFromPage: true },
+    });
+    expect(player('https://vimeo.com/76979871', 'A short film on Vimeo').title).toBe(
+      'A short film',
+    );
+    // The element's own title wins; pages that are not one video keep the generic name.
+    expect(player(watch, 'Me at the zoo - YouTube', 'Player title').title).toBe('Player title');
+    expect(player('https://www.youtube.com/@channel', 'Channel - YouTube').title).toBe(
+      'YouTube video',
+    );
+    expect(player(watch, 'YouTube').title).toBe('YouTube video');
+  });
+
+  it('ignores player reports without an element or with unusable addresses', () => {
+    expect(
+      classifyCandidate(
+        candidate('https://site.test/page', { domSource: 'video', player: notStarted }),
+      ).kind,
+    ).toBe('ignore');
+    expect(
+      classifyCandidate(candidate('javascript:void(0)', { domSource: 'iframe', player: embedded }))
+        .kind,
+    ).toBe('ignore');
+  });
+});
+
+describe('classifyCandidate: providers and official-only media', () => {
+  it('attributes streams to the provider that serves them', () => {
+    const result = media(
+      classifyCandidate(
+        candidate('https://stream.video.skool.com/Xyz123abc.m3u8?token=abc', {
+          method: 'resource-timing',
+        }),
+      ),
+    );
+    expect(result).toMatchObject({ category: 'stream', capability: 'stream', provider: 'skool' });
+  });
+
+  it("never offers files from YouTube's media servers", () => {
+    expect(
+      classifyCandidate(
+        candidate('https://rr4---sn-abc.googlevideo.com/videoplayback?mime=video%2Fmp4', {
+          method: 'network',
+          mimeHint: 'video/mp4',
+          mimeFromHeader: true,
+          requestType: 'media',
+        }),
+      ),
+    ).toEqual({ kind: 'ignore', reason: 'official-platform' });
   });
 });

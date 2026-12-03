@@ -5,6 +5,8 @@ export interface ByteRange {
 export interface SegmentRef {
   url: string;
   byteRange: ByteRange | null;
+  /** Starts a new timeline (HLS discontinuity): timestamps may jump here. */
+  discontinuity?: boolean;
 }
 export interface SegmentPlan {
   container: 'ts' | 'fmp4' | 'webm' | 'aac' | 'mp3' | 'vtt' | 'raw';
@@ -13,6 +15,19 @@ export interface SegmentPlan {
   segments: SegmentRef[];
   duration: number | null;
   estimatedSize: number | null;
+}
+
+/**
+ * Whether the audio and video tracks of a download can be copied into one MP4
+ * file: a transport stream (remuxed), or separate video and audio tracks that
+ * are both transport streams or both fragmented MP4 (merged). A single
+ * fragmented MP4 track is already an MP4 file.
+ */
+export function remuxable(containers: ReadonlyArray<SegmentPlan['container']>): boolean {
+  const [first, second, ...rest] = containers;
+  if (rest.length > 0 || !first) return false;
+  if (!second) return first === 'ts';
+  return first === second && (first === 'ts' || first === 'fmp4');
 }
 
 /**

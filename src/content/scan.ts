@@ -1,4 +1,5 @@
 import { extensionFromUrl, lookupExtension } from '../core/media/formats';
+import { providerFromEmbedUrl } from '../core/media/providers';
 import type { RawItem } from '../core/messages';
 import { MAX_DATA_URL_LENGTH, MAX_URL_LENGTH } from '../core/limits';
 import { classifyScheme, toAbsoluteUrl } from '../core/security/url';
@@ -6,9 +7,9 @@ import { cleanText } from '../core/util/text';
 
 /**
  * DOM media scanning. Reads only publicly exposed media references
- * (media elements, images, tracks, links, embeds, Open Graph tags) and never
- * modifies the page. Every value is normalised so the resulting report always
- * satisfies the background's message schema.
+ * (media elements, images, tracks, links, embeds, player frames, Open Graph
+ * tags) and never modifies the page. Every value is normalised so the
+ * resulting report always satisfies the background's message schema.
  */
 
 type Variant = RawItem['variants'][number];
@@ -16,6 +17,7 @@ type Variant = RawItem['variants'][number];
 const ELEMENT_SELECTOR = [
   'video',
   'audio',
+  'iframe',
   'img',
   'track',
   'a[href]',
@@ -50,6 +52,26 @@ const AD_ATTRIBUTES = [
   'data-google-query-id',
 ];
 const PLACEHOLDER = /(placeholder|blank\.gif|spacer\.gif|pixel\.gif|transparent\.(gif|png)|1x1)/i;
+/** Frame permissions that only video players ask for, alone or together. */
+const PLAYER_FRAME_FEATURES = /\b(encrypted-media|picture-in-picture)\b/i;
+const AUTOPLAY_FEATURE = /\bautoplay\b/i;
+const FULLSCREEN_FEATURE = /\bfullscreen\b/i;
+/** Smallest rendered size of a media element without controls that is listed as a player. */
+const MIN_PLAYER_WIDTH = 160;
+const MIN_PLAYER_HEIGHT = 90;
+
+const elementKeys = new WeakMap<Element, string>();
+let elementCounter = 0;
+
+/** A stable id for a media element within this document (kept only in the detector's memory). */
+export function elementKeyOf(element: Element): string {
+  let key = elementKeys.get(element);
+  if (!key) {
+    key = `m${++elementCounter}`;
+    elementKeys.set(element, key);
+  }
+  return key;
+}
 
 function resolve(value: string | null | undefined, base: string, allowBlob = false): string | null {
   if (!value) return null;
@@ -88,6 +110,10 @@ function item(url: string, source: RawItem['source'], extra: Partial<RawItem> = 
     variants: [],
     ad: false,
     thumbnailOf: null,
+    element: null,
+    player: null,
+    initiator: null,
+    partial: false,
     ...extra,
   };
 }
@@ -178,17 +204,41 @@ function looksLikeAd(element: Element): boolean {
   return /\badvertisement\b/i.test(label);
 }
 
+const HOST_TITLE_ATTRIBUTES = ['title', 'aria-label', 'metadata-video-title', 'data-title'];
+
 function titleOf(element: Element): string | null {
   const caption = element.closest('figure')?.querySelector('figcaption')?.textContent;
-  return cleanText(
+  const own = cleanText(
     element.getAttribute('title') ?? element.getAttribute('aria-label') ?? caption ?? null,
     300,
   );
+  return own ?? hostTitle(element);
+}
+
+/**
+ * Player components often keep their <video> in a shadow root and put the
+ * title on the host element (`<course-player title="Lesson 1">`).
+ */
+function hostTitle(element: Element): string | null {
+  let node: Node = element;
+  for (let depth = 0; depth < 4; depth++) {
+    const root = node.getRootNode() as Node & { host?: Element };
+    const host = root.host;
+    if (!host) return null;
+    for (const name of HOST_TITLE_ATTRIBUTES) {
+      const value = cleanText(host.getAttribute(name), 300);
+      if (value) return value;
+    }
+    node = host;
+  }
+  return null;
 }
 
 function scanMediaElement(element: Element, base: string, ads: AdContainerCache): RawItem[] {
   const kind = element.localName === 'audio' ? 'audio' : 'video';
   const media = element as HTMLMediaElement;
+  // Camera and call streams (MediaStream) are not media files.
+  if (typeof MediaStream === 'function' && media.srcObject instanceof MediaStream) return [];
   const sourceTypes = new Map<string, string | null>();
   const urls: string[] = [];
   for (const source of Array.from(element.children)) {
@@ -216,8 +266,80 @@ function scanMediaElement(element: Element, base: string, ads: AdContainerCache)
     title: titleOf(element),
     thumbnailUrl: video ? resolve(element.getAttribute('poster'), base) : null,
     ad: ads.isInAdContainer(element),
+    element: elementKeyOf(element),
   };
-  return urls.map((url) => item(url, kind, { ...shared, mime: sourceTypes.get(url) ?? null }));
+  const files = urls.filter((url) => !url.startsWith('blob:'));
+  if (files.length > 0) {
+    return files.map((url) => item(url, kind, { ...shared, mime: sourceTypes.get(url) ?? null }));
+  }
+  // No file address: a Media Source player, or one that has not loaded anything yet.
+  const blobUrl = urls[0] ?? null;
+  const mediaSource = blobUrl != null || media.srcObject != null;
+  if (!mediaSource && !isVisiblePlayer(element, media)) return [];
+  const documentUrl = resolve(element.ownerDocument.URL, base);
+  const url = blobUrl ?? documentUrl;
+  if (!url) return [];
+  return [
+    item(url, kind, {
+      ...shared,
+      player: {
+        started: !media.paused || media.currentTime > 0,
+        encrypted: media.mediaKeys != null,
+        mediaSource,
+        audio: kind === 'audio',
+      },
+    }),
+  ];
+}
+
+function isVisiblePlayer(element: Element, media: HTMLMediaElement): boolean {
+  if (media.controls || element.hasAttribute('controls')) return true;
+  if (element.localName === 'audio') return false;
+  const rect = element.getBoundingClientRect();
+  return rect.width >= MIN_PLAYER_WIDTH && rect.height >= MIN_PLAYER_HEIGHT;
+}
+
+/**
+ * Embedded player frames: recognised providers (YouTube, Vimeo, Loom, Wistia...)
+ * and other frames that ask for player-only features. The frame's content is
+ * not read here: a detector runs inside it only where the user allowed access.
+ */
+function scanFrame(element: Element, base: string, ads: AdContainerCache): RawItem[] {
+  const url = resolve(element.getAttribute('src') || element.getAttribute('data-src'), base);
+  if (!url || classifyScheme(url) !== 'http') return [];
+  const provider = providerFromEmbedUrl(url);
+  if (!provider && !asksForPlayerFeatures(element)) return [];
+  return [
+    item(url, 'iframe', {
+      title: titleOf(element),
+      ad: ads.isInAdContainer(element),
+      player: { started: null, encrypted: false, mediaSource: false, audio: false },
+    }),
+  ];
+}
+
+function asksForPlayerFeatures(element: Element): boolean {
+  const allow = element.getAttribute('allow') ?? '';
+  return (
+    PLAYER_FRAME_FEATURES.test(allow) ||
+    (AUTOPLAY_FEATURE.test(allow) && FULLSCREEN_FEATURE.test(allow))
+  );
+}
+
+/** Origins of the frames among `elements` (diagnostics only: no paths or queries). */
+export function frameOriginsOf(elements: Iterable<Element>, base: string): string[] {
+  const origins = new Set<string>();
+  for (const element of elements) {
+    if (element.localName !== 'iframe') continue;
+    const url = resolve(element.getAttribute('src'), base);
+    if (!url || classifyScheme(url) !== 'http') continue;
+    try {
+      origins.add(new URL(url).origin);
+    } catch {
+      // Unparseable addresses are skipped.
+    }
+  }
+  return [...origins];
 }
 
 function scanImage(element: Element, base: string, ads: AdContainerCache): RawItem[] {
@@ -353,6 +475,8 @@ export function scanElement(
     case 'video':
     case 'audio':
       return scanMediaElement(element, base, ads);
+    case 'iframe':
+      return scanFrame(element, base, ads);
     case 'img':
       return scanImage(element, base, ads);
     case 'track':
@@ -384,6 +508,72 @@ export function mediaElementsIn(root: ParentNode): Element[] {
   return elements;
 }
 
+/** Returns an element's shadow root, if MediaGrab may read it. */
+export type ShadowRootGetter = (element: Element) => ShadowRoot | null;
+
+export const openShadowRoot: ShadowRootGetter = (element) => element.shadowRoot;
+
+interface ClosedShadowRootApi {
+  openOrClosedShadowRoot?: (element: HTMLElement) => ShadowRoot | null | undefined;
+}
+
+/**
+ * Shadow root access for content scripts: open roots, and closed roots through
+ * the browser's content-script API (`chrome.dom.openOrClosedShadowRoot`).
+ * Closed roots are looked up on custom elements only, where players use them,
+ * to keep scans of very large pages cheap.
+ */
+export function contentShadowRootGetter(): ShadowRootGetter {
+  const dom = (globalThis as { chrome?: { dom?: ClosedShadowRootApi } }).chrome?.dom;
+  return (element) => {
+    if (element.shadowRoot) return element.shadowRoot;
+    if (!element.localName.includes('-')) return null;
+    try {
+      const firefoxRoot = (element as Element & { openOrClosedShadowRoot?: ShadowRoot | null })
+        .openOrClosedShadowRoot;
+      return firefoxRoot ?? dom?.openOrClosedShadowRoot?.(element as HTMLElement) ?? null;
+    } catch {
+      return null;
+    }
+  };
+}
+
+const MAX_SHADOW_ROOTS = 2000;
+
+/** Shadow roots in and below `root` (nested ones included), up to a fixed bound. */
+export function shadowRootsIn(
+  root: ParentNode,
+  getRoot: ShadowRootGetter,
+  limit = MAX_SHADOW_ROOTS,
+): ShadowRoot[] {
+  const found = new Set<ShadowRoot>();
+  const visit = (node: ParentNode) => {
+    const elements = Array.from(node.querySelectorAll('*'));
+    if (isElement(node)) elements.unshift(node);
+    for (const element of elements) {
+      if (found.size >= limit) return;
+      const shadow = getRoot(element);
+      if (shadow && !found.has(shadow)) {
+        found.add(shadow);
+        visit(shadow);
+      }
+    }
+  };
+  visit(root);
+  return [...found];
+}
+
+/** Media elements under `root`, including those inside shadow roots, and the shadow roots searched. */
+export function collectMediaElements(
+  root: ParentNode,
+  getRoot: ShadowRootGetter,
+): { elements: Element[]; shadowRoots: ShadowRoot[] } {
+  const shadowRoots = shadowRootsIn(root, getRoot);
+  const elements = mediaElementsIn(root);
+  for (const shadow of shadowRoots) elements.push(...mediaElementsIn(shadow));
+  return { elements, shadowRoots };
+}
+
 export function scanOpenGraph(document: Document, base: string): RawItem[] {
   const content = (property: string) =>
     document.querySelector(`meta[property="${property}"]`)?.getAttribute('content') ?? null;
@@ -405,18 +595,31 @@ export function scanOpenGraph(document: Document, base: string): RawItem[] {
   return items;
 }
 
-/** Full scan of a document or subtree. Each URL is reported once. */
-export function scanRoot(root: ParentNode, base: string, ads = new AdContainerCache()): RawItem[] {
+/** Identity of a reported item: players by element (several may share the page address), media by URL. */
+export function reportKey(entry: RawItem): string {
+  return entry.player && entry.element ? `player:${entry.element}` : entry.url;
+}
+
+/** Full scan of a document or subtree, shadow roots included. Each URL is reported once. */
+export function scanRoot(
+  root: ParentNode,
+  base: string,
+  ads = new AdContainerCache(),
+  getRoot: ShadowRootGetter = openShadowRoot,
+): RawItem[] {
   const seen = new Set<string>();
   const items: RawItem[] = [];
   const add = (found: RawItem[]) => {
     for (const entry of found) {
-      if (seen.has(entry.url)) continue;
-      seen.add(entry.url);
+      const id = reportKey(entry);
+      if (seen.has(id)) continue;
+      seen.add(id);
       items.push(entry);
     }
   };
-  for (const element of mediaElementsIn(root)) add(scanElement(element, base, ads));
+  for (const element of collectMediaElements(root, getRoot).elements) {
+    add(scanElement(element, base, ads));
+  }
   if (isDocument(root)) add(scanOpenGraph(root, base));
   return items;
 }

@@ -41,7 +41,7 @@ export const OffscreenEventSchema = z.discriminatedUnion('type', [
     target: z.literal('background'),
     type: z.literal('stream/progress'),
     jobId: id,
-    phase: z.enum(['planning', 'fetching', 'saving']),
+    phase: z.enum(['planning', 'fetching', 'converting', 'saving']),
     segmentsDone: z.number().int().nonnegative(),
     segmentsTotal: z.number().int().nonnegative(),
     bytes: z.number().nonnegative(),

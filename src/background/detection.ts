@@ -8,6 +8,14 @@ import type { Browser } from '../platform/browser';
 import { ext } from '../platform/browser';
 import type { TabStore } from './tab-store';
 
+function originOf(url: string): string | null {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return null;
+  }
+}
+
 /** Largest data: URL kept in a media record (larger ones are listed as unsupported). */
 const MAX_STORED_DATA_URL = 256 * 1024;
 
@@ -33,15 +41,25 @@ export class DetectionService {
     private readonly extensionOrigin: string,
   ) {}
 
-  private classify(candidates: MediaCandidate[]): { media: ClassifiedMedia[]; segments: number } {
+  private classify(
+    candidates: MediaCandidate[],
+    documentUrl: string | null = null,
+    documentTitle: string | null = null,
+  ): { media: ClassifiedMedia[]; segments: number; rejected: Record<string, number> } {
     const media: ClassifiedMedia[] = [];
+    const rejected: Record<string, number> = {};
     let segments = 0;
     for (const candidate of candidates) {
-      const result = classifyCandidate(candidate, { maxDataUrlLength: MAX_STORED_DATA_URL });
+      const result = classifyCandidate(candidate, {
+        maxDataUrlLength: MAX_STORED_DATA_URL,
+        documentUrl,
+        documentTitle,
+      });
       if (result.kind === 'media') media.push(result);
       else if (result.kind === 'segment') segments += 1;
+      else rejected[result.reason] = (rejected[result.reason] ?? 0) + 1;
     }
-    return { media, segments };
+    return { media, segments, rejected };
   }
 
   private blocked(pageUrl: string, incognito: boolean, settings: Settings): boolean {
@@ -52,20 +70,33 @@ export class DetectionService {
     );
   }
 
+  /**
+   * The address site rules are applied to. Frames use the tab's address when
+   * MediaGrab can see it, otherwise the top origin the browser told the frame.
+   */
+  private topPageUrl(message: Hello, sender: Browser.runtime.MessageSender, tabId: number): string {
+    if (message.isTop) return message.pageUrl;
+    if (sender.tab?.url) return sender.tab.url;
+    const stored = this.store.get(tabId)?.pageUrl;
+    if (message.topOrigin) {
+      return stored && originOf(stored) === message.topOrigin ? stored : `${message.topOrigin}/`;
+    }
+    return stored ?? message.pageUrl;
+  }
+
   handleHello(message: Hello, sender: Browser.runtime.MessageSender): { active: boolean } {
     const tabId = sender.tab?.id;
     if (tabId == null || tabId < 0) return { active: false };
     const settings = this.settings();
     const incognito = sender.tab?.incognito ?? false;
-    const topPageUrl = message.isTop
-      ? message.pageUrl
-      : (sender.tab?.url ?? this.store.get(tabId)?.pageUrl ?? message.pageUrl);
+    const topPageUrl = this.topPageUrl(message, sender, tabId);
     if (this.blocked(topPageUrl, incognito, settings)) return { active: false };
     // A forged "manual" flag can only enable passive, local detection; exclusions,
     // restricted pages and the private-window policy are enforced above regardless.
     const active = message.manual || isAutoDetectionAllowed(topPageUrl, settings);
     if (!active) return { active: false };
 
+    const detectorOrigin = originOf(message.frameUrl ?? message.pageUrl);
     if (message.isTop && sender.frameId === 0) {
       this.store.startPage(
         tabId,
@@ -77,13 +108,21 @@ export class DetectionService {
         },
         { force: message.navigation },
       );
-      this.store.updatePage(tabId, { meta: message.meta });
+      if (message.meta) this.store.updatePage(tabId, { meta: message.meta });
     } else if (!this.store.get(tabId)) {
       this.store.startPage(tabId, {
         documentId: null,
         pageUrl: topPageUrl,
         pageTitle: sender.tab?.title ?? '',
         incognito,
+      });
+    }
+    if (detectorOrigin) {
+      this.store.noteDiagnostics(tabId, {
+        detector: {
+          origin: detectorOrigin,
+          document: sender.documentId ?? `frame:${sender.frameId ?? 0}`,
+        },
       });
     }
     return { active: true };
@@ -98,10 +137,18 @@ export class DetectionService {
     if (!tab) return; // Reports are only accepted after an accepted hello.
     if (this.blocked(tab.pageUrl, incognito, settings)) return;
     const frameUrl = message.isTop ? null : message.frameUrl;
-    const { media, segments } = this.classify(
+    const { media, segments, rejected } = this.classify(
       message.items.map((item) => rawItemToCandidate(item, frameUrl)),
+      message.isTop ? tab.pageUrl : message.frameUrl,
+      // The reporting document's own title (the frame's, for frames).
+      message.pageTitle,
     );
     this.store.ingest(tabId, media, segments);
+    this.store.noteDiagnostics(tabId, {
+      rejected,
+      frameOrigins: message.isTop ? message.frameOrigins : [],
+      scanned: message.isTop && message.stats ? message.stats : null,
+    });
     if (message.isTop) {
       this.store.updatePage(tabId, {
         pageTitle: message.pageTitle,
@@ -147,7 +194,8 @@ export class DetectionService {
     ) {
       return;
     }
-    const { media, segments } = this.classify([candidate]);
+    const { media, segments, rejected } = this.classify([candidate]);
     this.store.ingest(details.tabId, media, segments, { fromNetwork: true });
+    if (Object.keys(rejected).length > 0) this.store.noteDiagnostics(details.tabId, { rejected });
   }
 }

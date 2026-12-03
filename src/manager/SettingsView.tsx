@@ -1,4 +1,4 @@
-import { Download, Globe, RotateCcw, Trash2, Upload } from 'lucide-react';
+import { Download, RotateCcw, Trash2, Upload } from 'lucide-react';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { renderTemplate, TEMPLATE_TOKENS, validateTemplate } from '../core/download/template';
 import { AUDIO_FORMAT_PREFERENCES, VIDEO_QUALITY_PREFERENCES } from '../core/media/quality';
@@ -15,15 +15,16 @@ import { ext } from '../platform/browser';
 import { clearHistory, clearInventory, listHistory, listInventory } from '../platform/db';
 import {
   ALL_SITES_ORIGINS,
-  grantedOrigins,
   hasNotificationsPermission,
   requestAllSitesAccess,
   requestNotificationsPermission,
   revokeNotificationsPermission,
   revokeOrigins,
+  siteAccess,
+  type SiteAccess,
 } from '../platform/permissions';
 import { CATEGORY_META } from '../ui/categories';
-import { Button, cx, Notice, Select, Switch } from '../ui/components';
+import { Button, buttonClass, cx, Notice, Select, Switch } from '../ui/components';
 import { request } from '../ui/hooks';
 import { PageHeader } from './App';
 
@@ -113,7 +114,7 @@ function CommitInput({
         if (event.key === 'Enter') (event.target as HTMLInputElement).blur();
       }}
       className={cx(
-        'h-8 rounded-md border border-line-strong bg-surface px-2.5 text-[13px]',
+        'h-8 rounded-md border border-line-strong bg-surface px-2.5 text-[13px] transition-colors enabled:hover:border-faint',
         className,
       )}
     />
@@ -143,7 +144,7 @@ function DomainList({
       onChange={(event) => setDraft(event.target.value)}
       onBlur={() => onCommit(draft.split(/[\s,]+/).filter(Boolean))}
       placeholder="example.com"
-      className="min-h-20 w-full rounded-md border border-line-strong bg-surface px-2.5 py-2 text-[13px] sm:w-72"
+      className="min-h-20 w-full rounded-md border border-line-strong bg-surface px-2.5 py-2 text-[13px] transition-colors enabled:hover:border-faint sm:w-72"
     />
   );
 }
@@ -219,9 +220,12 @@ export function SettingsView({ settings, update }: { settings: Settings; update:
             />
           </Row>
           <Row label="Media types to list">
-            <div className="flex flex-wrap gap-3">
+            <div className="-mx-1.5 -my-1 flex flex-wrap gap-y-1">
               {MEDIA_CATEGORIES.map((category) => (
-                <label key={category} className="flex items-center gap-1.5 text-[13px]">
+                <label
+                  key={category}
+                  className="flex items-center gap-1.5 rounded-md px-1.5 py-1 text-[13px] transition-colors hover:bg-hover"
+                >
                   <input
                     type="checkbox"
                     checked={detection.categories[category]}
@@ -368,7 +372,7 @@ export function SettingsView({ settings, update }: { settings: Settings; update:
         >
           <Row
             label="FFmpeg companion"
-            description="Not installed. A future version will add an optional companion app to merge separate video and audio tracks, convert formats and trim media. Ordinary downloads never need it."
+            description="Not installed. A future version may add an optional companion app for conversions a browser cannot do on its own, such as other codecs and trimming. Downloads never need it: MediaGrab joins streams into MP4 files itself when their formats allow it."
           >
             <span className="text-[13px] text-muted">Not available yet</span>
           </Row>
@@ -440,8 +444,8 @@ function DownloadSection({
             save((s) => ({ ...s, downloads: { ...s.downloads, filenameTemplate: template } }))
           }
           className={cx(
-            'mt-2 h-8 w-full rounded-md border bg-surface px-2.5 text-[13px]',
-            validation.valid ? 'border-line-strong' : 'border-danger',
+            'mt-2 h-8 w-full rounded-md border bg-surface px-2.5 text-[13px] transition-colors',
+            validation.valid ? 'border-line-strong enabled:hover:border-faint' : 'border-danger',
           )}
         />
         <p className={cx('mt-1.5 text-[12px]', validation.valid ? 'text-muted' : 'text-danger')}>
@@ -584,9 +588,11 @@ function NotificationSwitch({
 }
 
 function SiteAccessSection() {
-  const [origins, setOrigins] = useState<string[] | null>(null);
+  const [access, setAccess] = useState<SiteAccess | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
   useEffect(() => {
-    const load = () => void grantedOrigins().then(setOrigins);
+    // The browser's answer, wherever it was given: here, in the popup or on its extensions page.
+    const load = () => void siteAccess().then(setAccess);
     load();
     ext.permissions.onAdded.addListener(load);
     ext.permissions.onRemoved.addListener(load);
@@ -595,32 +601,35 @@ function SiteAccessSection() {
       ext.permissions.onRemoved.removeListener(load);
     };
   }, []);
-  const allSites = ALL_SITES_ORIGINS.every((origin) => origins?.includes(origin));
-  const sites = (origins ?? []).filter((origin) => !ALL_SITES_ORIGINS.includes(origin));
+  const allSites = access?.allSites ?? false;
+  const sites = access?.sites ?? [];
   return (
     <Section
       id="site-access"
       title="Site access"
-      description="MediaGrab installs without access to any website. Clicking its button lets it read the current page once. Allow a site to detect media automatically there."
+      description="MediaGrab installs without access to any website. Clicking its button lets it read the current page once. Allow a site, or all websites, to detect media there automatically."
     >
-      <Row
-        label="All websites"
+      <Switch
+        label="Allow access to all websites"
         description={
           allSites
-            ? 'MediaGrab can detect media on every website you visit.'
-            : 'Not allowed. Detection runs only on the sites below and when you click the button.'
+            ? 'MediaGrab can detect media on every website you open, except sites excluded under Detection. Turn this off to remove the access.'
+            : 'Detect media on every website without allowing sites one by one. The browser asks you to confirm.'
         }
-      >
-        {allSites ? (
-          <Button variant="danger" onClick={() => void revokeOrigins(ALL_SITES_ORIGINS)}>
-            Remove access
-          </Button>
-        ) : (
-          <Button icon={Globe} onClick={() => void requestAllSitesAccess()}>
-            Allow on all sites
-          </Button>
-        )}
-      </Row>
+        checked={allSites}
+        disabled={access == null}
+        onChange={(value) => {
+          setProblem(null);
+          if (!value) {
+            void revokeOrigins(ALL_SITES_ORIGINS);
+            return;
+          }
+          void requestAllSitesAccess().then((granted) => {
+            if (!granted) setProblem('Access to all websites was not allowed, so this stays off.');
+          });
+        }}
+      />
+      {problem ? <p className="pb-2 text-[12px] text-danger">{problem}</p> : null}
       <div className="py-2.5">
         <span className="block text-sm font-medium">Allowed sites</span>
         {sites.length === 0 ? (
@@ -628,20 +637,28 @@ function SiteAccessSection() {
             No individual sites. Use "Detect automatically here" in the popup to add one.
           </p>
         ) : (
-          <ul className="mt-2 divide-y divide-line rounded-md border border-line">
-            {sites.map((origin) => (
-              <li key={origin} className="flex items-center justify-between gap-3 px-3 py-1.5">
-                <span className="truncate text-[13px]">{origin}</span>
-                <Button
-                  variant="ghost"
-                  className="h-7"
-                  onClick={() => void revokeOrigins([origin])}
-                >
-                  Remove
-                </Button>
-              </li>
-            ))}
-          </ul>
+          <>
+            {allSites ? (
+              <p className="mt-1 text-[13px] text-muted">
+                Turning off access to all websites removes these too.
+              </p>
+            ) : null}
+            <ul className="mt-2 divide-y divide-line rounded-md border border-line">
+              {sites.map(({ site, origins }) => (
+                <li key={site} className="flex items-center justify-between gap-3 px-3 py-1.5">
+                  <span className="truncate text-[13px]">{site}</span>
+                  <Button
+                    variant="ghost"
+                    className="h-7"
+                    aria-label={`Remove ${site}`}
+                    onClick={() => void revokeOrigins(origins)}
+                  >
+                    Remove
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          </>
         )}
       </div>
     </Section>
@@ -841,7 +858,7 @@ function SettingsFileSection({ settings, update }: { settings: Settings; update:
         >
           Export settings
         </Button>
-        <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md border border-line-strong bg-surface px-3 text-[13px] font-medium hover:bg-raised">
+        <label className={cx(buttonClass(), 'cursor-pointer')}>
           <Upload className="size-4" aria-hidden />
           Import settings
           <input

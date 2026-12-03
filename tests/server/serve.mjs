@@ -9,6 +9,9 @@
  *                                        support) or, with mode=error, answered with 503; later ones succeed
  *   /forbidden/<path>                    always 403
  *   /redirect/<path>                     302 to /<path>
+ *   /served/<any>?file=<path>[&type=T][&disposition=N]
+ *                                        a fixture file behind an arbitrary address, with Content-Type T
+ *                                        and an attachment Content-Disposition named N
  *   /__log, /__reset                     request log for assertions, state reset
  *
  * Usage: node tests/server/serve.mjs [--port 4173] [--cdn-port 4174]
@@ -133,7 +136,7 @@ export function createFixtureServer({ name = 'site' } = {}) {
     request,
     response,
     absolute,
-    { cutAfterFraction = null, resumable = true } = {},
+    { cutAfterFraction = null, resumable = true, contentType = null, disposition = null } = {},
   ) {
     const stats = statSync(absolute);
     const size = stats.size;
@@ -146,7 +149,9 @@ export function createFixtureServer({ name = 'site' } = {}) {
     const start = range ? range.start : 0;
     const end = range ? range.end : size - 1;
     response.writeHead(range ? 206 : 200, {
-      'Content-Type': MIME[extname(absolute).toLowerCase()] ?? 'application/octet-stream',
+      'Content-Type':
+        contentType ?? MIME[extname(absolute).toLowerCase()] ?? 'application/octet-stream',
+      ...(disposition ? { 'Content-Disposition': `attachment; filename="${disposition}"` } : {}),
       'Content-Length': String(end - start + 1),
       // Without range support and validators the browser cannot resume by itself.
       ...(resumable
@@ -214,6 +219,21 @@ export function createFixtureServer({ name = 'site' } = {}) {
     if (url.pathname.startsWith('/redirect/')) {
       response.writeHead(302, { Location: url.pathname.slice('/redirect'.length) + url.search });
       response.end();
+      return;
+    }
+    if (url.pathname.startsWith('/served/')) {
+      // A fixture file behind an arbitrary URL with overridden headers, like media
+      // delivered from extensionless paths, generic MIME types or as attachments.
+      const absolute = safePath(`/${url.searchParams.get('file') ?? ''}`);
+      if (!absolute || !existsSync(absolute) || !statSync(absolute).isFile()) {
+        response.writeHead(404, { 'Content-Type': 'text/plain' });
+        response.end('Not found');
+        return;
+      }
+      sendFile(request, response, absolute, {
+        contentType: url.searchParams.get('type'),
+        disposition: url.searchParams.get('disposition'),
+      });
       return;
     }
 

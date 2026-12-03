@@ -300,6 +300,42 @@ export function extensionForMime(mime: string): string | null {
   return MIMES.get(mime)?.extension ?? null;
 }
 
+/** Lowercase extension of a file name ("Lesson 4.MP4" -> "mp4"), or null. */
+export function extensionOfFilename(name: string): string | null {
+  const dot = name.lastIndexOf('.');
+  if (dot <= 0) return null;
+  const extension = name.slice(dot + 1).toLowerCase();
+  return EXTENSION_PATTERN.test(extension) ? extension : null;
+}
+
+/**
+ * Extensions that say nothing about the content: opaque binary names and
+ * server-side scripts. A media file delivered as "4f2a9c.bin" or "stream.php"
+ * is saved with the extension of its real type instead.
+ */
+const OPAQUE_EXTENSIONS = new Set([
+  'bin',
+  'dat',
+  'data',
+  'raw',
+  'tmp',
+  'file',
+  'download',
+  'php',
+  'asp',
+  'aspx',
+  'jsp',
+  'cgi',
+  'pl',
+  'do',
+  'action',
+  'ashx',
+]);
+
+export function isOpaqueExtension(extension: string | null): boolean {
+  return extension != null && OPAQUE_EXTENSIONS.has(extension.toLowerCase());
+}
+
 function decodeExtValue(charset: string, encoded: string): string | null {
   try {
     if (charset.toLowerCase() === 'utf-8') return decodeURIComponent(encoded);

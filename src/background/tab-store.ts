@@ -1,5 +1,5 @@
 import { canonicalKey } from '../core/media/canonical';
-import { unsupported, type ClassifiedMedia } from '../core/media/classify';
+import { playerKey, unsupported, type ClassifiedMedia } from '../core/media/classify';
 import { createRecord, mergeRecord, recordId } from '../core/media/records';
 import type { MediaCategory, MediaRecord, PageMeta } from '../core/media/types';
 import type { ScanStats } from '../core/messages';
@@ -58,6 +58,46 @@ export interface TabState {
    * responses for it are ignored briefly so it does not reappear on the new route.
    */
   previousRouteKeys?: Record<string, number>;
+  /**
+   * Media playlists named by an analysed master playlist (canonical key -> the
+   * master's key). They are parts of that stream, so they are not listed again.
+   */
+  streamParts?: Record<string, string>;
+  /** Detection facts for diagnostics (optional: state saved by older versions lacks it). */
+  diagnostics?: StoredDiagnostics;
+}
+
+export interface StoredDiagnostics {
+  /** Origins of frames embedded in the page, as its detector reported them. */
+  frameOrigins: string[];
+  /** Origin -> documents of that origin with an accepted detector. */
+  detectorOrigins: Record<string, number>;
+  /** Documents counted in detectorOrigins (each document says hello more than once). */
+  detectorDocuments: string[];
+  rejected: Record<string, number>;
+  lastScanAt: number | null;
+  resourceBufferFull: boolean;
+  startedLate: boolean;
+}
+
+const MAX_FRAME_ORIGINS = 50;
+const MAX_DETECTOR_DOCUMENTS = 200;
+
+export function emptyDiagnostics(): StoredDiagnostics {
+  return {
+    frameOrigins: [],
+    detectorOrigins: {},
+    detectorDocuments: [],
+    rejected: {},
+    lastScanAt: null,
+    resourceBufferFull: false,
+    startedLate: false,
+  };
+}
+
+function noteRejected(tab: TabState, reason: string): void {
+  const diagnostics = (tab.diagnostics ??= emptyDiagnostics());
+  diagnostics.rejected[reason] = (diagnostics.rejected[reason] ?? 0) + 1;
 }
 
 export interface PageStart {
@@ -169,6 +209,16 @@ export class TabStore {
       updatedAt: this.options.now(),
       routeCounter,
       stats: null,
+      diagnostics: {
+        ...emptyDiagnostics(),
+        // A route change keeps the document and its frames, and their detectors.
+        ...(existing && sameDocument && existing.diagnostics
+          ? {
+              detectorOrigins: existing.diagnostics.detectorOrigins,
+              detectorDocuments: existing.diagnostics.detectorDocuments ?? [],
+            }
+          : {}),
+      },
       previousRouteKeys:
         existing && sameDocument
           ? Object.fromEntries(
@@ -220,6 +270,14 @@ export class TabStore {
     for (const item of items) {
       const graceUntil = tab.previousRouteKeys?.[item.key];
       if (options.fromNetwork && graceUntil != null && graceUntil > now) continue;
+      if (item.category === 'stream' && tab.streamParts?.[item.key]) {
+        noteRejected(tab, 'stream-part');
+        continue;
+      }
+      if (!item.player && item.elementKey) {
+        // The element now has a media file of its own: it is no longer just a player.
+        delete tab.records[recordId(tabId, playerKey(item.frameUrl, item.elementKey))];
+      }
       const id = recordId(tabId, item.key);
       const existing = tab.records[id];
       tab.records[id] = existing
@@ -233,10 +291,51 @@ export class TabStore {
           });
     }
     tab.segmentCount += segments;
+    this.nameStreams(tab);
     this.updateSegmentedPlayback(tab, now);
     this.linkThumbnails(tab);
     this.evictRecords(tab);
     tab.updatedAt = now;
+    this.changed(tabId);
+  }
+
+  /** Records detection facts for the diagnostics panel. */
+  noteDiagnostics(
+    tabId: number,
+    facts: {
+      /** A detector said hello from this origin and document. */
+      detector?: { origin: string; document: string } | null;
+      frameOrigins?: string[];
+      rejected?: Record<string, number>;
+      scanned?: { resourceBufferFull: boolean; startedLate: boolean } | null;
+    },
+  ): void {
+    const tab = this.tabs.get(tabId);
+    if (!tab) return;
+    const diagnostics = (tab.diagnostics ??= emptyDiagnostics());
+    const detector = facts.detector;
+    const documents = (diagnostics.detectorDocuments ??= []);
+    if (
+      detector &&
+      !documents.includes(detector.document) &&
+      documents.length < MAX_DETECTOR_DOCUMENTS
+    ) {
+      documents.push(detector.document);
+      diagnostics.detectorOrigins[detector.origin] =
+        (diagnostics.detectorOrigins[detector.origin] ?? 0) + 1;
+    }
+    for (const origin of facts.frameOrigins ?? []) {
+      if (diagnostics.frameOrigins.length >= MAX_FRAME_ORIGINS) break;
+      if (!diagnostics.frameOrigins.includes(origin)) diagnostics.frameOrigins.push(origin);
+    }
+    for (const [reason, count] of Object.entries(facts.rejected ?? {})) {
+      diagnostics.rejected[reason] = (diagnostics.rejected[reason] ?? 0) + count;
+    }
+    if (facts.scanned) {
+      diagnostics.lastScanAt = this.options.now();
+      diagnostics.resourceBufferFull ||= facts.scanned.resourceBufferFull;
+      diagnostics.startedLate ||= facts.scanned.startedLate;
+    }
     this.changed(tabId);
   }
 
@@ -260,8 +359,57 @@ export class TabStore {
     if (!tab || !record) return null;
     const next = update(record);
     tab.records[id] = next;
+    if (next.stream?.analysis && next.stream.analysis !== record.stream?.analysis) {
+      this.foldStreamParts(tab, next);
+    }
     this.changed(tabId);
     return next;
+  }
+
+  /**
+   * A stream found in network requests has no name of its own, while the
+   * player that plays it often has one (a lesson title, for example). When
+   * the page's Media Source players carry a single title, unnamed streams
+   * take it, so they are listed and saved under that name.
+   */
+  private nameStreams(tab: TabState): void {
+    const titles = new Set<string>();
+    for (const record of Object.values(tab.records)) {
+      if (record.player?.mediaSource && record.player.titleFromPage && record.title) {
+        titles.add(record.title);
+      }
+    }
+    if (titles.size !== 1) return;
+    const [title] = titles;
+    for (const [id, record] of Object.entries(tab.records)) {
+      if (record.category === 'stream' && record.stream && record.title == null) {
+        tab.records[id] = { ...record, title: title ?? null };
+      }
+    }
+  }
+
+  /**
+   * A master playlist names its renditions' media playlists, which players
+   * fetch as well. Once the master is analysed those playlists are parts of
+   * its stream, not streams of their own: they are removed, and later
+   * sightings are dropped.
+   */
+  private foldStreamParts(tab: TabState, master: MediaRecord): void {
+    const analysis = master.stream?.analysis;
+    if (!analysis) return;
+    const parts = (tab.streamParts ??= {});
+    for (const rendition of [...analysis.video, ...analysis.audio, ...analysis.subtitles]) {
+      // DASH renditions are representations inside the manifest, not addresses.
+      if (!/^https?:\/\//i.test(rendition.uri)) continue;
+      const key = canonicalKey(rendition.uri);
+      if (key === master.key) continue;
+      parts[key] = master.key;
+      const id = recordId(tab.tabId, key);
+      if (tab.records[id]?.category === 'stream') {
+        delete tab.records[id];
+        noteRejected(tab, 'stream-part');
+      }
+    }
   }
 
   removeTab(tabId: number): void {
@@ -375,6 +523,9 @@ export class TabStore {
         live: null,
         frameUrl: null,
         confidence: 0,
+        provider: null,
+        player: null,
+        elementKey: null,
       },
       {
         tabId: tab.tabId,

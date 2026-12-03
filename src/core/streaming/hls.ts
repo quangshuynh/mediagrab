@@ -463,6 +463,7 @@ export function planHlsMedia(
     segments: playlist.segments.map((segment) => ({
       url: segment.uri,
       byteRange: segment.byteRange,
+      ...(segment.discontinuity ? { discontinuity: true } : {}),
     })),
     duration: playlist.totalDuration,
     estimatedSize: bitrate != null ? Math.round((bitrate * playlist.totalDuration) / 8) : null,

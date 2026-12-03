@@ -3,8 +3,9 @@
 //
 // Before writing checksums it checks that each build is the shipped
 // configuration: the package version, no website access at install, and no
-// source maps.
-import { execSync } from 'node:child_process';
+// source maps. It then verifies the archives themselves, as they will be
+// published (scripts/verify-package.mjs).
+import { execFileSync, execSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -54,4 +55,10 @@ const sums = artifacts.map((file) => {
   return `${hash}  ${file.slice(OUTPUT.length + 1)}`;
 });
 writeFileSync(join(OUTPUT, 'SHA256SUMS.txt'), `${sums.join('\n')}\n`);
-console.info(`\nRelease packages in ${OUTPUT}/:\n${sums.join('\n')}`);
+console.info(`\nRelease packages in ${OUTPUT}/:\n${sums.join('\n')}\n`);
+
+try {
+  execFileSync(process.execPath, ['scripts/verify-package.mjs'], { stdio: 'inherit' });
+} catch {
+  process.exit(1);
+}

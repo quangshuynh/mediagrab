@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Classroom · Example Academy</title><link rel="stylesheet" href="/assets/site.css"></head>
+<body>
+<header><h1>Example Academy classroom</h1><p>A synthetic course page: lessons change without reloading the page, as in community and course platforms.</p></header>
+<nav id="lessons" aria-label="Lessons">
+  <a href="?lesson=1" data-lesson="1">1. Welcome</a> ·
+  <a href="?lesson=2" data-lesson="2">2. Walkthrough</a> ·
+  <a href="?lesson=3" data-lesson="3">3. Recap</a> ·
+  <a href="?lesson=4" data-lesson="4">4. Replay</a>
+</nav>
+<main><h2 id="lesson-title"></h2><div id="lesson-body"></div></main>
+<script src="/assets/mini-player.js"></script>
+<script>
+  // Media comes from the fixture "CDN" origin (port + 1), like a course platform's video host.
+  const cdn = 'http://localhost:' + (Number(location.port) + 1);
+
+  // A player component that keeps its <video> in a shadow root and only starts
+  // streaming when it has a source (lesson 4 has none: playback not started).
+  customElements.define('lesson-player', class extends HTMLElement {
+    connectedCallback() {
+      const root = this.attachShadow({ mode: 'open' });
+      const video = document.createElement('video');
+      video.controls = true;
+      video.muted = true;
+      video.width = 320;
+      video.height = 180;
+      root.append(video);
+      const source = this.getAttribute('stream');
+      if (source) MiniPlayer.playHls(video, source);
+    }
+  });
+
+  const lessons = {
+    1: {
+      title: 'Lesson 1: Welcome',
+      // The manifest address carries an access token, as signed stream URLs do.
+      html: () => `<lesson-player title="Lesson 1: Welcome" stream="${cdn}/media/hls/fmp4/master.m3u8?token=fixture-token-1"></lesson-player>`,
+    },
+    2: {
+      title: 'Lesson 2: Walkthrough',
+      // Lazy embeds keep the address in data-src until they scroll into view (never loaded here).
+      html: () => '<iframe data-src="https://www.loom.com/embed/0123456789abcdef0123456789abcdef" title="Lesson 2: Walkthrough" width="320" height="180" allowfullscreen></iframe>',
+    },
+    3: {
+      title: 'Lesson 3: Recap',
+      html: () => '<iframe data-src="https://www.youtube-nocookie.com/embed/MGtest00001" title="Lesson 3: Recap" width="320" height="180" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen></iframe>',
+    },
+    4: {
+      title: 'Lesson 4: Replay',
+      html: () => '<lesson-player title="Lesson 4: Replay"></lesson-player>',
+    },
+  };
+
+  function show(number, push) {
+    const lesson = lessons[number] || lessons[1];
+    document.getElementById('lesson-title').textContent = lesson.title;
+    document.getElementById('lesson-body').innerHTML = lesson.html();
+    document.title = lesson.title + ' · Classroom · Example Academy';
+    if (push) history.pushState({ lesson: number }, '', '?lesson=' + number);
+  }
+
+  document.getElementById('lessons').addEventListener('click', (event) => {
+    const link = event.target.closest('a[data-lesson]');
+    if (!link) return;
+    event.preventDefault();
+    show(Number(link.dataset.lesson), true);
+  });
+  window.addEventListener('popstate', () => show(Number(new URLSearchParams(location.search).get('lesson') || 1), false));
+  show(Number(new URLSearchParams(location.search).get('lesson') || 1), false);
+</script>
+</body>
+</html>

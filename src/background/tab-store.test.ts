@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { emptyCandidate, type MediaCandidate } from '../core/media/candidate';
 import { classifyCandidate, type ClassifiedMedia } from '../core/media/classify';
+import type { StreamAnalysis } from '../core/media/types';
+import { applyStreamAnalysis } from '../core/streaming/apply';
 import { MemoryPersistence, TabStore } from './tab-store';
 
 function classified(url: string, overrides: Partial<MediaCandidate> = {}): ClassifiedMedia {
@@ -233,5 +235,166 @@ describe('TabStore', () => {
     store.startPage(4, page(4));
     store.ingest(4, [classified('https://cdn.test/a.mp4')], 0);
     expect(changes).toEqual([4, 4]);
+  });
+});
+
+describe('TabStore players', () => {
+  it('replaces a player with the media file its element loads', () => {
+    const { store } = createStore();
+    store.startPage(1, page(1));
+    store.ingest(
+      1,
+      [
+        classified('https://site.test/lesson', {
+          domSource: 'video',
+          elementKey: 'm1',
+          player: { started: false, encrypted: false, mediaSource: false, audio: false },
+        }),
+      ],
+      0,
+    );
+    expect(store.records(1).map((record) => record.player?.kind)).toEqual(['element']);
+    store.ingest(
+      1,
+      [classified('https://cdn.site.test/lesson.mp4', { domSource: 'video', elementKey: 'm1' })],
+      0,
+    );
+    expect(store.records(1).map((record) => [record.url, record.player])).toEqual([
+      ['https://cdn.site.test/lesson.mp4', null],
+    ]);
+  });
+});
+
+describe('TabStore stream names', () => {
+  const stream = () => classified('https://cdn.site.test/hls/master.m3u8', { method: 'network' });
+  const mediaSourcePlayer = (elementKey: string, title: string | null) =>
+    classified(`blob:https://site1.test/${elementKey}`, {
+      domSource: 'video',
+      elementKey,
+      title,
+      player: { started: true, encrypted: false, mediaSource: true, audio: false },
+    });
+  const streamTitle = (store: TabStore) =>
+    store.records(1).find((record) => record.category === 'stream')?.title;
+
+  it('names an unnamed stream after the titled Media Source player on the page', () => {
+    const { store } = createStore();
+    store.startPage(1, page(1));
+    store.ingest(1, [stream()], 0);
+    expect(streamTitle(store)).toBeNull();
+    store.ingest(1, [mediaSourcePlayer('m1', 'Lesson 1: Welcome')], 0);
+    expect(streamTitle(store)).toBe('Lesson 1: Welcome');
+  });
+
+  it('leaves the stream unnamed when players disagree or have no title of their own', () => {
+    const { store } = createStore();
+    store.startPage(1, page(1));
+    store.ingest(1, [stream(), mediaSourcePlayer('m1', null)], 0);
+    expect(streamTitle(store)).toBeNull();
+    store.ingest(1, [mediaSourcePlayer('m2', 'Preview'), mediaSourcePlayer('m3', 'Lesson')], 0);
+    expect(streamTitle(store)).toBeNull();
+  });
+});
+
+describe('TabStore stream parts', () => {
+  const master = 'https://cdn.site.test/hls/master.m3u8?token=a';
+  const rendition = (name: string) => `https://cdn.site.test/hls/${name}/index.m3u8?token=a`;
+  const analysis = (uris: string[]): StreamAnalysis => ({
+    protocol: 'hls',
+    live: false,
+    encrypted: false,
+    encryption: null,
+    duration: 3,
+    video: uris.map((uri, index) => ({
+      id: `v${index}`,
+      type: 'video',
+      label: `${index}`,
+      uri,
+      width: null,
+      height: null,
+      bitrate: null,
+      codecs: null,
+      mime: null,
+      language: null,
+      hasMuxedAudio: true,
+      audioGroupId: null,
+      estimatedSize: null,
+      isDefault: index === 0,
+    })),
+    audio: [],
+    subtitles: [],
+  });
+
+  it('lists the rendition playlists of an analysed master once, as that stream', () => {
+    const { store } = createStore();
+    store.startPage(1, page(1));
+    store.ingest(
+      1,
+      [master, rendition('v0'), rendition('v1')].map((url) => classified(url)),
+      0,
+    );
+    expect(store.records(1)).toHaveLength(3);
+    const id = store.records(1).find((record) => record.url === master)?.id ?? '';
+    store.updateRecord(1, id, (record) =>
+      applyStreamAnalysis(record, analysis([rendition('v0'), rendition('v1')])),
+    );
+    expect(store.records(1).map((record) => record.url)).toEqual([master]);
+    // A player that switches quality later fetches the rendition again.
+    store.ingest(1, [classified(rendition('v1'), { method: 'network' })], 0);
+    expect(store.records(1).map((record) => record.url)).toEqual([master]);
+    expect(store.get(1)?.diagnostics?.rejected).toEqual({ 'stream-part': 3 });
+  });
+
+  it('keeps a media playlist analysed on its own', () => {
+    const { store } = createStore();
+    store.startPage(1, page(1));
+    store.ingest(1, [classified(rendition('v0'))], 0);
+    const [record] = store.records(1);
+    store.updateRecord(1, record?.id ?? '', (current) =>
+      applyStreamAnalysis(current, analysis([rendition('v0')])),
+    );
+    expect(store.records(1)).toHaveLength(1);
+  });
+});
+
+describe('TabStore diagnostics', () => {
+  const detector = (origin: string, document: string) => ({ detector: { origin, document } });
+
+  it('accumulates detection facts for the page and starts over on a new page', () => {
+    const { store } = createStore();
+    store.startPage(1, page(1));
+    store.noteDiagnostics(1, detector('https://site.test', 'doc-1'));
+    // The same document says hello again once it has been parsed.
+    store.noteDiagnostics(1, detector('https://site.test', 'doc-1'));
+    store.noteDiagnostics(1, detector('https://player.test', 'frame-doc'));
+    store.noteDiagnostics(1, {
+      frameOrigins: ['https://player.test', 'https://ads.test'],
+      rejected: { 'not-media': 2 },
+      scanned: { resourceBufferFull: true, startedLate: true },
+    });
+    store.noteDiagnostics(1, { rejected: { 'not-media': 1, scheme: 1 } });
+    expect(store.get(1)?.diagnostics).toEqual({
+      frameOrigins: ['https://player.test', 'https://ads.test'],
+      detectorOrigins: { 'https://site.test': 1, 'https://player.test': 1 },
+      detectorDocuments: ['doc-1', 'frame-doc'],
+      rejected: { 'not-media': 3, scheme: 1 },
+      lastScanAt: 1000,
+      resourceBufferFull: true,
+      startedLate: true,
+    });
+    store.startPage(1, page(1, 'doc-next'));
+    expect(store.get(1)?.diagnostics).toMatchObject({ rejected: {}, detectorOrigins: {} });
+  });
+
+  it('keeps the detectors of a document across its route changes', () => {
+    const { store } = createStore();
+    store.startPage(1, page(1));
+    store.noteDiagnostics(1, detector('https://player.test', 'frame-doc'));
+    store.noteDiagnostics(1, { rejected: { 'not-media': 1 } });
+    store.startPage(1, { ...page(1), pageUrl: 'https://site.test/lesson-2' }, { force: true });
+    expect(store.get(1)?.diagnostics).toMatchObject({
+      detectorOrigins: { 'https://player.test': 1 },
+      rejected: {},
+    });
   });
 });

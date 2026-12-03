@@ -1,4 +1,10 @@
-import type { DownloadStartResponse, LibraryEntry, TabStateResponse } from '../core/api';
+import type {
+  DownloadStartResponse,
+  FrameAccess,
+  LibraryEntry,
+  PageDiagnostics,
+  TabStateResponse,
+} from '../core/api';
 import { uniquePaths } from '../core/download/filename';
 import { buildDownloadPath, mediaInfoFromRecord } from '../core/download/history';
 import { createJob } from '../core/download/state';
@@ -10,12 +16,64 @@ import type { DownloadItemRequest } from '../core/messages';
 import { isRestrictedPageUrl } from '../core/security/url';
 import { isAutoDetectionAllowed, isSiteExcluded, type Settings } from '../core/settings/settings';
 import { ext, type Browser } from '../platform/browser';
-import { hostAccessFor } from '../platform/permissions';
-import type { TabStore } from './tab-store';
+import { hasOriginAccess, hostAccessFor } from '../platform/permissions';
+import { originOf } from '../core/media/status';
+import { emptyDiagnostics, type TabState, type TabStore } from './tab-store';
 
 function stripHash(url: string): string {
   const index = url.indexOf('#');
   return index === -1 ? url : url.slice(0, index);
+}
+
+const MAX_REPORTED_FRAMES = 20;
+
+/** Frame origins of the page (reported frames and embedded players) and whether MediaGrab reads them. */
+async function frameAccess(state: TabState, allSites: boolean): Promise<FrameAccess[]> {
+  const stored = state.diagnostics ?? emptyDiagnostics();
+  const pageOrigin = originOf(state.pageUrl);
+  const origins = new Set(stored.frameOrigins);
+  for (const record of Object.values(state.records)) {
+    if (record.player?.kind === 'embed') {
+      const origin = originOf(record.url);
+      if (origin) origins.add(origin);
+    }
+  }
+  origins.delete(pageOrigin ?? '');
+  const frames: FrameAccess[] = [];
+  for (const origin of [...origins].slice(0, MAX_REPORTED_FRAMES)) {
+    frames.push({
+      origin,
+      detector: (stored.detectorOrigins[origin] ?? 0) > 0,
+      access: allSites || (await hasOriginAccess(origin)),
+    });
+  }
+  return frames;
+}
+
+async function pageDiagnostics(
+  state: TabState | undefined,
+  stale: boolean,
+  allSites: boolean,
+): Promise<PageDiagnostics> {
+  if (!state || stale) {
+    return {
+      frames: [],
+      rejected: {},
+      lastScanAt: null,
+      resourceBufferFull: false,
+      startedLate: false,
+      detectorFrames: 0,
+    };
+  }
+  const stored = state.diagnostics ?? emptyDiagnostics();
+  return {
+    frames: await frameAccess(state, allSites),
+    rejected: { ...stored.rejected },
+    lastScanAt: stored.lastScanAt,
+    resourceBufferFull: stored.resourceBufferFull,
+    startedLate: stored.startedLate,
+    detectorFrames: Object.values(stored.detectorOrigins).reduce((sum, count) => sum + count, 0),
+  };
 }
 
 export async function buildTabState(
@@ -53,6 +111,7 @@ export async function buildTabState(
     segmentCount: stale ? 0 : (state?.segmentCount ?? 0),
     meta: stale ? null : (state?.meta ?? null),
     stats: stale ? null : (state?.stats ?? null),
+    diagnostics: await pageDiagnostics(state, stale, hostAccess === 'all'),
   };
 }
 

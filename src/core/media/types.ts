@@ -1,3 +1,5 @@
+import type { ProviderId } from './providers';
+
 /**
  * MediaGrab's media data model.
  *
@@ -23,6 +25,8 @@ export const DOM_SOURCES = [
   'link',
   'meta',
   'embed',
+  /** An <iframe> that embeds a video player. */
+  'iframe',
 ] as const;
 export type DomSource = (typeof DOM_SOURCES)[number];
 
@@ -39,7 +43,13 @@ export type UnsupportedCode =
   | 'segmented-playback'
   | 'unsupported-stream-format'
   | 'unsupported-manifest'
-  | 'empty-stream';
+  | 'empty-stream'
+  /** The platform offers downloads only through its own tools. */
+  | 'official-download'
+  /** A player embedded from another site whose media MediaGrab cannot see. */
+  | 'embedded-player'
+  /** A player that has not loaded any media yet. */
+  | 'player-not-started';
 
 export interface UnsupportedInfo {
   code: UnsupportedCode;
@@ -105,6 +115,27 @@ export interface StreamInfo {
   observedSegments: number;
 }
 
+/**
+ * A video or audio player whose media file is not directly visible: an
+ * embedded player frame, or a media element that plays through Media Source
+ * Extensions or has not loaded anything yet. Players are listed to explain
+ * what MediaGrab can and cannot do; they are never downloaded themselves.
+ */
+export interface PlayerDetails {
+  kind: 'embed' | 'element';
+  /** The provider's public page for the video, when the embed address names it. */
+  watchUrl: string | null;
+  videoId: string | null;
+  /** Playback has begun. Null when MediaGrab cannot tell (embedded frames). */
+  started: boolean | null;
+  /** The element uses Encrypted Media Extensions (DRM). */
+  encrypted: boolean;
+  /** The element plays through Media Source Extensions (a blob: address). */
+  mediaSource: boolean;
+  /** The title comes from the page (a label or attribute), not a generic name. */
+  titleFromPage: boolean;
+}
+
 /** Page-level metadata that a page exposes explicitly (never inferred). */
 export interface PageMeta {
   siteName: string | null;
@@ -158,4 +189,8 @@ export interface MediaRecord {
   hidden: boolean;
   /** Higher values came from more trustworthy evidence (headers > hints > extension). */
   confidence: number;
+  /** The platform that hosts or plays this media, when its address says so. */
+  provider: ProviderId | null;
+  /** Set for players (see `PlayerDetails`); null for media resources. */
+  player: PlayerDetails | null;
 }

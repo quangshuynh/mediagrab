@@ -14,18 +14,31 @@ does not do, and why.
   If a server refuses a download, MediaGrab reports the refusal.
 - **No site-specific extractors.** MediaGrab works from what pages and players
   expose in general (elements, manifests, responses). It has no per-site code
-  that reverse-engineers a site's player or API.
+  that reverse-engineers a site's player or API. Players such as YouTube,
+  Vimeo or Loom are recognised from their public addresses only (the provider
+  and the video id in the address); MediaGrab never reads a player's private
+  API, deciphers signatures or extracts streams a player does not load in the
+  open.
+- **Platforms that offer downloads only through their own tools** (YouTube,
+  Dailymotion, Facebook, TikTok, Twitch) are listed with _Official download
+  required_ and a link to those tools where one exists, never downloaded from
+  their players.
+- **Not every website is supported.** What MediaGrab does with each kind of
+  player, and how far that was checked, is in
+  [compatibility.md](compatibility.md#sites-and-players).
 - **Nothing downloads without a click.** There is no automatic downloading.
 
 ## Not in this version
 
 - **Live streams** are recognised but not recorded.
-- **Separate audio and video tracks are not joined.** Streams that keep them
-  apart are saved as two files; joining needs FFmpeg (see
-  [streaming.md](streaming.md#separate-audio-and-video)) or the planned
-  [companion app](companion.md).
-- **No format conversion, trimming or re-encoding.** Files are saved as
-  delivered (`.ts` streams stay `.ts`).
+- **Separate audio and video tracks are joined only when their formats
+  allow it**: both fragmented MP4, or both MPEG-TS with H.264 and AAC. Other
+  combinations (WebM, packed audio, mixed containers) are saved as two files
+  (see [streaming.md](streaming.md#separate-audio-and-video)).
+- **No format conversion, trimming or re-encoding.** Streams are copied into
+  MP4 without re-encoding when their codecs allow it; otherwise they are saved
+  as delivered (for example `.ts` with MP3 or AC-3 audio). See
+  [streaming.md](streaming.md#mp4-output).
 - **Multi-period DASH** and HLS streams whose initialisation segment changes
   are refused, because joining them reliably needs remuxing.
 - **Adobe HDS and Microsoft Smooth Streaming** are not supported.
@@ -43,7 +56,13 @@ does not do, and why.
   pages. Browsers do not allow extensions there.
 - **Media in cross-origin frames** is found when MediaGrab has access to the
   frame's site (automatic detection with that site allowed, or all sites);
-  on click, the browser only grants access to the top page's site.
+  on click, the browser only grants access to the top page's site. Such a
+  player is listed with _Additional site permission required_ and an _Allow_
+  button for the player's site.
+- **Frames are recognised as players** from their address (known providers)
+  or from the player features they ask for (autoplay and full screen,
+  encrypted media, picture-in-picture). Other frames are not listed as
+  players; _Diagnostics_ shows them, marked _No player found_.
 - **Network detection needs site access.** On click (`activeTab`) MediaGrab
   sees the page's elements but not requests the page made before the click.
   Starting playback after opening the popup, or allowing the site, helps.

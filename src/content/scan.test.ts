@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // @vitest-environment-options {"url": "https://site.test/articles/page.html"}
 import { beforeEach, describe, expect, it } from 'vitest';
-import { parseSrcset, scanRoot } from './scan';
+import { contentShadowRootGetter, parseSrcset, scanRoot, shadowRootsIn } from './scan';
 
 const BASE = 'https://site.test/articles/page.html';
 
@@ -169,5 +169,110 @@ describe('scanRoot', () => {
   it('reports each URL once per scan', () => {
     setBody('<video src="same.mp4"></video><a href="same.mp4">same</a>');
     expect(scan().filter((item) => item.url.endsWith('same.mp4'))).toHaveLength(1);
+  });
+});
+
+describe('shadow DOM', () => {
+  it('finds media in open shadow roots, including nested ones', () => {
+    setBody('<course-player title="Lesson 3: Pricing"></course-player>');
+    const host = document.querySelector('course-player') as HTMLElement;
+    const outer = host.attachShadow({ mode: 'open' });
+    outer.innerHTML = '<div class="frame"><inner-video></inner-video></div>';
+    const inner = (outer.querySelector('inner-video') as HTMLElement).attachShadow({
+      mode: 'open',
+    });
+    inner.innerHTML = '<video src="/media/lesson-3.mp4"></video>';
+
+    expect(shadowRootsIn(document, (element) => element.shadowRoot)).toHaveLength(2);
+    expect(scan()).toEqual([
+      expect.objectContaining({
+        url: 'https://site.test/media/lesson-3.mp4',
+        source: 'video',
+        // The <video> has no title of its own: the player component's title is used.
+        title: 'Lesson 3: Pricing',
+      }),
+    ]);
+  });
+
+  it('finds media in closed shadow roots through the content-script API', () => {
+    setBody('<locked-player></locked-player><div id="plain"></div>');
+    const closedRoots = new Map<Element, ShadowRoot>();
+    const host = document.querySelector('locked-player') as HTMLElement;
+    const root = host.attachShadow({ mode: 'closed' });
+    closedRoots.set(host, root);
+    root.innerHTML = '<audio src="/media/episode.mp3"></audio>';
+    // Closed roots on ordinary elements are not looked up (cost on large pages).
+    const plain = document.getElementById('plain') as HTMLElement;
+    const plainRoot = plain.attachShadow({ mode: 'closed' });
+    closedRoots.set(plain, plainRoot);
+    plainRoot.innerHTML = '<video src="/media/hidden.mp4"></video>';
+
+    const scope = globalThis as { chrome?: unknown };
+    const previous = scope.chrome;
+    scope.chrome = {
+      dom: { openOrClosedShadowRoot: (element: Element) => closedRoots.get(element) ?? null },
+    };
+    try {
+      expect(
+        scanRoot(document, BASE, undefined, contentShadowRootGetter()).map((i) => i.url),
+      ).toEqual(['https://site.test/media/episode.mp3']);
+      // Without the API, closed roots stay closed.
+      expect(scan()).toEqual([]);
+    } finally {
+      scope.chrome = previous;
+    }
+  });
+});
+
+describe('players', () => {
+  it('reports recognised embedded players with their frame title', () => {
+    setBody(`
+      <iframe src="https://www.youtube.com/embed/dQw4w9WgXcQ" title="Welcome to the course"
+        allow="accelerometer; autoplay; encrypted-media; picture-in-picture"></iframe>
+      <iframe src="https://player.vimeo.com/video/76979871?h=8272103f6e"></iframe>`);
+    expect(scan()).toEqual([
+      expect.objectContaining({
+        url: 'https://www.youtube.com/embed/dQw4w9WgXcQ',
+        source: 'iframe',
+        title: 'Welcome to the course',
+        player: { started: null, encrypted: false, mediaSource: false, audio: false },
+      }),
+      expect.objectContaining({ url: 'https://player.vimeo.com/video/76979871?h=8272103f6e' }),
+    ]);
+  });
+
+  it('reports unknown frames only when they ask for player features', () => {
+    setBody(`
+      <iframe src="https://video.example.test/e/42" allow="autoplay; encrypted-media"></iframe>
+      <iframe src="https://maps.example.test/embed?pb=1" allowfullscreen></iframe>
+      <iframe src="https://chat.example.test/widget" allow="microphone"></iframe>
+      <iframe srcdoc="<p>inline</p>"></iframe>`);
+    expect(scan().map((found) => found.url)).toEqual(['https://video.example.test/e/42']);
+  });
+
+  it('reports a video element without a file as a player that has not started', () => {
+    setBody('<video controls title="Lesson 2"></video><video></video><audio></audio>');
+    const found = scan();
+    expect(found).toHaveLength(1);
+    expect(found[0]).toMatchObject({
+      url: 'https://site.test/articles/page.html',
+      source: 'video',
+      title: 'Lesson 2',
+      player: { started: false, encrypted: false, mediaSource: false, audio: false },
+    });
+    expect(found[0]?.element).toMatch(/^m\d+$/);
+  });
+
+  it('keeps several players on one page apart', () => {
+    setBody('<video controls></video><video controls></video>');
+    const elements = scan().map((found) => found.element);
+    expect(new Set(elements).size).toBe(2);
+  });
+
+  it('reports a media file and no player once the element has a source', () => {
+    setBody('<video controls src="/media/lesson.mp4"></video>');
+    expect(scan()).toEqual([
+      expect.objectContaining({ url: 'https://site.test/media/lesson.mp4', player: null }),
+    ]);
   });
 });

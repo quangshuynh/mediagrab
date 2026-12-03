@@ -1,0 +1,143 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { expect, fixtureFile, sha256, test, until } from './harness';
+
+/**
+ * Delivery patterns seen on real sites: media behind extensionless or
+ * misleading addresses, streams whose players fetch rendition playlists and
+ * initialisation segments by script, and pages busy enough to hide a stream
+ * from a scan that starts late.
+ */
+
+async function savedFile(path: string): Promise<Buffer> {
+  await until(
+    () => Promise.resolve(existsSync(path) && !existsSync(`${path}.crdownload`)),
+    Boolean,
+    { what: `${path} to be saved`, timeout: 30_000 },
+  );
+  return readFileSync(path);
+}
+
+test.describe('media behind opaque addresses', () => {
+  test('lists media under the name and type the server gives, and saves it intact', async ({
+    mg,
+  }) => {
+    const page = await mg.openPage('/players/opaque.html');
+    const tabId = await mg.tabId(page);
+    const records = await mg.waitForRecords(
+      tabId,
+      (items) =>
+        items.some((record) => record.filename === 'Lesson 42.mp4') &&
+        items.some((record) => record.url.includes('4f2a9c.bin') && record.mime === 'video/mp4'),
+    );
+    // Extensionless, served as application/octet-stream, named by Content-Disposition.
+    const fetched = records.find((record) => record.filename === 'Lesson 42.mp4');
+    expect(fetched).toMatchObject({ category: 'video', capability: 'direct', container: 'mp4' });
+    // A ".bin" address served as video/mp4. The element reads it in ranges (HTTP 206),
+    // which must not turn it into streaming segments.
+    const delivered = records.filter((record) => record.url.includes('4f2a9c.bin'));
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0]).toMatchObject({ category: 'video', capability: 'direct' });
+    expect(delivered[0]?.filename).toMatch(/\.mp4$/);
+
+    if (!fetched) throw new Error('missing fetched media');
+    await mg.download([fetched]);
+    const [job] = await mg.waitForJobs((jobs) => jobs[0]?.state === 'completed', 30_000);
+    expect(job?.finalPath).toMatch(/Lesson 42\.mp4$/);
+    expect(sha256(await savedFile(job?.finalPath ?? ''))).toBe(
+      sha256(fixtureFile('media/video/sample.mp4')),
+    );
+  });
+});
+
+test.describe('streams played by script', () => {
+  test('lists a stream once, without its rendition playlists or initialisation segments', async ({
+    mg,
+  }) => {
+    const page = await mg.openPage('/players/heavy-stream.html');
+    const tabId = await mg.tabId(page);
+    // The player fetches the master, both rendition playlists and their segments.
+    const records = await mg.waitForRecords(
+      tabId,
+      (items) => items.filter((record) => record.category === 'stream').length >= 3,
+    );
+    const master = records.find((record) => record.url.endsWith('/hls/fmp4/master.m3u8'));
+    if (!master) throw new Error('missing master playlist');
+    await until(
+      () => mg.tabState(tabId),
+      (state) => state.segmentCount >= 4,
+      { what: 'segments to be counted' },
+    );
+
+    await mg.send({ type: 'stream/analyze', tabId, mediaId: master.id });
+    const state = await until(
+      () => mg.tabState(tabId),
+      (value) =>
+        value.records.find((record) => record.id === master.id)?.stream?.state === 'ready' &&
+        value.records.filter((record) => record.category === 'stream').length === 1,
+      { what: 'rendition playlists to fold into the master' },
+    );
+    expect(state.records.find((record) => record.category === 'stream')?.id).toBe(master.id);
+    expect(state.records.some((record) => /init_\d\.mp4/.test(record.url))).toBe(false);
+    expect(state.records.some((record) => record.url.endsWith('.m4s'))).toBe(false);
+    expect(state.diagnostics.rejected['stream-part']).toBeGreaterThanOrEqual(2);
+  });
+});
+
+test.describe('toolbar-only access on a busy page', () => {
+  test.use({ build: 'standard' });
+
+  test('reads and saves a stream from a video CDN without site access', async ({ mg }) => {
+    // The CDN allows any site to read its files, but only without cookies
+    // (Access-Control-Allow-Origin: *), like many video CDNs.
+    const page = await mg.openPage('/players/classroom.html');
+    await page.waitForFunction(
+      () => document.querySelector<HTMLElement>('lesson-player')?.shadowRoot != null,
+    );
+    await mg.triggerAction(page);
+    const tabId = await mg.tabId(page);
+    const records = await mg.waitForRecords(tabId, (items) =>
+      items.some((record) => record.url.includes('/hls/fmp4/master.m3u8')),
+    );
+    const master = records.find((record) => record.url.includes('/hls/fmp4/master.m3u8'));
+    if (!master) throw new Error('missing master playlist');
+    await mg.send({ type: 'stream/analyze', tabId, mediaId: master.id });
+    const analysed = await mg.waitForRecords(tabId, (items) => {
+      const state = items.find((record) => record.id === master.id)?.stream?.state;
+      return state === 'ready' || state === 'failed';
+    });
+    const stream = analysed.find((record) => record.id === master.id);
+    expect(stream?.stream).toMatchObject({ state: 'ready', error: null });
+
+    if (!stream) throw new Error('stream disappeared');
+    await mg.download([stream]);
+    const [job] = await mg.waitForJobs(
+      (jobs) => jobs[0]?.state === 'completed' || jobs[0]?.state === 'failed',
+      60_000,
+    );
+    expect(job?.error ?? null).toBeNull();
+    expect(job?.state).toBe('completed');
+    expect(job?.stream?.outputs.map((output) => output.role)).toEqual(['muxed']);
+  });
+
+  test('reports that the stream may have been missed and how to find it', async ({ mg }) => {
+    const page = await mg.openPage('/players/heavy-stream.html');
+    // The player has loaded its stream before the user clicks the toolbar button.
+    await page.waitForFunction(() => (document.querySelector('video')?.readyState ?? 0) >= 1);
+    await mg.triggerAction(page);
+    const tabId = await mg.tabId(page);
+    const state = await until(
+      () => mg.tabState(tabId),
+      (value) =>
+        value.scanned &&
+        value.diagnostics.lastScanAt != null &&
+        value.records.some((record) => record.player?.kind === 'element'),
+      { what: 'the late scan' },
+    );
+    expect(state.diagnostics).toMatchObject({ resourceBufferFull: true, startedLate: true });
+    expect(state.records.some((record) => record.category === 'stream')).toBe(false);
+    expect(state.records.find((record) => record.player)?.player).toMatchObject({
+      kind: 'element',
+      mediaSource: true,
+    });
+  });
+});

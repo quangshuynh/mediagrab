@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Course overview · Example Academy</title><link rel="stylesheet" href="/assets/site.css"></head>
+<body>
+<header><h1>Course overview</h1><p>A synthetic page with several players side by side: a file, a stream, two embedded players and a player that has not started.</p></header>
+<main>
+<section><h2>Introduction</h2>
+<video controls muted width="320" title="Introduction" src="/media/video/sample.mp4"></video></section>
+<section><h2>Course stream</h2>
+<course-player title="Course stream" data-stream="/media/hls/fmp4/master.m3u8"></course-player></section>
+<section><h2>Walkthrough</h2>
+<!-- Lazy embeds keep their address in data-src (never loaded here). -->
+<iframe data-src="https://www.loom.com/embed/fedcba9876543210fedcba9876543210" title="Walkthrough on Loom" width="320" height="180" allowfullscreen></iframe></section>
+<section><h2>Recap</h2>
+<iframe data-src="https://www.youtube-nocookie.com/embed/MGtest00002" title="Recap on YouTube" width="320" height="180" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen></iframe></section>
+<section><h2>Replay</h2>
+<course-player title="Replay"></course-player></section>
+</main>
+<script src="/assets/mini-player.js"></script>
+<script>
+  // Streams come from the fixture "CDN" origin (port + 1).
+  const cdn = 'http://localhost:' + (Number(location.port) + 1);
+
+  // A player component that keeps its <video> in a shadow root and streams
+  // only when it has a source: the second one never starts.
+  customElements.define('course-player', class extends HTMLElement {
+    connectedCallback() {
+      const root = this.attachShadow({ mode: 'open' });
+      const video = document.createElement('video');
+      video.controls = true;
+      video.muted = true;
+      video.width = 320;
+      video.height = 180;
+      root.append(video);
+      const stream = this.dataset.stream;
+      if (stream) MiniPlayer.playHls(video, cdn + stream);
+    }
+  });
+</script>
+</body>
+</html>

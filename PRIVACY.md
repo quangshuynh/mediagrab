@@ -15,7 +15,15 @@ is on a site you allowed for automatic detection. On a page it reads:
 
 - media elements and their attributes: `<video>`, `<audio>`, `<source>`,
   `<img>` (including `srcset` and common lazy-loading attributes), `<picture>`,
-  `<track>`, `<embed>`, `<object>`, and links that point to media files;
+  `<track>`, `<embed>`, `<object>`, and links that point to media files,
+  including elements inside web components (shadow DOM);
+- the state of media players: whether they are playing, their duration and
+  size, and whether they use Media Source or encrypted media, to tell you
+  what each player allows;
+- the addresses of embedded frames (`<iframe>` `src` or `data-src`) and their
+  `title` and `allow` attributes, to recognise players such as YouTube, Vimeo,
+  Loom or Wistia from the provider and video id in the address. MediaGrab
+  never contacts the provider to do this;
 - the page title and metadata that helps describe and attribute the media:
   Open Graph video, audio, title, image and site name tags; `author`,
   `publisher` and licence `<meta>` tags and `rel="license"` links; and the
@@ -67,10 +75,14 @@ addresses the page itself uses:
 - the segments and manifests of an HLS or DASH stream you download, and the
   manifest of a stream shown in the popup (to list its qualities). These
   requests go to the stream's own server, and the browser attaches the cookies
-  it would attach for the page's player. MediaGrab never reads or stores those
-  cookies;
+  it would attach for the page's player. When the server accepts the request
+  only without cookies (as many video CDNs do), MediaGrab repeats it without
+  them and sends later requests to that server without them too. MediaGrab
+  never reads or stores those cookies;
 - preview images of detected media, if _Show thumbnails_ is on, and the media
-  you choose to preview.
+  you choose to preview. For YouTube videos this is the video's public
+  thumbnail on YouTube's image server (`i.ytimg.com`), the image YouTube's
+  own player shows, requested without a referrer.
 
 ## Permissions
 
@@ -106,6 +118,13 @@ memory only and is never added to history or the inventory.
 Settings exports and inventory exports (CSV, JSON, Markdown) are files you save
 yourself; MediaGrab does not send them anywhere. Inventory exports contain the
 redacted source links and the attribution you recorded.
+
+The diagnostics report (_Diagnostics → Copy report_ or _Save report_) is made
+for sharing in a bug report. It contains MediaGrab's version, the browser's
+name and major version, the origin (scheme, host and port) of the page and of
+its embedded frames, statuses, counts and the time of the last scan. It never
+contains page or media paths, query strings, titles, file names, cookies or
+other page content. MediaGrab does not send it anywhere.
 
 ## Changes
 

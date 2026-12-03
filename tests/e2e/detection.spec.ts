@@ -1,4 +1,4 @@
-import { expect, SITE, test } from './harness';
+import { expect, SITE, test, until } from './harness';
 
 /** Automatic detection on sites the extension may access (e2e build: fixture origins only). */
 test.describe('automatic detection', () => {
@@ -122,7 +122,12 @@ test.describe('automatic detection', () => {
     const page = await mg.openPage('/creator.html');
     const tabId = await mg.tabId(page);
     await mg.waitForRecords(tabId, (items) => items.length >= 1);
-    const state = await mg.tabState(tabId);
+    // Media can be found before the page's metadata has been parsed.
+    const state = await until(
+      () => mg.tabState(tabId),
+      (value) => value.meta?.siteName != null,
+      { what: 'page metadata' },
+    );
     expect(state.meta).toEqual({
       siteName: 'MediaGrab Fixtures',
       author: 'MediaGrab Test Studio',

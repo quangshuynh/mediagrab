@@ -6,18 +6,29 @@ import { canonicalKey } from './canonical';
 import {
   extensionForMime,
   extensionFromUrl,
+  extensionOfFilename,
   filenameFromContentDisposition,
   isGenericMime,
+  isOpaqueExtension,
   lookupExtension,
   lookupMime,
   normalizeMime,
   type FormatCategory,
 } from './formats';
+import {
+  providerFromEmbedUrl,
+  providerFromMediaUrl,
+  providerFromPageUrl,
+  providerThumbnail,
+  type ProviderId,
+  type ProviderInfo,
+} from './providers';
 import type {
   Capability,
   DetectionMethod,
   DomSource,
   MediaCategory,
+  PlayerDetails,
   QualityVariant,
   StreamInfo,
   StreamProtocol,
@@ -53,6 +64,10 @@ export interface ClassifiedMedia {
   frameUrl: string | null;
   /** 3 = response header, 2 = type attribute, 1 = file extension, 0 = element kind. */
   confidence: number;
+  provider: ProviderId | null;
+  player: PlayerDetails | null;
+  /** The media element this came from, within its document. */
+  elementKey: string | null;
 }
 
 export type ClassificationResult =
@@ -61,10 +76,34 @@ export type ClassificationResult =
 export interface ClassifyOptions {
   /** Longest data: URL (in characters) that is offered for download. */
   maxDataUrlLength?: number;
+  /**
+   * Address of the document the observation came from (the frame, or the top
+   * page). A player on a provider's own page (a YouTube watch page) belongs to
+   * that provider.
+   */
+  documentUrl?: string | null;
+  /** Title of that document: on a provider's page for one video, the video's title. */
+  documentTitle?: string | null;
 }
 
 const DEFAULT_MAX_DATA_URL_LENGTH = 2_000_000;
 const RANGE_QUERY = /[?&](range|bytes|byterange)=/i;
+/**
+ * Initialisation segments of fragmented MP4 streams ("init.mp4", "init_0.mp4",
+ * "video-init.m4a", "init-stream1.mp4"): a header that players fetch before
+ * the stream's fragments, never a video of its own.
+ */
+const INIT_SEGMENT_NAME =
+  /(?:^|[-_.])init(?:ialization)?(?:[-_.]?(?:stream)?\d+)?\.(?:mp4|m4v|m4a|cmfv|cmfa)$/i;
+
+function isInitSegmentName(url: string): boolean {
+  try {
+    const path = new URL(url).pathname;
+    return INIT_SEGMENT_NAME.test(path.slice(path.lastIndexOf('/') + 1));
+  } catch {
+    return false;
+  }
+}
 
 export const UNSUPPORTED_MESSAGES: Record<UnsupportedInfo['code'], string> = {
   'blob-url':
@@ -80,7 +119,32 @@ export const UNSUPPORTED_MESSAGES: Record<UnsupportedInfo['code'], string> = {
     'This streaming format (Adobe HDS or Microsoft Smooth Streaming) is not supported.',
   'unsupported-manifest': 'The stream manifest uses features MediaGrab does not support.',
   'empty-stream': 'The stream manifest does not list any downloadable media.',
+  'official-download':
+    "This platform does not make its videos available as files to other apps. If the video is yours, download it with the platform's own tools.",
+  'embedded-player':
+    'This video plays in a player embedded from another site. MediaGrab can save it only if that player loads an unencrypted file or stream that MediaGrab is allowed to see.',
+  'player-not-started': 'The player has not loaded any media yet. Start playback, then scan again.',
 };
+
+/** Media hosts whose files are available only through the platform's own tools. */
+const OFFICIAL_ONLY_MEDIA_HOSTS = /(^|\.)googlevideo\.com$/i;
+
+function isOfficialOnlyMedia(url: string): boolean {
+  try {
+    return OFFICIAL_ONLY_MEDIA_HOSTS.test(new URL(url).hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Identity of a player record. Element players are keyed by their element, so
+ * a player that replaces its Media Source address (on seeking or quality
+ * changes) stays one record; embedded players by their address.
+ */
+export function playerKey(frameUrl: string | null, elementKey: string): string {
+  return `player:${frameUrl ? canonicalKey(frameUrl) : 'top'}#${elementKey}`;
+}
 
 export function unsupported(code: UnsupportedInfo['code']): UnsupportedInfo {
   return { code, message: UNSUPPORTED_MESSAGES[code] };
@@ -106,6 +170,9 @@ export function classifyCandidate(
 ): ClassificationResult {
   const scheme = classifyScheme(candidate.url);
   if (scheme === 'rejected') return { kind: 'ignore', reason: 'scheme' };
+  if (candidate.player) {
+    return classifyPlayer(candidate, options.documentUrl ?? null, options.documentTitle ?? null);
+  }
   if (scheme === 'blob') return classifyBlob(candidate);
   if (scheme === 'data-media') {
     return classifyDataUrl(candidate, options.maxDataUrlLength ?? DEFAULT_MAX_DATA_URL_LENGTH);
@@ -131,6 +198,80 @@ function classifyBlob(candidate: MediaCandidate): ClassificationResult {
   };
 }
 
+/**
+ * The title of a provider's page for one video (a YouTube watch or Shorts
+ * page, a Vimeo video page) is the video's title, followed by the provider's
+ * name ("Me at the zoo - YouTube") and sometimes preceded by a count of
+ * unread notifications ("(3) ").
+ */
+function providerPageTitle(documentTitle: string | null, provider: ProviderInfo): string | null {
+  if (!documentTitle || !provider.videoId) return null;
+  const name = provider.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // "Title - YouTube", "Title | Loom", "Title on Vimeo" (hyphen, en or em dash, bar, dot, colon).
+  const suffix = new RegExp(`\\s*(?:[-\\u2013\\u2014|\\u00b7:]|\\bon)\\s*${name}\\s*$`, 'i');
+  const title = cleanText(documentTitle.replace(/^\(\d+\+?\)\s*/, '').replace(suffix, ''), 200);
+  return title && title.toLowerCase() !== provider.name.toLowerCase() ? title : null;
+}
+
+function classifyPlayer(
+  candidate: MediaCandidate,
+  documentUrl: string | null,
+  documentTitle: string | null,
+): ClassificationResult {
+  const player = candidate.player;
+  if (!player) return { kind: 'ignore', reason: 'not-a-player' };
+  const embed = candidate.domSource === 'iframe';
+  if (embed && classifyScheme(candidate.url) !== 'http')
+    return { kind: 'ignore', reason: 'scheme' };
+  if (!embed && !candidate.elementKey) return { kind: 'ignore', reason: 'player-without-element' };
+  const provider: ProviderInfo | null = embed
+    ? providerFromEmbedUrl(candidate.url)
+    : documentUrl
+      ? providerFromPageUrl(documentUrl)
+      : null;
+  const category: MediaCategory = player.audio ? 'audio' : 'video';
+  let reason: UnsupportedInfo['code'];
+  if (player.encrypted) reason = 'encrypted';
+  else if (provider?.policy === 'official') reason = 'official-download';
+  else if (embed) reason = 'embedded-player';
+  else if (player.mediaSource) reason = 'blob-url';
+  else reason = 'player-not-started';
+  const base = baseResult(candidate, candidate.url);
+  const pageTitle = !embed && provider ? providerPageTitle(documentTitle, provider) : null;
+  const fallbackTitle = provider
+    ? `${provider.name} ${category}`
+    : player.mediaSource
+      ? category === 'audio'
+        ? 'Streaming audio'
+        : 'Streaming video'
+      : category === 'audio'
+        ? 'Audio player'
+        : 'Video player';
+  return {
+    ...base,
+    key: embed
+      ? `player:embed:${canonicalKey(candidate.url)}`
+      : playerKey(candidate.frameUrl, candidate.elementKey ?? ''),
+    category,
+    capability: 'none',
+    unsupported: unsupported(reason),
+    title: base.title ?? pageTitle ?? fallbackTitle,
+    filename: category,
+    thumbnailUrl: base.thumbnailUrl ?? (provider ? providerThumbnail(provider) : null),
+    provider: provider?.id ?? null,
+    player: {
+      kind: embed ? 'embed' : 'element',
+      watchUrl: provider?.watchUrl ?? null,
+      videoId: provider?.videoId ?? null,
+      started: embed ? null : player.started,
+      encrypted: player.encrypted,
+      mediaSource: player.mediaSource,
+      titleFromPage: base.title != null || pageTitle != null,
+    },
+    confidence: 0,
+  };
+}
+
 function classifyDataUrl(candidate: MediaCandidate, maxLength: number): ClassificationResult {
   const { mime } = normalizeMime(/^data:([^;,]*)/i.exec(candidate.url)?.[1] ?? null);
   const info = mime ? lookupMime(mime) : null;
@@ -152,11 +293,16 @@ function classifyDataUrl(candidate: MediaCandidate, maxLength: number): Classifi
 }
 
 function classifyHttp(candidate: MediaCandidate): ClassificationResult {
+  if (isOfficialOnlyMedia(candidate.url)) {
+    // YouTube's media servers: never offered. The page's player explains the
+    // official download options instead.
+    return { kind: 'ignore', reason: 'official-platform' };
+  }
   const best = pickPrimaryVariant(candidate);
   const url = best?.url ?? candidate.url;
   const dispositionName = filenameFromContentDisposition(candidate.contentDisposition);
   const extension =
-    (dispositionName ? extensionOfName(dispositionName) : null) ?? extensionFromUrl(url);
+    (dispositionName ? extensionOfFilename(dispositionName) : null) ?? extensionFromUrl(url);
   const extensionInfo = extension ? lookupExtension(extension) : null;
   const { mime: hintedMime, codecs } = normalizeMime(candidate.mimeHint);
   const specificMime = hintedMime && !isGenericMime(hintedMime) ? hintedMime : null;
@@ -215,14 +361,16 @@ function classifyHttp(candidate: MediaCandidate): ClassificationResult {
     category = 'subtitle';
   }
 
+  // Streaming players fetch fragments from script; media elements load whole files.
   const scriptFetched =
-    candidate.method === 'network' &&
+    (candidate.method === 'network' || candidate.method === 'resource-timing') &&
+    candidate.requestType != null &&
     candidate.requestType !== 'media' &&
     candidate.requestType !== 'object';
   if (
     (category === 'video' || category === 'audio') &&
     scriptFetched &&
-    (candidate.partialResponse || RANGE_QUERY.test(url))
+    (candidate.partialResponse || RANGE_QUERY.test(url) || isInitSegmentName(url))
   ) {
     return { kind: 'segment', url };
   }
@@ -304,6 +452,9 @@ function baseResult(candidate: MediaCandidate, url: string): ClassifiedMedia {
     live: null,
     frameUrl: candidate.frameUrl,
     confidence: 0,
+    provider: providerFromMediaUrl(url),
+    player: null,
+    elementKey: candidate.elementKey,
   };
 }
 
@@ -315,13 +466,6 @@ function safeMediaUrl(url: string | null): string | null {
   if (!url) return null;
   const scheme = classifyScheme(url);
   return scheme === 'http' || scheme === 'data-media' ? url : null;
-}
-
-function extensionOfName(name: string): string | null {
-  const dot = name.lastIndexOf('.');
-  if (dot <= 0) return null;
-  const extension = name.slice(dot + 1).toLowerCase();
-  return /^[a-z0-9]{1,5}$/.test(extension) ? extension : null;
 }
 
 function deriveFilename(
@@ -347,7 +491,7 @@ function deriveFilename(
     }
   }
   if (!name) name = category;
-  const ownExtension = extensionOfName(name);
+  const ownExtension = extensionOfFilename(name);
   const ownInfo = ownExtension ? lookupExtension(ownExtension) : null;
   const mimeExtension = mime ? extensionForMime(mime) : null;
   if (
@@ -355,7 +499,10 @@ function deriveFilename(
     mimeExtension &&
     mimeExtension !== ownExtension
   ) {
-    return `${name}.${mimeExtension}`;
+    // "4f2a9c.bin" or "stream.php" become "4f2a9c.mp4" / "stream.mp3"; other dots
+    // ("Lesson 1.2") are part of the name and are kept.
+    const stem = isOpaqueExtension(ownExtension) ? name.slice(0, name.lastIndexOf('.')) : name;
+    return `${stem || category}.${mimeExtension}`;
   }
   return name;
 }
