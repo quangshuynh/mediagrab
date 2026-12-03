@@ -67,6 +67,8 @@ export interface StoredDiagnostics {
   frameOrigins: string[];
   /** Origin -> documents of that origin with an accepted detector. */
   detectorOrigins: Record<string, number>;
+  /** Documents counted in detectorOrigins (each document says hello more than once). */
+  detectorDocuments: string[];
   rejected: Record<string, number>;
   lastScanAt: number | null;
   resourceBufferFull: boolean;
@@ -74,11 +76,13 @@ export interface StoredDiagnostics {
 }
 
 const MAX_FRAME_ORIGINS = 50;
+const MAX_DETECTOR_DOCUMENTS = 200;
 
 export function emptyDiagnostics(): StoredDiagnostics {
   return {
     frameOrigins: [],
     detectorOrigins: {},
+    detectorDocuments: [],
     rejected: {},
     lastScanAt: null,
     resourceBufferFull: false,
@@ -195,7 +199,16 @@ export class TabStore {
       updatedAt: this.options.now(),
       routeCounter,
       stats: null,
-      diagnostics: emptyDiagnostics(),
+      diagnostics: {
+        ...emptyDiagnostics(),
+        // A route change keeps the document and its frames, and their detectors.
+        ...(existing && sameDocument && existing.diagnostics
+          ? {
+              detectorOrigins: existing.diagnostics.detectorOrigins,
+              detectorDocuments: existing.diagnostics.detectorDocuments ?? [],
+            }
+          : {}),
+      },
       previousRouteKeys:
         existing && sameDocument
           ? Object.fromEntries(
@@ -275,7 +288,8 @@ export class TabStore {
   noteDiagnostics(
     tabId: number,
     facts: {
-      detectorOrigin?: string | null;
+      /** A detector said hello from this origin and document. */
+      detector?: { origin: string; document: string } | null;
       frameOrigins?: string[];
       rejected?: Record<string, number>;
       scanned?: { resourceBufferFull: boolean; startedLate: boolean } | null;
@@ -284,9 +298,16 @@ export class TabStore {
     const tab = this.tabs.get(tabId);
     if (!tab) return;
     const diagnostics = (tab.diagnostics ??= emptyDiagnostics());
-    if (facts.detectorOrigin) {
-      diagnostics.detectorOrigins[facts.detectorOrigin] =
-        (diagnostics.detectorOrigins[facts.detectorOrigin] ?? 0) + 1;
+    const detector = facts.detector;
+    const documents = (diagnostics.detectorDocuments ??= []);
+    if (
+      detector &&
+      !documents.includes(detector.document) &&
+      documents.length < MAX_DETECTOR_DOCUMENTS
+    ) {
+      documents.push(detector.document);
+      diagnostics.detectorOrigins[detector.origin] =
+        (diagnostics.detectorOrigins[detector.origin] ?? 0) + 1;
     }
     for (const origin of facts.frameOrigins ?? []) {
       if (diagnostics.frameOrigins.length >= MAX_FRAME_ORIGINS) break;

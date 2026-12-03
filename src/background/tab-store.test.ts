@@ -264,11 +264,15 @@ describe('TabStore players', () => {
 });
 
 describe('TabStore diagnostics', () => {
+  const detector = (origin: string, document: string) => ({ detector: { origin, document } });
+
   it('accumulates detection facts for the page and starts over on a new page', () => {
     const { store } = createStore();
     store.startPage(1, page(1));
-    store.noteDiagnostics(1, { detectorOrigin: 'https://site.test' });
-    store.noteDiagnostics(1, { detectorOrigin: 'https://player.test' });
+    store.noteDiagnostics(1, detector('https://site.test', 'doc-1'));
+    // The same document says hello again once it has been parsed.
+    store.noteDiagnostics(1, detector('https://site.test', 'doc-1'));
+    store.noteDiagnostics(1, detector('https://player.test', 'frame-doc'));
     store.noteDiagnostics(1, {
       frameOrigins: ['https://player.test', 'https://ads.test'],
       rejected: { 'not-media': 2 },
@@ -278,12 +282,25 @@ describe('TabStore diagnostics', () => {
     expect(store.get(1)?.diagnostics).toEqual({
       frameOrigins: ['https://player.test', 'https://ads.test'],
       detectorOrigins: { 'https://site.test': 1, 'https://player.test': 1 },
+      detectorDocuments: ['doc-1', 'frame-doc'],
       rejected: { 'not-media': 3, scheme: 1 },
       lastScanAt: 1000,
       resourceBufferFull: true,
       startedLate: true,
     });
     store.startPage(1, page(1, 'doc-next'));
-    expect(store.get(1)?.diagnostics?.rejected).toEqual({});
+    expect(store.get(1)?.diagnostics).toMatchObject({ rejected: {}, detectorOrigins: {} });
+  });
+
+  it('keeps the detectors of a document across its route changes', () => {
+    const { store } = createStore();
+    store.startPage(1, page(1));
+    store.noteDiagnostics(1, detector('https://player.test', 'frame-doc'));
+    store.noteDiagnostics(1, { rejected: { 'not-media': 1 } });
+    store.startPage(1, { ...page(1), pageUrl: 'https://site.test/lesson-2' }, { force: true });
+    expect(store.get(1)?.diagnostics).toMatchObject({
+      detectorOrigins: { 'https://player.test': 1 },
+      rejected: {},
+    });
   });
 });

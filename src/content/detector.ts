@@ -138,17 +138,18 @@ class Detector implements DetectorHandle {
     // Observe resource timing before anything else: the browser hands entries past
     // its buffer limit only to observers that already exist.
     this.observeResources();
+    // The hello carries page metadata only once the document has been parsed.
+    const parsedAtHello = document.readyState !== 'loading';
     const response = await this.hello(false);
     if (!response?.active || this.stopped) {
       this.stop();
       return;
     }
-    if (document.readyState === 'loading') {
-      await domReady();
-      if (this.stopped) return;
-      // The title and page metadata have been parsed by now.
-      void this.hello(false);
-    }
+    await domReady();
+    if (this.stopped) return;
+    // Parsing often finishes while the first hello is answered: send the title and
+    // metadata whenever that hello went out without them.
+    if (!parsedAtHello && this.isTop) void this.hello(false);
     this.observeMutations();
     this.listen();
     this.fullScan();

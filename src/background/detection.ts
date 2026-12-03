@@ -115,7 +115,14 @@ export class DetectionService {
         incognito,
       });
     }
-    this.store.noteDiagnostics(tabId, { detectorOrigin });
+    if (detectorOrigin) {
+      this.store.noteDiagnostics(tabId, {
+        detector: {
+          origin: detectorOrigin,
+          document: sender.documentId ?? `frame:${sender.frameId ?? 0}`,
+        },
+      });
+    }
     return { active: true };
   }
 
