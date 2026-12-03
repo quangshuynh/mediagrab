@@ -62,8 +62,10 @@ settings.
    you used a new folder, remove the old card and load the new folder).
 
 Settings, history and the media inventory are kept when you reload the same
-folder. Loading a different folder installs a separate copy with its own
-data.
+folder (the release package test checks this on every change: it installs
+the package in a clean profile, changes settings, saves a file, updates the
+extension in place and checks that all of it is still there). Loading a
+different folder installs a separate copy with its own data.
 
 ## Removing
 

@@ -1,5 +1,44 @@
 # Troubleshooting
 
+## What the status at the top of the popup means
+
+The popup sums up the page in one status, and each player it lists has its
+own. _Diagnostics_ in the popup shows the details.
+
+| Status                              | Meaning                                                                                        | What to do                                                                                                                                             |
+| ----------------------------------- | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| No media detected                   | The scan found no media or player.                                                             | See [MediaGrab finds nothing on a page](#mediagrab-finds-nothing-on-a-page).                                                                           |
+| Video player detected               | A player was found, but nothing it plays could be identified yet.                              | Start playback, then scan again.                                                                                                                       |
+| Additional site permission required | A player is embedded from another site (Loom, Vimeo, Wistia...), and MediaGrab cannot read it. | Click _Allow_ for that site and confirm the browser's prompt. MediaGrab then scans the player.                                                         |
+| Playback has not started            | The player has not loaded any media yet.                                                       | Press play, then _Scan again_.                                                                                                                         |
+| Stream detected                     | MediaGrab found an HLS or DASH stream it can save.                                             | Choose a quality and download.                                                                                                                         |
+| Media source unavailable            | The player streams through Media Source Extensions and MediaGrab cannot see the stream.        | Start playback, then scan again. If no stream is listed, choose _Detect automatically here_ and reload the page, so the stream is seen from the start. |
+| Official download required          | The platform allows downloads only through its own tools (YouTube, for example).               | Use the link in the popup. For YouTube videos you uploaded, use YouTube Studio.                                                                        |
+| Protected media unsupported         | The media is encrypted or protected with DRM.                                                  | Nothing: MediaGrab does not download protected media.                                                                                                  |
+
+## YouTube videos
+
+YouTube allows downloading only through its own tools, so MediaGrab lists
+YouTube videos (on watch pages, Shorts and embeds, with title, thumbnail and
+duration) without downloading them. If you uploaded the video, download it
+from YouTube Studio: see
+[Download YouTube videos that you've uploaded](https://support.google.com/youtube/answer/56100).
+The popup links to both.
+
+## Course lessons (Skool and similar platforms)
+
+- **Native lesson videos** are usually HLS streams. Open the lesson, press
+  play, then click MediaGrab. The stream is listed with the lesson's title
+  when the page shows it. To have lessons detected as you move between them,
+  choose _Detect automatically here_ once for the course site.
+- **Lessons with an embedded player** show the provider. YouTube lessons need
+  YouTube's own tools. For Loom, Vimeo and Wistia lessons, click _Allow_ next
+  to the player, so MediaGrab may read the player's frame; what the player
+  then loads is listed if it is not encrypted. Whether the video may be
+  downloaded is the owner's choice.
+- MediaGrab only sees what your browser loads for the lesson you have open.
+  It never bypasses sign-in, memberships or signed links.
+
 ## MediaGrab finds nothing on a page
 
 - **Click the button again after the page has finished loading.** Players
@@ -17,6 +56,11 @@
 - **Check site rules.** Sites under _Never scan these sites_ are never scanned,
   not even on click. With _Where to detect automatically_ set to _Only the
   sites listed below_, other sites are only scanned on click.
+- **Open Diagnostics.** It shows whether the detector ran, which embedded
+  frames MediaGrab can read, what was filtered out and why, and what to try
+  next. A frame marked _No player found_ usually holds no video (sign-in,
+  comments, advertisements); if the video plays inside it anyway, _Allow_
+  lets MediaGrab look.
 
 ## An item says it cannot be downloaded
 
@@ -56,18 +100,21 @@ default). Turn on _Ask where to save each file_ to choose each time. The
 browser's own setting "Ask where to save each file before downloading" also
 applies.
 
-## A stream downloaded as two files
+## A stream was saved as `.ts` or as two files
 
-Some HLS and DASH streams keep video and audio in separate tracks. MediaGrab
-saves them as two files (the popup says so before you download). Joining them
-requires FFmpeg, for example:
+MediaGrab saves streams as one MP4 file, with video and audio joined, when
+MP4 can hold their codecs: H.264 and AAC in MPEG-TS, or any fragmented MP4
+tracks. Otherwise it keeps the original files rather than produce a broken
+MP4 (the popup says so before you download): a transport stream with other
+codecs stays `.ts`, and video and audio in different formats stay separate.
+FFmpeg can join or convert them, for example:
 
 ```sh
 ffmpeg -i "Title.mp4" -i "Title (audio).m4a" -c copy "Title (joined).mp4"
 ```
 
-An optional companion app that does this from MediaGrab is planned
-([companion.md](companion.md)).
+[companion.md](companion.md) explains why MediaGrab has no FFmpeg companion
+app for now. Details: [streaming.md](streaming.md#mp4-output).
 
 ## Automatic detection stopped working on a site
 
@@ -93,5 +140,7 @@ extension starts completely fresh.
 
 Open an issue with the bug report form. Mention the browser and version,
 MediaGrab's version (on the extensions page), the steps, and a public page
-or minimal HTML file that shows the problem. Do not post private or signed
-links.
+or minimal HTML file that shows the problem. Attach the diagnostics report
+(_Diagnostics → Copy report_): it contains statuses, counts and site origins
+only, never page addresses, titles or file names. Do not post private or
+signed links, or anything from a course or membership you belong to.
