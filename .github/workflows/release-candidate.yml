@@ -1,0 +1,75 @@
+name: Release candidate
+
+# Run by hand (Actions → Release candidate → Run workflow) on the branch or
+# commit to be released. It runs every check the release workflow runs and
+# keeps the packages and release notes as a workflow artifact for manual
+# testing. It creates no tag and publishes nothing.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  candidate:
+    name: Build and test a release candidate
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - name: Version and release notes
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          node scripts/release-notes.mjs "$version" > release-notes.md
+      - run: npm run check
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+      - name: End-to-end tests
+        run: npm run test:e2e
+      - name: Build and verify the Chrome and Edge packages
+        run: npm run package
+      - name: Install the Chrome package in a clean profile, then update it
+        run: npm run test:package
+        env:
+          SKIP_BUILD: '1'
+      - name: Summary
+        run: |
+          {
+            echo "## MediaGrab $VERSION release candidate"
+            echo
+            echo "| Package | Bytes |"
+            echo "| --- | --- |"
+            for file in .output/mediagrab-*.zip; do
+              echo "| $(basename "$file") | $(stat -c %s "$file") |"
+            done
+            echo
+            echo '```'
+            cat .output/SHA256SUMS.txt
+            echo '```'
+            echo
+            echo "Nothing was tagged or published. Download the artifact below to test the packages."
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mediagrab-${{ env.VERSION }}-rc-${{ github.run_number }}
+          path: |
+            .output/mediagrab-*-chrome.zip
+            .output/mediagrab-*-edge.zip
+            .output/SHA256SUMS.txt
+            release-notes.md
+          retention-days: 30
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: rc-test-results
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 14
