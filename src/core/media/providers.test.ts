@@ -52,6 +52,14 @@ describe('providerFromEmbedUrl', () => {
       videoId: '76979871',
       watchUrl: 'https://vimeo.com/76979871',
     });
+    expect(providerFromPageUrl('https://vimeo.com/76979871/8272103f6e')).toMatchObject({
+      watchUrl: 'https://vimeo.com/76979871/8272103f6e',
+    });
+    // Player addresses keep no hash in their path: that segment is the video id.
+    expect(providerFromEmbedUrl('https://player.vimeo.com/video/76979871')).toMatchObject({
+      videoId: '76979871',
+      watchUrl: 'https://vimeo.com/76979871',
+    });
   });
 
   it('turns Loom embeds into their share page', () => {

@@ -129,11 +129,18 @@ function vimeo(url: URL): ProviderInfo | null {
   if (!hostIs(host, 'vimeo.com')) return null;
   const segments = url.pathname.split('/').filter(Boolean);
   let id: string | null = null;
-  if (host === 'player.vimeo.com' && segments[0] === 'video') id = segments[1] ?? null;
-  else if (/^\d+$/.test(segments[0] ?? '')) id = segments[0] ?? null;
+  // Page addresses (vimeo.com/<id>/<hash>) carry the privacy hash of unlisted
+  // videos in the path; player addresses (player.vimeo.com/video/<id>) only in `h`.
+  let pathHash: string | null = null;
+  if (host === 'player.vimeo.com') {
+    if (segments[0] === 'video') id = segments[1] ?? null;
+  } else if (/^\d+$/.test(segments[0] ?? '')) {
+    id = segments[0] ?? null;
+    pathHash = segments[1] ?? null;
+  }
   const videoId = id && /^\d{1,12}$/.test(id) ? id : null;
   // Unlisted videos need their privacy hash in the page address.
-  const hash = url.searchParams.get('h') ?? (videoId && segments[1]) ?? null;
+  const hash = url.searchParams.get('h') ?? (videoId ? pathHash : null);
   const safeHash = hash && /^[0-9a-f]{6,20}$/i.test(hash) ? hash : null;
   return info(
     'vimeo',
