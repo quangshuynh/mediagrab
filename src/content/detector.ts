@@ -3,7 +3,13 @@ import { MAX_REPORT_ITEMS } from '../core/limits';
 import { classifyScheme } from '../core/security/url';
 import { ext } from '../platform/browser';
 import { extractPageMeta } from './page-meta';
-import { AdContainerCache, mediaElementsIn, scanElement, scanOpenGraph } from './scan';
+import {
+  AdContainerCache,
+  collectMediaElements,
+  contentShadowRootGetter,
+  scanElement,
+  scanOpenGraph,
+} from './scan';
 
 /**
  * Detector runtime. Runs in the isolated world of pages the user allowed
@@ -34,6 +40,13 @@ const OBSERVED_ATTRIBUTES = [
   'data-lazy-src',
   'data-original',
 ];
+const MUTATION_OPTIONS: MutationObserverInit = {
+  childList: true,
+  subtree: true,
+  attributes: true,
+  attributeFilter: OBSERVED_ATTRIBUTES,
+};
+const MEDIA_EVENTS = ['loadedmetadata', 'load'] as const;
 const RESOURCE_INITIATORS = new Set([
   'video',
   'audio',
@@ -112,6 +125,9 @@ class Detector implements DetectorHandle {
   private manual = isManualScanRecent();
   private readonly startedLate = document.readyState === 'complete';
   private resourceBufferFull = false;
+  private readonly getShadowRoot = contentShadowRootGetter();
+  private readonly watchedShadowRoots = new WeakSet<ShadowRoot>();
+  private shadowRootCount = 0;
   private readonly cleanups: Array<() => void> = [];
 
   async start(): Promise<void> {
@@ -246,6 +262,7 @@ class Detector implements DetectorHandle {
     return {
       scanMs: Math.round(this.scanMs * 10) / 10,
       elements: this.scannedElements,
+      shadowRoots: this.shadowRootCount,
       resourceBufferFull: this.resourceBufferFull,
       startedLate: this.startedLate,
     };
@@ -253,9 +270,24 @@ class Detector implements DetectorHandle {
 
   private fullScan(): void {
     const started = performance.now();
-    const elements = mediaElementsIn(document);
+    const { elements, shadowRoots } = collectMediaElements(document, this.getShadowRoot);
+    this.watchShadowRoots(shadowRoots);
     this.enqueue(scanOpenGraph(document, this.base()));
     this.processElements(elements, started);
+  }
+
+  /**
+   * Mutations and media events inside shadow roots do not reach the document,
+   * so each shadow root found is observed on its own.
+   */
+  private watchShadowRoots(roots: ShadowRoot[]): void {
+    for (const root of roots) {
+      if (this.watchedShadowRoots.has(root)) continue;
+      this.watchedShadowRoots.add(root);
+      this.shadowRootCount += 1;
+      this.observer?.observe(root, MUTATION_OPTIONS);
+      this.listenForMediaEvents(root);
+    }
   }
 
   private processElements(elements: Element[], started = performance.now()): void {
@@ -309,12 +341,7 @@ class Detector implements DetectorHandle {
       }
       this.scheduleMutationScan();
     });
-    this.observer.observe(document.documentElement, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: OBSERVED_ATTRIBUTES,
-    });
+    this.observer.observe(document.documentElement, MUTATION_OPTIONS);
   }
 
   private addPending(element: Element): void {
@@ -340,7 +367,9 @@ class Detector implements DetectorHandle {
       const elements = new Set<Element>();
       for (const root of roots) {
         if (!root.isConnected) continue;
-        for (const element of mediaElementsIn(root)) elements.add(element);
+        const found = collectMediaElements(root, this.getShadowRoot);
+        this.watchShadowRoots(found.shadowRoots);
+        for (const element of found.elements) elements.add(element);
       }
       if (elements.size > 0) this.processElements([...elements]);
     }, wait);
@@ -382,21 +411,28 @@ class Detector implements DetectorHandle {
     }
   }
 
-  private listen(): void {
-    const onMediaEvent = (event: Event) => {
-      const target = event.target as Element | null;
-      if (!target || this.stopped) return;
-      const name = target.localName;
-      if (name === 'video' || name === 'audio' || name === 'img') {
-        this.enqueue(scanElement(target, this.base(), this.ads));
-      }
-    };
-    document.addEventListener('loadedmetadata', onMediaEvent, { capture: true, passive: true });
-    document.addEventListener('load', onMediaEvent, { capture: true, passive: true });
+  private readonly onMediaEvent = (event: Event) => {
+    const target = event.target as Element | null;
+    if (!target || this.stopped) return;
+    const name = target.localName;
+    if (name === 'video' || name === 'audio' || name === 'img') {
+      this.enqueue(scanElement(target, this.base(), this.ads));
+    }
+  };
+
+  private listenForMediaEvents(root: Document | ShadowRoot): void {
+    for (const type of MEDIA_EVENTS) {
+      root.addEventListener(type, this.onMediaEvent, { capture: true, passive: true });
+    }
     this.cleanups.push(() => {
-      document.removeEventListener('loadedmetadata', onMediaEvent, { capture: true });
-      document.removeEventListener('load', onMediaEvent, { capture: true });
+      for (const type of MEDIA_EVENTS) {
+        root.removeEventListener(type, this.onMediaEvent, { capture: true });
+      }
     });
+  }
+
+  private listen(): void {
+    this.listenForMediaEvents(document);
 
     const onNavigate = () => this.checkUrl();
     window.addEventListener('popstate', onNavigate);

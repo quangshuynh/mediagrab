@@ -178,12 +178,34 @@ function looksLikeAd(element: Element): boolean {
   return /\badvertisement\b/i.test(label);
 }
 
+const HOST_TITLE_ATTRIBUTES = ['title', 'aria-label', 'metadata-video-title', 'data-title'];
+
 function titleOf(element: Element): string | null {
   const caption = element.closest('figure')?.querySelector('figcaption')?.textContent;
-  return cleanText(
+  const own = cleanText(
     element.getAttribute('title') ?? element.getAttribute('aria-label') ?? caption ?? null,
     300,
   );
+  return own ?? hostTitle(element);
+}
+
+/**
+ * Player components often keep their <video> in a shadow root and put the
+ * title on the host element (`<course-player title="Lesson 1">`).
+ */
+function hostTitle(element: Element): string | null {
+  let node: Node = element;
+  for (let depth = 0; depth < 4; depth++) {
+    const root = node.getRootNode() as Node & { host?: Element };
+    const host = root.host;
+    if (!host) return null;
+    for (const name of HOST_TITLE_ATTRIBUTES) {
+      const value = cleanText(host.getAttribute(name), 300);
+      if (value) return value;
+    }
+    node = host;
+  }
+  return null;
 }
 
 function scanMediaElement(element: Element, base: string, ads: AdContainerCache): RawItem[] {
@@ -384,6 +406,72 @@ export function mediaElementsIn(root: ParentNode): Element[] {
   return elements;
 }
 
+/** Returns an element's shadow root, if MediaGrab may read it. */
+export type ShadowRootGetter = (element: Element) => ShadowRoot | null;
+
+export const openShadowRoot: ShadowRootGetter = (element) => element.shadowRoot;
+
+interface ClosedShadowRootApi {
+  openOrClosedShadowRoot?: (element: HTMLElement) => ShadowRoot | null | undefined;
+}
+
+/**
+ * Shadow root access for content scripts: open roots, and closed roots through
+ * the browser's content-script API (`chrome.dom.openOrClosedShadowRoot`).
+ * Closed roots are looked up on custom elements only, where players use them,
+ * to keep scans of very large pages cheap.
+ */
+export function contentShadowRootGetter(): ShadowRootGetter {
+  const dom = (globalThis as { chrome?: { dom?: ClosedShadowRootApi } }).chrome?.dom;
+  return (element) => {
+    if (element.shadowRoot) return element.shadowRoot;
+    if (!element.localName.includes('-')) return null;
+    try {
+      const firefoxRoot = (element as Element & { openOrClosedShadowRoot?: ShadowRoot | null })
+        .openOrClosedShadowRoot;
+      return firefoxRoot ?? dom?.openOrClosedShadowRoot?.(element as HTMLElement) ?? null;
+    } catch {
+      return null;
+    }
+  };
+}
+
+const MAX_SHADOW_ROOTS = 2000;
+
+/** Shadow roots in and below `root` (nested ones included), up to a fixed bound. */
+export function shadowRootsIn(
+  root: ParentNode,
+  getRoot: ShadowRootGetter,
+  limit = MAX_SHADOW_ROOTS,
+): ShadowRoot[] {
+  const found = new Set<ShadowRoot>();
+  const visit = (node: ParentNode) => {
+    const elements = Array.from(node.querySelectorAll('*'));
+    if (isElement(node)) elements.unshift(node);
+    for (const element of elements) {
+      if (found.size >= limit) return;
+      const shadow = getRoot(element);
+      if (shadow && !found.has(shadow)) {
+        found.add(shadow);
+        visit(shadow);
+      }
+    }
+  };
+  visit(root);
+  return [...found];
+}
+
+/** Media elements under `root`, including those inside shadow roots, and the shadow roots searched. */
+export function collectMediaElements(
+  root: ParentNode,
+  getRoot: ShadowRootGetter,
+): { elements: Element[]; shadowRoots: ShadowRoot[] } {
+  const shadowRoots = shadowRootsIn(root, getRoot);
+  const elements = mediaElementsIn(root);
+  for (const shadow of shadowRoots) elements.push(...mediaElementsIn(shadow));
+  return { elements, shadowRoots };
+}
+
 export function scanOpenGraph(document: Document, base: string): RawItem[] {
   const content = (property: string) =>
     document.querySelector(`meta[property="${property}"]`)?.getAttribute('content') ?? null;
@@ -405,8 +493,13 @@ export function scanOpenGraph(document: Document, base: string): RawItem[] {
   return items;
 }
 
-/** Full scan of a document or subtree. Each URL is reported once. */
-export function scanRoot(root: ParentNode, base: string, ads = new AdContainerCache()): RawItem[] {
+/** Full scan of a document or subtree, shadow roots included. Each URL is reported once. */
+export function scanRoot(
+  root: ParentNode,
+  base: string,
+  ads = new AdContainerCache(),
+  getRoot: ShadowRootGetter = openShadowRoot,
+): RawItem[] {
   const seen = new Set<string>();
   const items: RawItem[] = [];
   const add = (found: RawItem[]) => {
@@ -416,7 +509,9 @@ export function scanRoot(root: ParentNode, base: string, ads = new AdContainerCa
       items.push(entry);
     }
   };
-  for (const element of mediaElementsIn(root)) add(scanElement(element, base, ads));
+  for (const element of collectMediaElements(root, getRoot).elements) {
+    add(scanElement(element, base, ads));
+  }
   if (isDocument(root)) add(scanOpenGraph(root, base));
   return items;
 }

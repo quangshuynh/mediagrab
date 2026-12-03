@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // @vitest-environment-options {"url": "https://site.test/articles/page.html"}
 import { beforeEach, describe, expect, it } from 'vitest';
-import { parseSrcset, scanRoot } from './scan';
+import { contentShadowRootGetter, parseSrcset, scanRoot, shadowRootsIn } from './scan';
 
 const BASE = 'https://site.test/articles/page.html';
 
@@ -169,5 +169,57 @@ describe('scanRoot', () => {
   it('reports each URL once per scan', () => {
     setBody('<video src="same.mp4"></video><a href="same.mp4">same</a>');
     expect(scan().filter((item) => item.url.endsWith('same.mp4'))).toHaveLength(1);
+  });
+});
+
+describe('shadow DOM', () => {
+  it('finds media in open shadow roots, including nested ones', () => {
+    setBody('<course-player title="Lesson 3: Pricing"></course-player>');
+    const host = document.querySelector('course-player') as HTMLElement;
+    const outer = host.attachShadow({ mode: 'open' });
+    outer.innerHTML = '<div class="frame"><inner-video></inner-video></div>';
+    const inner = (outer.querySelector('inner-video') as HTMLElement).attachShadow({
+      mode: 'open',
+    });
+    inner.innerHTML = '<video src="/media/lesson-3.mp4"></video>';
+
+    expect(shadowRootsIn(document, (element) => element.shadowRoot)).toHaveLength(2);
+    expect(scan()).toEqual([
+      expect.objectContaining({
+        url: 'https://site.test/media/lesson-3.mp4',
+        source: 'video',
+        // The <video> has no title of its own: the player component's title is used.
+        title: 'Lesson 3: Pricing',
+      }),
+    ]);
+  });
+
+  it('finds media in closed shadow roots through the content-script API', () => {
+    setBody('<locked-player></locked-player><div id="plain"></div>');
+    const closedRoots = new Map<Element, ShadowRoot>();
+    const host = document.querySelector('locked-player') as HTMLElement;
+    const root = host.attachShadow({ mode: 'closed' });
+    closedRoots.set(host, root);
+    root.innerHTML = '<audio src="/media/episode.mp3"></audio>';
+    // Closed roots on ordinary elements are not looked up (cost on large pages).
+    const plain = document.getElementById('plain') as HTMLElement;
+    const plainRoot = plain.attachShadow({ mode: 'closed' });
+    closedRoots.set(plain, plainRoot);
+    plainRoot.innerHTML = '<video src="/media/hidden.mp4"></video>';
+
+    const scope = globalThis as { chrome?: unknown };
+    const previous = scope.chrome;
+    scope.chrome = {
+      dom: { openOrClosedShadowRoot: (element: Element) => closedRoots.get(element) ?? null },
+    };
+    try {
+      expect(
+        scanRoot(document, BASE, undefined, contentShadowRootGetter()).map((i) => i.url),
+      ).toEqual(['https://site.test/media/episode.mp3']);
+      // Without the API, closed roots stay closed.
+      expect(scan()).toEqual([]);
+    } finally {
+      scope.chrome = previous;
+    }
   });
 });

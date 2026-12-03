@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Shadow DOM players · MediaGrab</title><link rel="stylesheet" href="/assets/site.css"></head>
+<body>
+<header><h1>Shadow DOM players</h1><p>Web-component players keep their video element inside a shadow root.</p></header>
+<main>
+<section><h2>Open shadow root</h2><course-player id="open-player" data-title="Shadow lesson (open)"></course-player></section>
+<section><h2>Closed shadow root</h2><closed-player id="closed-player"></closed-player></section>
+<section><h2>Nested shadow roots</h2><outer-shell id="nested"></outer-shell></section>
+</main>
+<script>
+  customElements.define('course-player', class extends HTMLElement {
+    connectedCallback() {
+      const root = this.attachShadow({ mode: 'open' });
+      const video = document.createElement('video');
+      video.src = '/media/video/sample.mp4';
+      video.controls = true;
+      video.width = 280;
+      video.title = this.dataset.title;
+      root.append(video);
+    }
+  });
+  customElements.define('closed-player', class extends HTMLElement {
+    connectedCallback() {
+      const root = this.attachShadow({ mode: 'closed' });
+      const video = document.createElement('video');
+      video.src = '/media/video/sample.webm';
+      video.controls = true;
+      video.width = 280;
+      video.title = 'Shadow lesson (closed)';
+      root.append(video);
+    }
+  });
+  customElements.define('inner-player', class extends HTMLElement {
+    connectedCallback() {
+      const root = this.attachShadow({ mode: 'open' });
+      const audio = document.createElement('audio');
+      audio.src = '/media/audio/tone.mp3';
+      audio.controls = true;
+      audio.title = 'Nested shadow audio';
+      root.append(audio);
+    }
+  });
+  customElements.define('outer-shell', class extends HTMLElement {
+    connectedCallback() {
+      const root = this.attachShadow({ mode: 'open' });
+      // Inserted later, as players that initialise after the page has loaded.
+      setTimeout(() => root.append(document.createElement('inner-player')), 700);
+    }
+  });
+</script>
+</body>
+</html>
