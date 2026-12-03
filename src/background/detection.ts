@@ -8,6 +8,14 @@ import type { Browser } from '../platform/browser';
 import { ext } from '../platform/browser';
 import type { TabStore } from './tab-store';
 
+function originOf(url: string): string | null {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return null;
+  }
+}
+
 /** Largest data: URL kept in a media record (larger ones are listed as unsupported). */
 const MAX_STORED_DATA_URL = 256 * 1024;
 
@@ -52,14 +60,26 @@ export class DetectionService {
     );
   }
 
+  /**
+   * The address site rules are applied to. Frames use the tab's address when
+   * MediaGrab can see it, otherwise the top origin the browser told the frame.
+   */
+  private topPageUrl(message: Hello, sender: Browser.runtime.MessageSender, tabId: number): string {
+    if (message.isTop) return message.pageUrl;
+    if (sender.tab?.url) return sender.tab.url;
+    const stored = this.store.get(tabId)?.pageUrl;
+    if (message.topOrigin) {
+      return stored && originOf(stored) === message.topOrigin ? stored : `${message.topOrigin}/`;
+    }
+    return stored ?? message.pageUrl;
+  }
+
   handleHello(message: Hello, sender: Browser.runtime.MessageSender): { active: boolean } {
     const tabId = sender.tab?.id;
     if (tabId == null || tabId < 0) return { active: false };
     const settings = this.settings();
     const incognito = sender.tab?.incognito ?? false;
-    const topPageUrl = message.isTop
-      ? message.pageUrl
-      : (sender.tab?.url ?? this.store.get(tabId)?.pageUrl ?? message.pageUrl);
+    const topPageUrl = this.topPageUrl(message, sender, tabId);
     if (this.blocked(topPageUrl, incognito, settings)) return { active: false };
     // A forged "manual" flag can only enable passive, local detection; exclusions,
     // restricted pages and the private-window policy are enforced above regardless.

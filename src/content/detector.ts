@@ -7,7 +7,8 @@ import { AdContainerCache, mediaElementsIn, scanElement, scanOpenGraph } from '.
 
 /**
  * Detector runtime. Runs in the isolated world of pages the user allowed
- * (registered content script) or of the active tab when the popup opens.
+ * (registered content script, from the start of page load) or of the active
+ * tab when the popup opens.
  *
  * Performance: scanning is time-sliced into idle periods, mutations are
  * debounced, only changed items are re-sent, the per-page total is bounded,
@@ -44,6 +45,12 @@ const RESOURCE_INITIATORS = new Set([
 ]);
 const RESOURCE_PATTERN =
   /\.(m3u8|mpd|mp4|m4v|webm|mov|mkv|mp3|m4a|aac|oga|ogg|opus|flac|wav|vtt|srt|ttml)(?:$|[?#;])/i;
+/**
+ * Browsers keep only this many resource timing entries unless the page asks for
+ * more. Entries beyond it reach observers that already exist, but are lost to a
+ * detector that starts later (for example when the popup opens).
+ */
+const DEFAULT_RESOURCE_BUFFER_SIZE = 250;
 
 interface DetectorHandle {
   rescan(): void;
@@ -67,6 +74,24 @@ function stripHash(url: string): string {
   return index === -1 ? url : url.slice(0, index);
 }
 
+/** The top page's origin as the browser reports it to this frame (frames only). */
+function topOrigin(): string | null {
+  const ancestors = (location as Location & { ancestorOrigins?: DOMStringList }).ancestorOrigins;
+  const top = ancestors && ancestors.length > 0 ? ancestors[ancestors.length - 1] : null;
+  return top && /^https?:\/\//.test(top) ? top : null;
+}
+
+function isManualScanRecent(): boolean {
+  return Date.now() - (scope.__mediagrabManualScan ?? 0) < MANUAL_SCAN_WINDOW_MS;
+}
+
+function domReady(): Promise<void> {
+  if (document.readyState !== 'loading') return Promise.resolve();
+  return new Promise((resolve) => {
+    document.addEventListener('DOMContentLoaded', () => resolve(), { once: true });
+  });
+}
+
 class Detector implements DetectorHandle {
   private readonly isTop = window === window.top;
   private readonly sent = new Map<string, string>();
@@ -83,27 +108,42 @@ class Detector implements DetectorHandle {
   private currentUrl = stripHash(location.href);
   private scanMs = 0;
   private scannedElements = 0;
+  /** Started for a scan the user asked for (popup), rather than by site access. */
+  private manual = isManualScanRecent();
+  private readonly startedLate = document.readyState === 'complete';
+  private resourceBufferFull = false;
   private readonly cleanups: Array<() => void> = [];
 
   async start(): Promise<void> {
-    const manualAt = scope.__mediagrabManualScan ?? 0;
-    const response = await this.hello(false, Date.now() - manualAt < MANUAL_SCAN_WINDOW_MS);
+    // Observe resource timing before anything else: the browser hands entries past
+    // its buffer limit only to observers that already exist.
+    this.observeResources();
+    const response = await this.hello(false);
     if (!response?.active || this.stopped) {
       this.stop();
       return;
     }
+    if (document.readyState === 'loading') {
+      await domReady();
+      if (this.stopped) return;
+      // The title and page metadata have been parsed by now.
+      void this.hello(false);
+    }
     this.observeMutations();
-    this.observeResources();
     this.listen();
     this.fullScan();
   }
 
   rescan(): void {
     if (this.stopped) return;
-    if (Date.now() - (scope.__mediagrabManualScan ?? 0) < MANUAL_SCAN_WINDOW_MS) {
+    if (isManualScanRecent()) {
       // A manual scan of a page that was already being watched: report everything again.
+      this.manual = true;
       this.sent.clear();
-      void this.hello(false, true);
+      const url = stripHash(location.href);
+      const navigated = this.isTop && url !== this.currentUrl;
+      this.currentUrl = url;
+      void this.hello(navigated);
     }
     this.fullScan();
   }
@@ -136,15 +176,16 @@ class Detector implements DetectorHandle {
     }
   }
 
-  private hello(navigation: boolean, manual: boolean) {
+  private hello(navigation: boolean) {
     return this.send({
       type: 'detector/hello',
       pageUrl: location.href,
       pageTitle: document.title,
       frameUrl: location.href,
       isTop: this.isTop,
+      topOrigin: this.isTop ? null : topOrigin(),
       navigation,
-      manual,
+      manual: this.manual,
       meta: this.isTop
         ? extractPageMeta(document, this.base())
         : { siteName: null, author: null, publisher: null, license: null, licenseUrl: null },
@@ -196,9 +237,18 @@ class Detector implements DetectorHandle {
       frameUrl: location.href,
       isTop: this.isTop,
       items: batch,
-      stats: { scanMs: Math.round(this.scanMs * 10) / 10, elements: this.scannedElements },
+      stats: this.stats(),
     });
     if (this.queue.length > 0) this.scheduleFlush();
+  }
+
+  private stats() {
+    return {
+      scanMs: Math.round(this.scanMs * 10) / 10,
+      elements: this.scannedElements,
+      resourceBufferFull: this.resourceBufferFull,
+      startedLate: this.startedLate,
+    };
   }
 
   private fullScan(): void {
@@ -242,7 +292,7 @@ class Detector implements DetectorHandle {
       frameUrl: location.href,
       isTop: true,
       items: [],
-      stats: { scanMs: Math.round(this.scanMs * 10) / 10, elements: this.scannedElements },
+      stats: this.stats(),
     });
   }
 
@@ -299,6 +349,8 @@ class Detector implements DetectorHandle {
   private observeResources(): void {
     if (typeof PerformanceObserver !== 'function') return;
     try {
+      this.resourceBufferFull =
+        performance.getEntriesByType('resource').length >= DEFAULT_RESOURCE_BUFFER_SIZE;
       this.resourceObserver = new PerformanceObserver((list) => {
         const items: RawItem[] = [];
         for (const entry of list.getEntries() as PerformanceResourceTiming[]) {
@@ -359,7 +411,7 @@ class Detector implements DetectorHandle {
       if (!event.persisted) return;
       // Restored from the back/forward cache: the background treated this page as gone.
       this.sent.clear();
-      void this.hello(true, false).then(() => this.fullScan());
+      void this.hello(true).then((response) => this.continueAfterNavigation(response));
     };
     window.addEventListener('pageshow', onPageShow);
     this.cleanups.push(() => window.removeEventListener('pageshow', onPageShow));
@@ -370,9 +422,21 @@ class Detector implements DetectorHandle {
     if (url === this.currentUrl) return;
     this.currentUrl = url;
     if (!this.isTop) return;
-    // Same-document navigation (single-page app): start a fresh page.
+    // Same-document navigation (single-page app), such as the next lesson of a
+    // course: start a fresh page. A detector the user started keeps its manual
+    // status, so the new route is scanned without reopening the popup.
     this.sent.clear();
-    void this.hello(true, false).then(() => this.fullScan());
+    void this.hello(true).then((response) => this.continueAfterNavigation(response));
+  }
+
+  private continueAfterNavigation(response: { active?: boolean } | undefined): void {
+    if (this.stopped) return;
+    if (!response?.active) {
+      // The new address is excluded or no longer allowed.
+      this.stop();
+      return;
+    }
+    this.fullScan();
   }
 }
 

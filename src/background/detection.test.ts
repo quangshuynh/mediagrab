@@ -72,3 +72,64 @@ describe('DetectionService.handleNetwork', () => {
     expect(store.records(tabId)).toEqual([]);
   });
 });
+
+describe('DetectionService.handleHello', () => {
+  const hello = (overrides: Record<string, unknown> = {}) => ({
+    type: 'detector/hello' as const,
+    pageUrl: 'https://player.video.test/embed/1',
+    pageTitle: 'Player',
+    frameUrl: 'https://player.video.test/embed/1',
+    isTop: false,
+    topOrigin: null,
+    navigation: false,
+    manual: true,
+    meta: { siteName: null, author: null, publisher: null, license: null, licenseUrl: null },
+    ...overrides,
+  });
+
+  it('applies site rules of the top page reported to an embedded frame', () => {
+    const store = new TabStore(new MemoryPersistence(), {
+      maxRecordsPerTab: 50,
+      maxTabs: 5,
+      now: () => 1000,
+      flushDelayMs: 0,
+    });
+    const settings = {
+      ...DEFAULT_SETTINGS,
+      detection: { ...DEFAULT_SETTINGS.detection, blocklist: ['excluded.test'] },
+    };
+    const detection = new DetectionService(store, () => settings, 'chrome-extension://self/');
+    // MediaGrab cannot see the tab's address (no access to the top page).
+    const sender = { tab: { id: tabId, incognito: false } as never, frameId: 3 };
+    expect(
+      detection.handleHello(hello({ topOrigin: 'https://www.excluded.test' }), sender),
+    ).toEqual({ active: false });
+    expect(detection.handleHello(hello({ topOrigin: 'https://school.test' }), sender)).toEqual({
+      active: true,
+    });
+    expect(store.get(tabId)?.pageUrl).toBe('https://school.test/');
+  });
+
+  it('starts a fresh page when a single-page app changes route', () => {
+    const { store, detection } = setup();
+    store.ingest(tabId, [], 3);
+    const sender = {
+      tab: { id: tabId, incognito: false } as never,
+      frameId: 0,
+      documentId: 'doc-new',
+    };
+    const pageKey = store.get(tabId)?.pageKey;
+    detection.handleHello(
+      hello({
+        isTop: true,
+        pageUrl: 'https://site.test/next/lesson-2',
+        frameUrl: 'https://site.test/next/lesson-2',
+        navigation: true,
+      }),
+      sender,
+    );
+    expect(store.get(tabId)?.pageKey).not.toBe(pageKey);
+    expect(store.get(tabId)?.segmentCount).toBe(0);
+    expect(store.get(tabId)?.pageUrl).toBe('https://site.test/next/lesson-2');
+  });
+});

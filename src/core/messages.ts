@@ -68,6 +68,12 @@ const pageFields = {
   pageTitle: z.string().transform((value) => value.slice(0, 500)),
   frameUrl: urlString.nullable(),
   isTop: z.boolean(),
+  /**
+   * Origin of the top-level page, as the browser reports it to an embedded
+   * frame (`location.ancestorOrigins`). Used for site rules when the tab's own
+   * address is not visible to MediaGrab.
+   */
+  topOrigin: urlString.nullable().default(null),
 };
 
 const DetectorMessageSchema = z.discriminatedUnion('type', [
@@ -91,6 +97,15 @@ const DetectorMessageSchema = z.discriminatedUnion('type', [
       .object({
         scanMs: z.number().finite().nonnegative().max(600_000),
         elements: z.number().int().nonnegative().max(10_000_000),
+        /** Shadow roots searched for media. */
+        shadowRoots: z.number().int().nonnegative().max(10_000_000).default(0),
+        /**
+         * The browser's resource timing buffer was already full when the detector
+         * started, so requests made earlier may be missing.
+         */
+        resourceBufferFull: z.boolean().default(false),
+        /** The detector started after the page had finished loading (on demand). */
+        startedLate: z.boolean().default(false),
       })
       .nullable()
       .default(null),

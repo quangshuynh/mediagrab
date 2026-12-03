@@ -37,7 +37,8 @@ export async function syncDetectorRegistration(settings: Settings): Promise<void
     matches: origins,
     ...(excludeMatches.length > 0 ? { excludeMatches } : {}),
     allFrames: true,
-    runAt: 'document_idle' as const,
+    // From the start of page load, so requests made before the page finishes are seen too.
+    runAt: 'document_start' as const,
     persistAcrossSessions: true,
   };
   if (registered.length > 0) {
