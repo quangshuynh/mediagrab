@@ -12,9 +12,11 @@ The first release: media detection and downloading for Chromium browsers.
 
 - Detection on request: clicking the toolbar button scans the current page
   once, without standing website access (`activeTab`).
-- Automatic detection on sites the user allows (per site or all sites,
-  revocable), including content added later, lazy-loaded images, frames,
-  single-page-app navigation and pages restored from the back/forward cache.
+- Automatic detection on sites the user allows, one by one from the popup or
+  all websites with a switch in Settings (off until turned on, revocable, kept
+  through browser restarts and updates), including content added later,
+  lazy-loaded images, frames, single-page-app navigation and pages restored
+  from the back/forward cache.
 - Read-only network detection of media and stream manifests that players load
   in the background, reading only four response headers.
 - Deterministic classification of video, audio, images, subtitles and streams

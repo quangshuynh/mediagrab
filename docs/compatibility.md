@@ -76,8 +76,10 @@ The end-to-end suite (synthetic pages, no real sites) covers players added
 after the page loads, lazily loaded frames (`data-src`), lessons that change
 through single-page-app navigation, media inside open, closed and nested
 shadow roots, several players on one page with their own statuses, media
-loaded before the popup is opened, site access granted, declined and revoked,
-and a service worker restart. See [testing.md](testing.md).
+loaded before the popup is opened, site access requests that reach the
+browser's prompt, and a service worker restart. The release package tests add
+access to all websites kept through a browser restart and an update, and its
+removal. See [testing.md](testing.md).
 
 ## Why version 116
 

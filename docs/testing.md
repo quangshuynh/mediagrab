@@ -44,6 +44,13 @@ what a plain Playwright launch cannot:
   back in Chromium to prove they are valid media.
 - **Service-worker restarts.** The worker is stopped through the DevTools
   protocol (and the stop is confirmed) to test state recovery.
+- **Ordinary domain names.** Names under `.test` (reserved for testing)
+  resolve to the fixture servers, so pages can be opened on a domain name
+  such as `videos.test` as well as on `127.0.0.1` and `localhost`, which
+  MediaGrab treats as single hosts.
+- **Permission requests.** A test cannot answer the browser's permission
+  prompt, so tests record each request MediaGrab makes and check that the
+  browser accepted it and is waiting for the user, rather than refusing it.
 
 The fixture site (`tests/fixtures/site`, served by `tests/server/serve.mjs` on
 two origins) has pages for each media type, HLS (MPEG-TS and fragmented MP4,
@@ -108,7 +115,14 @@ looks like a key or token, and checksums that do not match.
 profile: it checks that no website access is granted, opens every page, saves
 a file and compares its bytes, then changes settings, updates the extension in
 place (same profile, higher version) and checks that the settings and history
-are still there.
+are still there. A third test gives the package access to all websites and
+checks that the browser keeps it through a restart and an update, that
+automatic detection works on a site never allowed by itself while excluded
+sites stay excluded, and that turning the switch off in Settings removes the
+access and stops automatic detection, while the toolbar button still scans.
+Because a test cannot answer the browser's prompt, a first version that
+requires the access stands in for the user's answer: the browser keeps access
+it granted when the next version, the package, makes it optional.
 
 ### Notes on the test browser
 
@@ -154,7 +168,10 @@ classroom; the diagnostics report is safe to share.
 4. **Site access:** choose _Detect automatically here_ on a site, allow it,
    reload, and check that media is listed without clicking. Remove the site
    under _Settings → Site access_, reload, and check that nothing is detected
-   until you click.
+   until you click. Then turn on _Allow access to all websites_, allow it,
+   and check that media is listed on another site without clicking; restart
+   the browser and check that the switch is still on; turn it off and check
+   that nothing is detected until you click.
 5. **A Skool lesson with native video** (your own classroom): open the
    lesson, press play, click MediaGrab. Expect _Stream detected_ with the
    lesson's title. Download the lowest quality and check that the MP4 file

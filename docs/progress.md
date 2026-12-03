@@ -147,6 +147,12 @@ exercised:
   stream analyses at once could reach the offscreen document before it
   listened. The end-to-end harness opened pages before the extension had
   started, which hid or randomly exposed such races.
+- **Permission requests never reached a real browser.** Unit tests use a fake
+  browser that grants any pattern, and end-to-end tests cannot answer the
+  browser's prompt, so no test saw that Chrome refused _Detect automatically
+  here_ on domain names such as a course site: `*://example.com/*` is not
+  within `http://*/*` or `https://*/*` on its own. Requests now name each
+  scheme, and an end-to-end test checks that each one reaches the prompt.
 
 ### Checklist
 
@@ -161,6 +167,7 @@ exercised:
 - 🟡 Skool on the live site: not verified (no classroom access during development); manual procedure in [testing.md](testing.md#manual-checks-before-a-release)
 - ✅ YouTube watch pages, Shorts and embeds: title, thumbnail, duration, source page, provider, availability, and YouTube Studio as the official method (checked on public pages on 2026-12-03)
 - ✅ Eight page and player statuses, diagnostics panel, report without page addresses, titles, file names or tokens
+- ✅ Site access: per-site requests fixed for domain names (the browser refused them); access to all websites as a switch in Settings, off until turned on, kept through browser restarts and updates and removed with the switch (tested on the release package)
 - ✅ MP4 output: MPEG-TS to MP4, fragmented MP4 joined, separate video and audio joined without re-encoding, output validated, originals kept when MP4 cannot hold the codecs; direct downloads need nothing else
 - ✅ FFmpeg companion evaluated and kept as a design ([companion.md](companion.md))
 - ✅ Tests: cross-origin players, site access granted, declined and revoked, lessons that change, late players, Media Source players, extensionless media, 206, supported, unsupported and protected streams, several players, service-worker restart, diagnostics, valid MP4 files, private report

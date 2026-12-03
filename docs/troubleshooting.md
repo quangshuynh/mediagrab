@@ -30,7 +30,8 @@ The popup links to both.
 - **Native lesson videos** are usually HLS streams. Open the lesson, press
   play, then click MediaGrab. The stream is listed with the lesson's title
   when the page shows it. To have lessons detected as you move between them,
-  choose _Detect automatically here_ once for the course site.
+  choose _Detect automatically here_ once for the course site, or turn on
+  _Allow access to all websites_ in _Settings → Site access_.
 - **Lessons with an embedded player** show the provider. YouTube lessons need
   YouTube's own tools. For Loom, Vimeo and Wistia lessons, click _Allow_ next
   to the player, so MediaGrab may read the player's frame; what the player
@@ -119,7 +120,8 @@ app for now. Details: [streaming.md](streaming.md#mp4-output).
 ## Automatic detection stopped working on a site
 
 - The site's access may have been removed: check _Settings → Site access_ or
-  the browser's extension details (_Site access_).
+  the browser's extension details (_Site access_). Turning off _Allow access
+  to all websites_ also removes the sites allowed one by one: allow them again.
 - _Detect automatically on allowed sites_ may be off.
 - After updating MediaGrab by loading a different folder, permissions start
   from scratch: allow the site again.

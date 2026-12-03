@@ -105,9 +105,11 @@ building the package yourself.
 - **Diagnostics**: _Diagnostics_ in the popup explains what was found and
   filtered, which frames MediaGrab can read, and what to try next. _Copy
   report_ and _Save report_ give a summary you can share in an issue.
-- **Detect automatically**: choose _Detect automatically here_ in the popup.
-  The browser asks you to allow that one site. Allowed sites are listed, and
-  can be removed, under _Settings → Site access_.
+- **Detect automatically**: choose _Detect automatically here_ in the popup,
+  and the browser asks you to allow that one site. To detect media on every
+  website without allowing sites one by one, turn on _Allow access to all
+  websites_ under _Settings → Site access_. It is off until you turn it on,
+  and you can turn it off or remove single sites there at any time.
 - **Manage**: the manager page (layout icon in the popup) has the full library,
   the download queue, history, the media inventory and settings.
 

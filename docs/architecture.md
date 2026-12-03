@@ -157,13 +157,13 @@ for live state. They reconnect when the worker restarts.
 
 ## Permission model
 
-| Permission                          | Kind                      | Used for                                                                            |
-| ----------------------------------- | ------------------------- | ----------------------------------------------------------------------------------- |
-| `storage`, `downloads`, `offscreen` | Required                  | Settings and state, saving files, stream assembly                                   |
-| `activeTab`, `scripting`            | Required                  | Scanning the current page on click; registering the detector for allowed sites      |
-| `webRequest`                        | Required                  | Read-only observation of responses on sites MediaGrab may access                    |
-| `notifications`                     | Optional                  | Download-complete notifications, requested when the setting is turned on            |
-| `http://*/*`, `https://*/*`         | Optional host permissions | Requested per site (`*://example.com/*` and `*://*.example.com/*`) or for all sites |
+| Permission                          | Kind                      | Used for                                                                                                                  |
+| ----------------------------------- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `storage`, `downloads`, `offscreen` | Required                  | Settings and state, saving files, stream assembly                                                                         |
+| `activeTab`, `scripting`            | Required                  | Scanning the current page on click; registering the detector for allowed sites                                            |
+| `webRequest`                        | Required                  | Read-only observation of responses on sites MediaGrab may access                                                          |
+| `notifications`                     | Optional                  | Download-complete notifications, requested when the setting is turned on                                                  |
+| `http://*/*`, `https://*/*`         | Optional host permissions | Requested per site (`http://example.com/*`, `https://example.com/*` and the same for `*.example.com`) or for all websites |
 
 The install warning is only "Manage your downloads". Without host access the
 worker cannot even read tab addresses; `activeTab` grants temporary access to
@@ -237,8 +237,13 @@ check against invisible control characters.
 ## Decisions
 
 - **No host permissions at install.** Detection works on click through
-  `activeTab`; automatic detection is opt-in per site. This keeps the install
-  warning to downloads only.
+  `activeTab`; automatic detection is opt-in, per site or for all websites
+  with a switch in Settings. This keeps the install warning to downloads only.
+- **Requests stay within the optional host permissions.** The browser refuses
+  a whole request unless each pattern in it lies within one of
+  `http://*/*` and `https://*/*` on its own, so per-site requests name each
+  scheme (`*://` would mean both). An end-to-end test checks that each request
+  reaches the browser's prompt.
 - **Browser download manager for files.** Downloads survive the popup closing,
   integrate with the browser's UI, and do not pass through extension memory.
 - **Offscreen document and OPFS for streams.** The only Manifest V3-compatible
