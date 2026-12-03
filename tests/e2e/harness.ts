@@ -305,6 +305,9 @@ export class ExtensionSession {
     // Open the page used for messaging now: opening a tab later would close the toolbar
     // popup (as it does for users), racing with what the popup is doing.
     extension.messenger = await extension.extensionPage('manager.html#settings');
+    // Requests are answered once the background has started, which includes
+    // registering the detector: pages opened earlier would not be scanned.
+    await extension.send({ type: 'downloads/list' });
     return extension;
   }
 
