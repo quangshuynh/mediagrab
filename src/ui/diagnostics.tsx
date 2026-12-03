@@ -6,6 +6,7 @@ import {
   summarizeDiagnostics,
   type DetectorState,
   type DiagnosticsSummary,
+  type FrameSummary,
 } from '../core/diagnostics';
 import { STATUS_LABELS, type PlayerStatus } from '../core/media/status';
 import type { DetectionMethod } from '../core/media/types';
@@ -93,6 +94,30 @@ export function filteredText(counts: DiagnosticsSummary['counts']): string {
   return parts.length > 0 ? parts.join(', ') : 'None';
 }
 
+/** Whether MediaGrab reads a frame, and whether allowing its site could help. */
+export function FrameState({ frame, onRescan }: { frame: FrameSummary; onRescan: () => void }) {
+  if (frame.readable) return <span className="text-[12px] text-success">Readable</span>;
+  // Access would not change what MediaGrab can do with this player.
+  if (frame.player && frame.player !== 'permission-required') {
+    return <span className="text-[12px] text-muted">{STATUS_LABELS[frame.player]}</span>;
+  }
+  return (
+    <>
+      {frame.player == null ? (
+        <span className="text-[12px] text-muted">No player found</span>
+      ) : null}
+      <button
+        type="button"
+        className="inline-flex items-center gap-1 text-[12px] font-medium text-ink underline-offset-2 hover:underline"
+        onClick={() => void allowAndRescan([frame.origin], onRescan)}
+      >
+        <Globe className="size-3.5" aria-hidden />
+        Allow
+      </button>
+    </>
+  );
+}
+
 /**
  * Why MediaGrab found (or did not find) media on the page: detector and
  * permission state, embedded frames, what was found and filtered, and what
@@ -151,18 +176,7 @@ export function DiagnosticsView({
                 <span className="min-w-0 flex-1 truncate" title={frame.origin}>
                   {frame.origin}
                 </span>
-                {frame.readable ? (
-                  <span className="text-[12px] text-success">Readable</span>
-                ) : (
-                  <button
-                    type="button"
-                    className="inline-flex items-center gap-1 text-[12px] font-medium text-ink underline-offset-2 hover:underline"
-                    onClick={() => void allowAndRescan([frame.origin], onRescan)}
-                  >
-                    <Globe className="size-3.5" aria-hidden />
-                    Allow
-                  </button>
-                )}
+                <FrameState frame={frame} onRescan={onRescan} />
               </li>
             ))}
           </ul>

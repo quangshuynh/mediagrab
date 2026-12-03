@@ -1,5 +1,6 @@
 import type { FrameAccess, HostAccess, TabStateResponse } from './api';
 import {
+  mostActionable,
   originOf,
   pageStatus,
   playerStatus,
@@ -22,6 +23,11 @@ export type DetectorState = 'active' | 'not-started' | 'blocked';
 export interface FrameSummary extends FrameAccess {
   /** MediaGrab can read the frame (a detector runs there or access was granted). */
   readable: boolean;
+  /**
+   * Status of the player embedded from this origin; null when no player on the
+   * page comes from it (sign-in, comment or advertising frames, for example).
+   */
+  player: PlayerStatus | null;
 }
 
 export interface DiagnosticsSummary {
@@ -94,6 +100,13 @@ export function summarizeDiagnostics(state: TabStateResponse): DiagnosticsSummar
   const frames = state.diagnostics.frames.map((frame) => ({
     ...frame,
     readable: canReadOrigin(state, frame.origin),
+    player: mostActionable(
+      records
+        .filter(
+          (record) => record.player?.kind === 'embed' && originOf(record.url) === frame.origin,
+        )
+        .map((record) => playerStatus(record, context)),
+    ),
   }));
   const status: PageStatus = state.scanned ? pageStatus(context) : 'no-media';
   const blocked = state.restricted || state.excluded || state.incognitoBlocked;
@@ -121,7 +134,7 @@ export function summarizeDiagnostics(state: TabStateResponse): DiagnosticsSummar
     lastScanAt: state.diagnostics.lastScanAt,
     resourceBufferFull: state.diagnostics.resourceBufferFull,
     startedLate: state.diagnostics.startedLate,
-    rescan: rescanReason(state, status, frames),
+    rescan: rescanReason(state, status, frames, playerStatuses),
   };
 }
 
@@ -129,13 +142,19 @@ function rescanReason(
   state: TabStateResponse,
   status: PageStatus,
   frames: FrameSummary[],
+  playerStatuses: Partial<Record<PlayerStatus, number>>,
 ): string | null {
   if (state.restricted || state.excluded || state.incognitoBlocked) return null;
   if (!state.scanned) return 'The page has not been scanned yet.';
-  if (status === 'permission-required' || frames.some((frame) => !frame.readable)) {
-    return 'Some embedded frames come from sites MediaGrab may not read. Allow access to them, then scan again.';
+  if (status === 'permission-required' || playerStatuses['permission-required']) {
+    return 'Some players are embedded from sites MediaGrab may not read. Allow access to them, then scan again.';
   }
   if (status === 'not-started') return 'Start playback, then scan again.';
+  // Frames that hold no recognised player (sign-in, comments, ads) matter only
+  // when nothing else was found: an unrecognised player may play inside one.
+  if (status === 'no-media' && frames.some((frame) => !frame.readable && frame.player == null)) {
+    return "If the video plays inside an embedded frame, allow access to that frame's site, then scan again.";
+  }
   if (
     state.diagnostics.resourceBufferFull &&
     state.diagnostics.startedLate &&
@@ -181,11 +200,12 @@ export function diagnosticsReport(state: TabStateResponse, environment: Diagnost
       elements: state.stats?.elements ?? null,
       shadowRoots: state.stats?.shadowRoots ?? null,
     },
-    frames: summary.frames.map(({ origin, detector, access, readable }) => ({
+    frames: summary.frames.map(({ origin, detector, access, readable, player }) => ({
       origin,
       detector,
       access,
       readable,
+      player,
     })),
     counts: summary.counts,
     methods: summary.methods,

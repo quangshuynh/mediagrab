@@ -225,6 +225,69 @@ describe('summarizeDiagnostics', () => {
     expect(summary.rescan).toMatch(/Allow access/);
   });
 
+  const frames = (origins: string[]) => ({
+    diagnostics: {
+      frames: origins.map((origin) => ({ origin, detector: false, access: false })),
+      rejected: {},
+      lastScanAt: 1,
+      resourceBufferFull: false,
+      startedLate: false,
+      detectorFrames: 1,
+    },
+  });
+
+  it('asks for access only to frames that hold a player needing it', () => {
+    const summary = summarizeDiagnostics(
+      state(
+        [
+          player({}, { url: 'https://www.loom.com/embed/0123456789abcdef0123456789abcdef' }),
+          player(
+            { videoId: 'MGtest00001' },
+            { url: 'https://www.youtube-nocookie.com/embed/MGtest00001', provider: 'youtube' },
+          ),
+        ],
+        frames([
+          'https://www.loom.com',
+          'https://www.youtube-nocookie.com',
+          'https://accounts.google.com',
+        ]),
+      ),
+    );
+    expect(summary.frames).toMatchObject([
+      { origin: 'https://www.loom.com', readable: false, player: 'permission-required' },
+      { origin: 'https://www.youtube-nocookie.com', readable: false, player: 'official-download' },
+      { origin: 'https://accounts.google.com', readable: false, player: null },
+    ]);
+    expect(summary.rescan).toMatch(/Allow access/);
+  });
+
+  it('does not ask for access to frames without a player when the page has one', () => {
+    // A YouTube watch page: its own player, and a sign-in frame.
+    const summary = summarizeDiagnostics(
+      state(
+        [
+          player(
+            { kind: 'element', started: true, mediaSource: true, videoId: 'MGtest00001' },
+            { url: 'blob:https://www.youtube.com/1', provider: 'youtube' },
+          ),
+        ],
+        {
+          pageUrl: 'https://www.youtube.com/watch?v=MGtest00001',
+          ...frames(['https://accounts.google.com']),
+        },
+      ),
+    );
+    expect(summary.status).toBe('official-download');
+    expect(summary.frames).toMatchObject([{ origin: 'https://accounts.google.com', player: null }]);
+    expect(summary.rescan).toBeNull();
+  });
+
+  it('suggests unread frames when nothing was found on the page', () => {
+    const summary = summarizeDiagnostics(state([], frames(['https://video.course.test'])));
+    expect(summary.status).toBe('no-media');
+    expect(summary.rescan).toMatch(/plays inside an embedded frame/);
+  });
+
   it('asks for a reload when the request log was full before detection started', () => {
     const summary = summarizeDiagnostics(
       state([player({ kind: 'element', started: true, mediaSource: true })], {

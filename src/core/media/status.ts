@@ -79,6 +79,12 @@ const PLAYER_PRIORITY: PlayerStatus[] = [
   'stream',
 ];
 
+/** The most actionable of several player statuses; null when there is none. */
+export function mostActionable(statuses: Iterable<PlayerStatus | null>): PlayerStatus | null {
+  const found = new Set(statuses);
+  return PLAYER_PRIORITY.find((status) => found.has(status)) ?? null;
+}
+
 /** One status that sums up the page. */
 export function pageStatus(context: StatusContext): PageStatus {
   const records = context.records.filter((record) => !record.hidden);
@@ -91,12 +97,8 @@ export function pageStatus(context: StatusContext): PageStatus {
   );
   if (playable.some((record) => record.capability === 'direct')) return 'media';
   if (playable.some((record) => record.unsupported?.code === 'encrypted')) return 'protected';
-  const statuses = new Set(
-    records
-      .map((record) => playerStatus(record, context))
-      .filter((status): status is PlayerStatus => status != null),
-  );
-  for (const status of PLAYER_PRIORITY) if (statuses.has(status)) return status;
+  const status = mostActionable(records.map((record) => playerStatus(record, context)));
+  if (status) return status;
   if (records.some((record) => record.player)) return 'player';
   return records.length > 0 ? 'media' : 'no-media';
 }
