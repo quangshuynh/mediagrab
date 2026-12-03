@@ -202,9 +202,10 @@ class Detector implements DetectorHandle {
       topOrigin: this.isTop ? null : topOrigin(),
       navigation,
       manual: this.manual,
-      meta: this.isTop
-        ? extractPageMeta(document, this.base())
-        : { siteName: null, author: null, publisher: null, license: null, licenseUrl: null },
+      meta:
+        this.isTop && document.readyState !== 'loading'
+          ? extractPageMeta(document, this.base())
+          : null,
     });
   }
 

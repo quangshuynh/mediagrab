@@ -127,6 +127,11 @@ test.describe('creator workflow and data controls', () => {
     const records = await mg.waitForRecords(tabId, (items) =>
       items.some((record) => record.title === 'CC0 test pattern'),
     );
+    await until(
+      () => mg.tabState(tabId),
+      (state) => state.meta?.author != null,
+      { what: 'page metadata' },
+    );
     await mg.download(records.filter((record) => record.title === 'CC0 test pattern'));
     await mg.waitForJobs((jobs) => jobs[0]?.state === 'completed');
 

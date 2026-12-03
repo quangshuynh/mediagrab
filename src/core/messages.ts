@@ -83,7 +83,8 @@ const DetectorMessageSchema = z.discriminatedUnion('type', [
     navigation: z.boolean(),
     /** Injected on demand by the popup rather than by automatic registration. */
     manual: z.boolean().default(false),
-    meta: PageMetaSchema,
+    /** Null while the page is still loading (its metadata is not parsed yet) and in frames. */
+    meta: PageMetaSchema.nullable(),
   }),
   z.object({
     type: z.literal('detector/report'),

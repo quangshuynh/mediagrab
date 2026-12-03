@@ -97,7 +97,7 @@ export class DetectionService {
         },
         { force: message.navigation },
       );
-      this.store.updatePage(tabId, { meta: message.meta });
+      if (message.meta) this.store.updatePage(tabId, { meta: message.meta });
     } else if (!this.store.get(tabId)) {
       this.store.startPage(tabId, {
         documentId: null,
