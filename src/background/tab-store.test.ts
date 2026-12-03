@@ -235,3 +235,30 @@ describe('TabStore', () => {
     expect(changes).toEqual([4, 4]);
   });
 });
+
+describe('TabStore players', () => {
+  it('replaces a player with the media file its element loads', () => {
+    const { store } = createStore();
+    store.startPage(1, page(1));
+    store.ingest(
+      1,
+      [
+        classified('https://site.test/lesson', {
+          domSource: 'video',
+          elementKey: 'm1',
+          player: { started: false, encrypted: false, mediaSource: false, audio: false },
+        }),
+      ],
+      0,
+    );
+    expect(store.records(1).map((record) => record.player?.kind)).toEqual(['element']);
+    store.ingest(
+      1,
+      [classified('https://cdn.site.test/lesson.mp4', { domSource: 'video', elementKey: 'm1' })],
+      0,
+    );
+    expect(store.records(1).map((record) => [record.url, record.player])).toEqual([
+      ['https://cdn.site.test/lesson.mp4', null],
+    ]);
+  });
+});

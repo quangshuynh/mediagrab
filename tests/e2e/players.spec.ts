@@ -1,4 +1,4 @@
-import { expect, SITE, test } from './harness';
+import { CDN, expect, SITE, test } from './harness';
 
 /** Modern players: web components, embedded frames, Media Source playback. */
 test.describe('players built from web components', () => {
@@ -44,5 +44,119 @@ test.describe('players built from web components (toolbar button only)', () => {
       'Shadow lesson (closed)',
       'Shadow lesson (open)',
     ]);
+  });
+});
+
+test.describe('embedded players and course lessons', () => {
+  test('lists a cross-origin player and the stream it plays when its site is allowed', async ({
+    mg,
+  }) => {
+    const page = await mg.openPage('/players/embedded.html');
+    const tabId = await mg.tabId(page);
+    const records = await mg.waitForRecords(
+      tabId,
+      (items) =>
+        items.some((item) => item.category === 'stream') &&
+        items.some((item) => item.player?.kind === 'embed'),
+    );
+    expect(records.find((record) => record.player?.kind === 'embed')).toMatchObject({
+      url: `${CDN}/players/frame-stream.html`,
+      title: 'Lesson 1: Welcome',
+      capability: 'none',
+      unsupported: { code: 'embedded-player' },
+    });
+    expect(records.find((record) => record.category === 'stream')).toMatchObject({
+      url: `${CDN}/media/hls/fmp4/master.m3u8`,
+      capability: 'stream',
+    });
+  });
+
+  test('follows lessons that change without reloading the page', async ({ mg }) => {
+    const page = await mg.openPage('/players/classroom.html');
+    const tabId = await mg.tabId(page);
+    let records = await mg.waitForRecords(
+      tabId,
+      (items) =>
+        items.some((item) => item.url.includes('master.m3u8')) &&
+        items.some((item) => item.player?.kind === 'element'),
+    );
+    expect(records.find((record) => record.category === 'stream')).toMatchObject({
+      url: `${CDN}/media/hls/fmp4/master.m3u8?token=fixture-token-1`,
+    });
+    expect(records.find((record) => record.player?.kind === 'element')).toMatchObject({
+      title: 'Lesson 1: Welcome',
+      unsupported: { code: 'blob-url' },
+      player: { mediaSource: true },
+    });
+
+    await page.getByRole('link', { name: '2. Walkthrough' }).click();
+    records = await mg.waitForRecords(tabId, (items) =>
+      items.some((item) => item.provider === 'loom'),
+    );
+    expect(records.some((record) => record.url.includes('master.m3u8'))).toBe(false);
+    expect(records.find((record) => record.provider === 'loom')).toMatchObject({
+      title: 'Lesson 2: Walkthrough',
+      unsupported: { code: 'embedded-player' },
+      player: {
+        kind: 'embed',
+        watchUrl: 'https://www.loom.com/share/0123456789abcdef0123456789abcdef',
+      },
+    });
+
+    await page.getByRole('link', { name: '3. Recap' }).click();
+    records = await mg.waitForRecords(tabId, (items) =>
+      items.some((item) => item.provider === 'youtube'),
+    );
+    expect(records.find((record) => record.provider === 'youtube')).toMatchObject({
+      title: 'Lesson 3: Recap',
+      unsupported: { code: 'official-download' },
+      player: { videoId: 'MGtest00001', watchUrl: 'https://www.youtube.com/watch?v=MGtest00001' },
+    });
+
+    await page.getByRole('link', { name: '4. Replay' }).click();
+    records = await mg.waitForRecords(tabId, (items) =>
+      items.some((item) => item.title === 'Lesson 4: Replay'),
+    );
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({
+      unsupported: { code: 'player-not-started' },
+      player: { kind: 'element', started: false, mediaSource: false },
+    });
+  });
+});
+
+test.describe('embedded players and course lessons (toolbar button only)', () => {
+  test.use({ build: 'standard' });
+
+  test('lists a cross-origin player MediaGrab may not read', async ({ mg }) => {
+    const page = await mg.openPage('/players/embedded.html');
+    await page.waitForTimeout(1500);
+    await mg.triggerAction(page);
+    const tabId = await mg.tabId(page);
+    const records = await mg.waitForRecords(tabId, (items) => items.length > 0);
+    // The frame's origin was not granted, so only the player itself is visible.
+    expect(records).toEqual([
+      expect.objectContaining({
+        url: `${CDN}/players/frame-stream.html`,
+        unsupported: expect.objectContaining({ code: 'embedded-player' }),
+      }),
+    ]);
+  });
+
+  test('keeps scanning when the next lesson opens in the same page', async ({ mg }) => {
+    const page = await mg.openPage('/players/classroom.html');
+    await page.waitForTimeout(1500);
+    await mg.triggerAction(page);
+    const tabId = await mg.tabId(page);
+    await mg.waitForRecords(tabId, (items) => items.some((item) => item.category === 'stream'));
+
+    // No second click on the toolbar button: the lesson changes in place.
+    await page.getByRole('link', { name: '2. Walkthrough' }).click();
+    const records = await mg.waitForRecords(tabId, (items) =>
+      items.some((item) => item.provider === 'loom'),
+    );
+    expect(records.map((record) => record.title)).toEqual(['Lesson 2: Walkthrough']);
+    const state = await mg.tabState(tabId);
+    expect(state.pageUrl).toBe(`${SITE}/players/classroom.html?lesson=2`);
   });
 });

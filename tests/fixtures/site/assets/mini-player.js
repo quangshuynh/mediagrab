@@ -1,0 +1,68 @@
+// Minimal Media Source player used by the fixture pages. It behaves like the
+// streaming players of real sites (hls.js, Mux, Vimeo): it fetches an HLS
+// playlist with fetch(), downloads the fragmented MP4 segments itself and
+// feeds them to the <video> element through a blob: URL, so the page never
+// exposes the stream URL in the DOM.
+(function () {
+  'use strict';
+
+  function resolveUrl(uri, base) {
+    return new URL(uri, base).href;
+  }
+
+  async function text(url) {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error('HTTP ' + response.status + ' for ' + url);
+    return response.text();
+  }
+
+  async function bytes(url) {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error('HTTP ' + response.status + ' for ' + url);
+    return response.arrayBuffer();
+  }
+
+  function mediaPlaylist(body, base) {
+    const lines = body.split(/\r?\n/);
+    let init = null;
+    const segments = [];
+    for (const line of lines) {
+      const map = /^#EXT-X-MAP:.*URI="([^"]+)"/.exec(line);
+      if (map) init = resolveUrl(map[1], base);
+      else if (line && !line.startsWith('#')) segments.push(resolveUrl(line, base));
+    }
+    return { init, segments };
+  }
+
+  function append(buffer, data) {
+    return new Promise((resolve, reject) => {
+      buffer.addEventListener('updateend', () => resolve(), { once: true });
+      buffer.addEventListener('error', () => reject(new Error('append failed')), { once: true });
+      buffer.appendBuffer(data);
+    });
+  }
+
+  async function feed(source, mime, playlistUrl) {
+    const playlist = mediaPlaylist(await text(playlistUrl), playlistUrl);
+    const buffer = source.addSourceBuffer(mime);
+    if (playlist.init) await append(buffer, await bytes(playlist.init));
+    for (const segment of playlist.segments) await append(buffer, await bytes(segment));
+  }
+
+  /** Plays an HLS fMP4 master playlist (one video variant, one audio rendition). */
+  async function playHls(video, masterUrl) {
+    const master = await text(masterUrl);
+    const audio = /#EXT-X-MEDIA:TYPE=AUDIO.*URI="([^"]+)"/.exec(master);
+    const variant = master.split(/\r?\n/).find((line) => line && !line.startsWith('#'));
+    if (!variant || !('MediaSource' in window)) return;
+    const source = new MediaSource();
+    video.src = URL.createObjectURL(source);
+    await new Promise((resolve) => source.addEventListener('sourceopen', resolve, { once: true }));
+    const jobs = [feed(source, 'video/mp4; codecs="avc1.640015"', resolveUrl(variant, masterUrl))];
+    if (audio) jobs.push(feed(source, 'audio/mp4; codecs="mp4a.40.2"', resolveUrl(audio[1], masterUrl)));
+    await Promise.all(jobs);
+    if (source.readyState === 'open') source.endOfStream();
+  }
+
+  window.MiniPlayer = { playHls };
+})();

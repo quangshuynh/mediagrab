@@ -7,6 +7,8 @@ import {
   AdContainerCache,
   collectMediaElements,
   contentShadowRootGetter,
+  frameOriginsOf,
+  reportKey,
   scanElement,
   scanOpenGraph,
 } from './scan';
@@ -64,6 +66,7 @@ const RESOURCE_PATTERN =
  * detector that starts later (for example when the popup opens).
  */
 const DEFAULT_RESOURCE_BUFFER_SIZE = 250;
+const MAX_FRAME_ORIGINS = 50;
 
 interface DetectorHandle {
   rescan(): void;
@@ -128,6 +131,7 @@ class Detector implements DetectorHandle {
   private readonly getShadowRoot = contentShadowRootGetter();
   private readonly watchedShadowRoots = new WeakSet<ShadowRoot>();
   private shadowRootCount = 0;
+  private readonly frameOrigins = new Set<string>();
   private readonly cleanups: Array<() => void> = [];
 
   async start(): Promise<void> {
@@ -212,6 +216,7 @@ class Detector implements DetectorHandle {
   private enqueue(items: RawItem[]): void {
     for (const item of items) {
       const signature = JSON.stringify([
+        item.url,
         item.width,
         item.height,
         item.duration,
@@ -221,10 +226,12 @@ class Detector implements DetectorHandle {
         item.variants.length,
         item.ad,
         item.thumbnailOf,
+        item.player,
       ]);
-      if (this.sent.get(item.url) === signature) continue;
-      if (!this.sent.has(item.url) && this.sent.size >= MAX_ITEMS_PER_PAGE) continue;
-      this.sent.set(item.url, signature);
+      const id = reportKey(item);
+      if (this.sent.get(id) === signature) continue;
+      if (!this.sent.has(id) && this.sent.size >= MAX_ITEMS_PER_PAGE) continue;
+      this.sent.set(id, signature);
       this.queue.push(item);
     }
     if (this.queue.length > 0) this.scheduleFlush();
@@ -254,6 +261,7 @@ class Detector implements DetectorHandle {
       frameUrl: location.href,
       isTop: this.isTop,
       items: batch,
+      frameOrigins: [...this.frameOrigins],
       stats: this.stats(),
     });
     if (this.queue.length > 0) this.scheduleFlush();
@@ -297,6 +305,7 @@ class Detector implements DetectorHandle {
     const step = () => {
       if (this.stopped) return;
       const sliceStart = performance.now();
+      const sliceFrom = index;
       const base = this.base();
       const found: RawItem[] = [];
       while (index < elements.length && performance.now() - sliceStart < SLICE_BUDGET_MS) {
@@ -304,6 +313,7 @@ class Detector implements DetectorHandle {
         if (element?.isConnected) found.push(...scanElement(element, base, this.ads));
       }
       busy += performance.now() - sliceStart;
+      this.noteFrames(elements.slice(sliceFrom, index));
       this.enqueue(found);
       if (index < elements.length) {
         schedule(step);
@@ -316,6 +326,13 @@ class Detector implements DetectorHandle {
     schedule(step);
   }
 
+  private noteFrames(elements: Element[]): void {
+    for (const origin of frameOriginsOf(elements, this.base())) {
+      if (this.frameOrigins.size >= MAX_FRAME_ORIGINS) return;
+      this.frameOrigins.add(origin);
+    }
+  }
+
   /** Lets the popup distinguish "scanned, nothing found" from "not scanned yet". */
   private reportEmptyScan(): void {
     void this.send({
@@ -325,6 +342,7 @@ class Detector implements DetectorHandle {
       frameUrl: location.href,
       isTop: true,
       items: [],
+      frameOrigins: [...this.frameOrigins],
       stats: this.stats(),
     });
   }
@@ -402,6 +420,8 @@ class Detector implements DetectorHandle {
             variants: [],
             ad: false,
             thumbnailOf: null,
+            element: null,
+            player: null,
           });
         }
         if (items.length > 0) this.enqueue(items);

@@ -15,11 +15,20 @@ import {
   normalizeMime,
   type FormatCategory,
 } from './formats';
+import {
+  providerFromEmbedUrl,
+  providerFromMediaUrl,
+  providerFromPageUrl,
+  providerThumbnail,
+  type ProviderId,
+  type ProviderInfo,
+} from './providers';
 import type {
   Capability,
   DetectionMethod,
   DomSource,
   MediaCategory,
+  PlayerDetails,
   QualityVariant,
   StreamInfo,
   StreamProtocol,
@@ -55,6 +64,10 @@ export interface ClassifiedMedia {
   frameUrl: string | null;
   /** 3 = response header, 2 = type attribute, 1 = file extension, 0 = element kind. */
   confidence: number;
+  provider: ProviderId | null;
+  player: PlayerDetails | null;
+  /** The media element this came from, within its document. */
+  elementKey: string | null;
 }
 
 export type ClassificationResult =
@@ -63,6 +76,12 @@ export type ClassificationResult =
 export interface ClassifyOptions {
   /** Longest data: URL (in characters) that is offered for download. */
   maxDataUrlLength?: number;
+  /**
+   * Address of the document the observation came from (the frame, or the top
+   * page). A player on a provider's own page (a YouTube watch page) belongs to
+   * that provider.
+   */
+  documentUrl?: string | null;
 }
 
 const DEFAULT_MAX_DATA_URL_LENGTH = 2_000_000;
@@ -82,7 +101,32 @@ export const UNSUPPORTED_MESSAGES: Record<UnsupportedInfo['code'], string> = {
     'This streaming format (Adobe HDS or Microsoft Smooth Streaming) is not supported.',
   'unsupported-manifest': 'The stream manifest uses features MediaGrab does not support.',
   'empty-stream': 'The stream manifest does not list any downloadable media.',
+  'official-download':
+    "This platform does not make its videos available as files to other apps. If the video is yours, download it with the platform's own tools.",
+  'embedded-player':
+    'This video plays in a player embedded from another site. MediaGrab can save it only if that player loads an unencrypted file or stream that MediaGrab is allowed to see.',
+  'player-not-started': 'The player has not loaded any media yet. Start playback, then scan again.',
 };
+
+/** Media hosts whose files are available only through the platform's own tools. */
+const OFFICIAL_ONLY_MEDIA_HOSTS = /(^|\.)googlevideo\.com$/i;
+
+function isOfficialOnlyMedia(url: string): boolean {
+  try {
+    return OFFICIAL_ONLY_MEDIA_HOSTS.test(new URL(url).hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Identity of a player record. Element players are keyed by their element, so
+ * a player that replaces its Media Source address (on seeking or quality
+ * changes) stays one record; embedded players by their address.
+ */
+export function playerKey(frameUrl: string | null, elementKey: string): string {
+  return `player:${frameUrl ? canonicalKey(frameUrl) : 'top'}#${elementKey}`;
+}
 
 export function unsupported(code: UnsupportedInfo['code']): UnsupportedInfo {
   return { code, message: UNSUPPORTED_MESSAGES[code] };
@@ -108,6 +152,7 @@ export function classifyCandidate(
 ): ClassificationResult {
   const scheme = classifyScheme(candidate.url);
   if (scheme === 'rejected') return { kind: 'ignore', reason: 'scheme' };
+  if (candidate.player) return classifyPlayer(candidate, options.documentUrl ?? null);
   if (scheme === 'blob') return classifyBlob(candidate);
   if (scheme === 'data-media') {
     return classifyDataUrl(candidate, options.maxDataUrlLength ?? DEFAULT_MAX_DATA_URL_LENGTH);
@@ -133,6 +178,62 @@ function classifyBlob(candidate: MediaCandidate): ClassificationResult {
   };
 }
 
+function classifyPlayer(
+  candidate: MediaCandidate,
+  documentUrl: string | null,
+): ClassificationResult {
+  const player = candidate.player;
+  if (!player) return { kind: 'ignore', reason: 'not-a-player' };
+  const embed = candidate.domSource === 'iframe';
+  if (embed && classifyScheme(candidate.url) !== 'http')
+    return { kind: 'ignore', reason: 'scheme' };
+  if (!embed && !candidate.elementKey) return { kind: 'ignore', reason: 'player-without-element' };
+  const provider: ProviderInfo | null = embed
+    ? providerFromEmbedUrl(candidate.url)
+    : documentUrl
+      ? providerFromPageUrl(documentUrl)
+      : null;
+  const category: MediaCategory = player.audio ? 'audio' : 'video';
+  let reason: UnsupportedInfo['code'];
+  if (player.encrypted) reason = 'encrypted';
+  else if (provider?.policy === 'official') reason = 'official-download';
+  else if (embed) reason = 'embedded-player';
+  else if (player.mediaSource) reason = 'blob-url';
+  else reason = 'player-not-started';
+  const base = baseResult(candidate, candidate.url);
+  const fallbackTitle = provider
+    ? `${provider.name} ${category}`
+    : player.mediaSource
+      ? category === 'audio'
+        ? 'Streaming audio'
+        : 'Streaming video'
+      : category === 'audio'
+        ? 'Audio player'
+        : 'Video player';
+  return {
+    ...base,
+    key: embed
+      ? `player:embed:${canonicalKey(candidate.url)}`
+      : playerKey(candidate.frameUrl, candidate.elementKey ?? ''),
+    category,
+    capability: 'none',
+    unsupported: unsupported(reason),
+    title: base.title ?? fallbackTitle,
+    filename: category,
+    thumbnailUrl: base.thumbnailUrl ?? (provider ? providerThumbnail(provider) : null),
+    provider: provider?.id ?? null,
+    player: {
+      kind: embed ? 'embed' : 'element',
+      watchUrl: provider?.watchUrl ?? null,
+      videoId: provider?.videoId ?? null,
+      started: embed ? null : player.started,
+      encrypted: player.encrypted,
+      mediaSource: player.mediaSource,
+    },
+    confidence: 0,
+  };
+}
+
 function classifyDataUrl(candidate: MediaCandidate, maxLength: number): ClassificationResult {
   const { mime } = normalizeMime(/^data:([^;,]*)/i.exec(candidate.url)?.[1] ?? null);
   const info = mime ? lookupMime(mime) : null;
@@ -154,6 +255,11 @@ function classifyDataUrl(candidate: MediaCandidate, maxLength: number): Classifi
 }
 
 function classifyHttp(candidate: MediaCandidate): ClassificationResult {
+  if (isOfficialOnlyMedia(candidate.url)) {
+    // YouTube's media servers: never offered. The page's player explains the
+    // official download options instead.
+    return { kind: 'ignore', reason: 'official-platform' };
+  }
   const best = pickPrimaryVariant(candidate);
   const url = best?.url ?? candidate.url;
   const dispositionName = filenameFromContentDisposition(candidate.contentDisposition);
@@ -306,6 +412,9 @@ function baseResult(candidate: MediaCandidate, url: string): ClassifiedMedia {
     live: null,
     frameUrl: candidate.frameUrl,
     confidence: 0,
+    provider: providerFromMediaUrl(url),
+    player: null,
+    elementKey: candidate.elementKey,
   };
 }
 

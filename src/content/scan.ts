@@ -1,4 +1,5 @@
 import { extensionFromUrl, lookupExtension } from '../core/media/formats';
+import { providerFromEmbedUrl } from '../core/media/providers';
 import type { RawItem } from '../core/messages';
 import { MAX_DATA_URL_LENGTH, MAX_URL_LENGTH } from '../core/limits';
 import { classifyScheme, toAbsoluteUrl } from '../core/security/url';
@@ -6,9 +7,9 @@ import { cleanText } from '../core/util/text';
 
 /**
  * DOM media scanning. Reads only publicly exposed media references
- * (media elements, images, tracks, links, embeds, Open Graph tags) and never
- * modifies the page. Every value is normalised so the resulting report always
- * satisfies the background's message schema.
+ * (media elements, images, tracks, links, embeds, player frames, Open Graph
+ * tags) and never modifies the page. Every value is normalised so the
+ * resulting report always satisfies the background's message schema.
  */
 
 type Variant = RawItem['variants'][number];
@@ -16,6 +17,7 @@ type Variant = RawItem['variants'][number];
 const ELEMENT_SELECTOR = [
   'video',
   'audio',
+  'iframe',
   'img',
   'track',
   'a[href]',
@@ -50,6 +52,26 @@ const AD_ATTRIBUTES = [
   'data-google-query-id',
 ];
 const PLACEHOLDER = /(placeholder|blank\.gif|spacer\.gif|pixel\.gif|transparent\.(gif|png)|1x1)/i;
+/** Frame permissions that only video players ask for, alone or together. */
+const PLAYER_FRAME_FEATURES = /\b(encrypted-media|picture-in-picture)\b/i;
+const AUTOPLAY_FEATURE = /\bautoplay\b/i;
+const FULLSCREEN_FEATURE = /\bfullscreen\b/i;
+/** Smallest rendered size of a media element without controls that is listed as a player. */
+const MIN_PLAYER_WIDTH = 160;
+const MIN_PLAYER_HEIGHT = 90;
+
+const elementKeys = new WeakMap<Element, string>();
+let elementCounter = 0;
+
+/** A stable id for a media element within this document (kept only in the detector's memory). */
+export function elementKeyOf(element: Element): string {
+  let key = elementKeys.get(element);
+  if (!key) {
+    key = `m${++elementCounter}`;
+    elementKeys.set(element, key);
+  }
+  return key;
+}
 
 function resolve(value: string | null | undefined, base: string, allowBlob = false): string | null {
   if (!value) return null;
@@ -88,6 +110,8 @@ function item(url: string, source: RawItem['source'], extra: Partial<RawItem> = 
     variants: [],
     ad: false,
     thumbnailOf: null,
+    element: null,
+    player: null,
     ...extra,
   };
 }
@@ -211,6 +235,8 @@ function hostTitle(element: Element): string | null {
 function scanMediaElement(element: Element, base: string, ads: AdContainerCache): RawItem[] {
   const kind = element.localName === 'audio' ? 'audio' : 'video';
   const media = element as HTMLMediaElement;
+  // Camera and call streams (MediaStream) are not media files.
+  if (typeof MediaStream === 'function' && media.srcObject instanceof MediaStream) return [];
   const sourceTypes = new Map<string, string | null>();
   const urls: string[] = [];
   for (const source of Array.from(element.children)) {
@@ -238,8 +264,80 @@ function scanMediaElement(element: Element, base: string, ads: AdContainerCache)
     title: titleOf(element),
     thumbnailUrl: video ? resolve(element.getAttribute('poster'), base) : null,
     ad: ads.isInAdContainer(element),
+    element: elementKeyOf(element),
   };
-  return urls.map((url) => item(url, kind, { ...shared, mime: sourceTypes.get(url) ?? null }));
+  const files = urls.filter((url) => !url.startsWith('blob:'));
+  if (files.length > 0) {
+    return files.map((url) => item(url, kind, { ...shared, mime: sourceTypes.get(url) ?? null }));
+  }
+  // No file address: a Media Source player, or one that has not loaded anything yet.
+  const blobUrl = urls[0] ?? null;
+  const mediaSource = blobUrl != null || media.srcObject != null;
+  if (!mediaSource && !isVisiblePlayer(element, media)) return [];
+  const documentUrl = resolve(element.ownerDocument.URL, base);
+  const url = blobUrl ?? documentUrl;
+  if (!url) return [];
+  return [
+    item(url, kind, {
+      ...shared,
+      player: {
+        started: !media.paused || media.currentTime > 0,
+        encrypted: media.mediaKeys != null,
+        mediaSource,
+        audio: kind === 'audio',
+      },
+    }),
+  ];
+}
+
+function isVisiblePlayer(element: Element, media: HTMLMediaElement): boolean {
+  if (media.controls || element.hasAttribute('controls')) return true;
+  if (element.localName === 'audio') return false;
+  const rect = element.getBoundingClientRect();
+  return rect.width >= MIN_PLAYER_WIDTH && rect.height >= MIN_PLAYER_HEIGHT;
+}
+
+/**
+ * Embedded player frames: recognised providers (YouTube, Vimeo, Loom, Wistia...)
+ * and other frames that ask for player-only features. The frame's content is
+ * not read here: a detector runs inside it only where the user allowed access.
+ */
+function scanFrame(element: Element, base: string, ads: AdContainerCache): RawItem[] {
+  const url = resolve(element.getAttribute('src') || element.getAttribute('data-src'), base);
+  if (!url || classifyScheme(url) !== 'http') return [];
+  const provider = providerFromEmbedUrl(url);
+  if (!provider && !asksForPlayerFeatures(element)) return [];
+  return [
+    item(url, 'iframe', {
+      title: titleOf(element),
+      ad: ads.isInAdContainer(element),
+      player: { started: null, encrypted: false, mediaSource: false, audio: false },
+    }),
+  ];
+}
+
+function asksForPlayerFeatures(element: Element): boolean {
+  const allow = element.getAttribute('allow') ?? '';
+  return (
+    PLAYER_FRAME_FEATURES.test(allow) ||
+    (AUTOPLAY_FEATURE.test(allow) && FULLSCREEN_FEATURE.test(allow))
+  );
+}
+
+/** Origins of the frames among `elements` (diagnostics only: no paths or queries). */
+export function frameOriginsOf(elements: Iterable<Element>, base: string): string[] {
+  const origins = new Set<string>();
+  for (const element of elements) {
+    if (element.localName !== 'iframe') continue;
+    const url = resolve(element.getAttribute('src'), base);
+    if (!url || classifyScheme(url) !== 'http') continue;
+    try {
+      origins.add(new URL(url).origin);
+    } catch {
+      // Unparseable addresses are skipped.
+    }
+  }
+  return [...origins];
 }
 
 function scanImage(element: Element, base: string, ads: AdContainerCache): RawItem[] {
@@ -375,6 +473,8 @@ export function scanElement(
     case 'video':
     case 'audio':
       return scanMediaElement(element, base, ads);
+    case 'iframe':
+      return scanFrame(element, base, ads);
     case 'img':
       return scanImage(element, base, ads);
     case 'track':
@@ -493,6 +593,11 @@ export function scanOpenGraph(document: Document, base: string): RawItem[] {
   return items;
 }
 
+/** Identity of a reported item: players by element (several may share the page address), media by URL. */
+export function reportKey(entry: RawItem): string {
+  return entry.player && entry.element ? `player:${entry.element}` : entry.url;
+}
+
 /** Full scan of a document or subtree, shadow roots included. Each URL is reported once. */
 export function scanRoot(
   root: ParentNode,
@@ -504,8 +609,9 @@ export function scanRoot(
   const items: RawItem[] = [];
   const add = (found: RawItem[]) => {
     for (const entry of found) {
-      if (seen.has(entry.url)) continue;
-      seen.add(entry.url);
+      const id = reportKey(entry);
+      if (seen.has(id)) continue;
+      seen.add(id);
       items.push(entry);
     }
   };

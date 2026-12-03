@@ -52,8 +52,25 @@ export const RawItemSchema = z.object({
     .max(32),
   ad: z.boolean(),
   thumbnailOf: urlString.nullable(),
+  /** Identifies the media element within its document. */
+  element: z
+    .string()
+    .regex(/^[a-z0-9-]{1,40}$/)
+    .nullable()
+    .default(null),
+  /** Present when the item is a player (embedded frame or element without a visible file). */
+  player: z
+    .object({
+      started: z.boolean().nullable(),
+      encrypted: z.boolean(),
+      mediaSource: z.boolean(),
+      audio: z.boolean(),
+    })
+    .nullable()
+    .default(null),
 });
 export type RawItem = z.infer<typeof RawItemSchema>;
+export type RawItemInput = z.input<typeof RawItemSchema>;
 
 export const PageMetaSchema = z.object({
   siteName: text(200),
@@ -94,6 +111,8 @@ const DetectorMessageSchema = z.discriminatedUnion('type', [
       .max(5000)
       .transform((items) => items.slice(0, MAX_REPORT_ITEMS)),
     /** Scan cost measured by the detector, shown as diagnostics. */
+    /** Origins of the frames embedded in this document (diagnostics). */
+    frameOrigins: z.array(z.string().max(300)).max(50).default([]),
     stats: z
       .object({
         scanMs: z.number().finite().nonnegative().max(600_000),
@@ -136,6 +155,8 @@ export function rawItemToCandidate(item: RawItem, frameUrl: string | null): Medi
     variants: item.variants,
     adHint: item.ad,
     thumbnailOf: item.thumbnailOf,
+    elementKey: item.element,
+    player: item.player,
   };
 }
 

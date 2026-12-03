@@ -46,6 +46,8 @@ const record: MediaRecord = {
   live: null,
   hidden: false,
   confidence: 1,
+  provider: null,
+  player: null,
 };
 
 const meta = {

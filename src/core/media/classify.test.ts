@@ -383,3 +383,164 @@ describe('classifyCandidate: advertisements', () => {
     expect(media(classifyCandidate(candidate('https://x.test/clip.mp4'))).likelyAd).toBe(false);
   });
 });
+
+describe('classifyCandidate: players', () => {
+  const notStarted = { started: false, encrypted: false, mediaSource: false, audio: false };
+  const embedded = { started: null, encrypted: false, mediaSource: false, audio: false };
+
+  it('lists an embedded YouTube player as needing the official download method', () => {
+    const result = media(
+      classifyCandidate(
+        candidate('https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?rel=0', {
+          domSource: 'iframe',
+          title: 'Course trailer',
+          player: embedded,
+        }),
+      ),
+    );
+    expect(result).toMatchObject({
+      key: 'player:embed:https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?rel=0',
+      category: 'video',
+      capability: 'none',
+      unsupported: { code: 'official-download' },
+      provider: 'youtube',
+      title: 'Course trailer',
+      thumbnailUrl: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg',
+      player: {
+        kind: 'embed',
+        watchUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+        videoId: 'dQw4w9WgXcQ',
+        started: null,
+      },
+    });
+  });
+
+  it('explains embedded players of other providers', () => {
+    const result = media(
+      classifyCandidate(
+        candidate('https://www.loom.com/embed/0123456789abcdef0123456789abcdef', {
+          domSource: 'iframe',
+          player: embedded,
+        }),
+      ),
+    );
+    expect(result).toMatchObject({
+      unsupported: { code: 'embedded-player' },
+      provider: 'loom',
+      title: 'Loom video',
+      player: { watchUrl: 'https://www.loom.com/share/0123456789abcdef0123456789abcdef' },
+    });
+  });
+
+  it('keys element players by their element, not their Media Source address', () => {
+    const first = media(
+      classifyCandidate(
+        candidate('blob:https://school.test/7d0d6c2e', {
+          domSource: 'video',
+          elementKey: 'm4',
+          player: { ...notStarted, started: true, mediaSource: true },
+        }),
+      ),
+    );
+    const second = media(
+      classifyCandidate(
+        candidate('blob:https://school.test/a51f9b10', {
+          domSource: 'video',
+          elementKey: 'm4',
+          player: { ...notStarted, started: true, mediaSource: true },
+        }),
+      ),
+    );
+    expect(first.key).toBe('player:top#m4');
+    expect(second.key).toBe(first.key);
+    expect(first).toMatchObject({
+      unsupported: { code: 'blob-url' },
+      title: 'Streaming video',
+      player: { kind: 'element', started: true, mediaSource: true },
+    });
+  });
+
+  it('distinguishes players that have not started from protected ones', () => {
+    const idle = media(
+      classifyCandidate(
+        candidate('https://school.test/classroom/lesson-2', {
+          domSource: 'video',
+          elementKey: 'm1',
+          frameUrl: 'https://player.school.test/v/9',
+          player: notStarted,
+        }),
+      ),
+    );
+    expect(idle).toMatchObject({
+      key: 'player:https://player.school.test/v/9#m1',
+      unsupported: { code: 'player-not-started' },
+      title: 'Video player',
+    });
+    const protectedPlayer = media(
+      classifyCandidate(
+        candidate('blob:https://tv.test/1', {
+          domSource: 'video',
+          elementKey: 'm2',
+          player: { started: true, encrypted: true, mediaSource: true, audio: false },
+        }),
+      ),
+    );
+    expect(protectedPlayer.unsupported?.code).toBe('encrypted');
+  });
+
+  it("recognises the player on a provider's own page", () => {
+    const result = media(
+      classifyCandidate(
+        candidate('blob:https://www.youtube.com/5c1e', {
+          domSource: 'video',
+          elementKey: 'm1',
+          player: { started: true, encrypted: false, mediaSource: true, audio: false },
+        }),
+        { documentUrl: 'https://www.youtube.com/shorts/aB3_-x9Zk0Q' },
+      ),
+    );
+    expect(result).toMatchObject({
+      provider: 'youtube',
+      unsupported: { code: 'official-download' },
+      player: { videoId: 'aB3_-x9Zk0Q', watchUrl: 'https://www.youtube.com/watch?v=aB3_-x9Zk0Q' },
+    });
+  });
+
+  it('ignores player reports without an element or with unusable addresses', () => {
+    expect(
+      classifyCandidate(
+        candidate('https://site.test/page', { domSource: 'video', player: notStarted }),
+      ).kind,
+    ).toBe('ignore');
+    expect(
+      classifyCandidate(candidate('javascript:void(0)', { domSource: 'iframe', player: embedded }))
+        .kind,
+    ).toBe('ignore');
+  });
+});
+
+describe('classifyCandidate: providers and official-only media', () => {
+  it('attributes streams to the provider that serves them', () => {
+    const result = media(
+      classifyCandidate(
+        candidate('https://stream.video.skool.com/Xyz123abc.m3u8?token=abc', {
+          method: 'resource-timing',
+        }),
+      ),
+    );
+    expect(result).toMatchObject({ category: 'stream', capability: 'stream', provider: 'skool' });
+  });
+
+  it("never offers files from YouTube's media servers", () => {
+    expect(
+      classifyCandidate(
+        candidate('https://rr4---sn-abc.googlevideo.com/videoplayback?mime=video%2Fmp4', {
+          method: 'network',
+          mimeHint: 'video/mp4',
+          mimeFromHeader: true,
+          requestType: 'media',
+        }),
+      ),
+    ).toEqual({ kind: 'ignore', reason: 'official-platform' });
+  });
+});

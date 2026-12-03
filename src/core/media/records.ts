@@ -53,6 +53,8 @@ export function createRecord(classified: ClassifiedMedia, context: PageContext):
     live: classified.live,
     hidden: false,
     confidence: classified.confidence,
+    provider: classified.provider,
+    player: classified.player,
   };
 }
 
@@ -107,6 +109,9 @@ export function mergeRecord(
     live: incoming.live ?? existing.live,
     frameUrl: existing.frameUrl ?? incoming.frameUrl,
     confidence: Math.max(existing.confidence, incoming.confidence),
+    provider: existing.provider ?? incoming.provider,
+    // A player's state (started, Media Source, protection) follows the latest report.
+    player: incoming.player ?? existing.player,
   };
 }
 

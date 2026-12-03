@@ -1,5 +1,5 @@
 import { canonicalKey } from '../core/media/canonical';
-import { unsupported, type ClassifiedMedia } from '../core/media/classify';
+import { playerKey, unsupported, type ClassifiedMedia } from '../core/media/classify';
 import { createRecord, mergeRecord, recordId } from '../core/media/records';
 import type { MediaCategory, MediaRecord, PageMeta } from '../core/media/types';
 import type { ScanStats } from '../core/messages';
@@ -220,6 +220,10 @@ export class TabStore {
     for (const item of items) {
       const graceUntil = tab.previousRouteKeys?.[item.key];
       if (options.fromNetwork && graceUntil != null && graceUntil > now) continue;
+      if (!item.player && item.elementKey) {
+        // The element now has a media file of its own: it is no longer just a player.
+        delete tab.records[recordId(tabId, playerKey(item.frameUrl, item.elementKey))];
+      }
       const id = recordId(tabId, item.key);
       const existing = tab.records[id];
       tab.records[id] = existing
@@ -375,6 +379,9 @@ export class TabStore {
         live: null,
         frameUrl: null,
         confidence: 0,
+        provider: null,
+        player: null,
+        elementKey: null,
       },
       {
         tabId: tab.tabId,

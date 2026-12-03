@@ -31,6 +31,8 @@ const item: RawItem = {
   variants: [],
   ad: false,
   thumbnailOf: null,
+  element: null,
+  player: null,
 };
 
 describe('parseDetectorMessage', () => {

@@ -41,11 +41,17 @@ export class DetectionService {
     private readonly extensionOrigin: string,
   ) {}
 
-  private classify(candidates: MediaCandidate[]): { media: ClassifiedMedia[]; segments: number } {
+  private classify(
+    candidates: MediaCandidate[],
+    documentUrl: string | null = null,
+  ): { media: ClassifiedMedia[]; segments: number } {
     const media: ClassifiedMedia[] = [];
     let segments = 0;
     for (const candidate of candidates) {
-      const result = classifyCandidate(candidate, { maxDataUrlLength: MAX_STORED_DATA_URL });
+      const result = classifyCandidate(candidate, {
+        maxDataUrlLength: MAX_STORED_DATA_URL,
+        documentUrl,
+      });
       if (result.kind === 'media') media.push(result);
       else if (result.kind === 'segment') segments += 1;
     }
@@ -120,6 +126,7 @@ export class DetectionService {
     const frameUrl = message.isTop ? null : message.frameUrl;
     const { media, segments } = this.classify(
       message.items.map((item) => rawItemToCandidate(item, frameUrl)),
+      message.isTop ? tab.pageUrl : message.frameUrl,
     );
     this.store.ingest(tabId, media, segments);
     if (message.isTop) {

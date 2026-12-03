@@ -223,3 +223,56 @@ describe('shadow DOM', () => {
     }
   });
 });
+
+describe('players', () => {
+  it('reports recognised embedded players with their frame title', () => {
+    setBody(`
+      <iframe src="https://www.youtube.com/embed/dQw4w9WgXcQ" title="Welcome to the course"
+        allow="accelerometer; autoplay; encrypted-media; picture-in-picture"></iframe>
+      <iframe src="https://player.vimeo.com/video/76979871?h=8272103f6e"></iframe>`);
+    expect(scan()).toEqual([
+      expect.objectContaining({
+        url: 'https://www.youtube.com/embed/dQw4w9WgXcQ',
+        source: 'iframe',
+        title: 'Welcome to the course',
+        player: { started: null, encrypted: false, mediaSource: false, audio: false },
+      }),
+      expect.objectContaining({ url: 'https://player.vimeo.com/video/76979871?h=8272103f6e' }),
+    ]);
+  });
+
+  it('reports unknown frames only when they ask for player features', () => {
+    setBody(`
+      <iframe src="https://video.example.test/e/42" allow="autoplay; encrypted-media"></iframe>
+      <iframe src="https://maps.example.test/embed?pb=1" allowfullscreen></iframe>
+      <iframe src="https://chat.example.test/widget" allow="microphone"></iframe>
+      <iframe srcdoc="<p>inline</p>"></iframe>`);
+    expect(scan().map((found) => found.url)).toEqual(['https://video.example.test/e/42']);
+  });
+
+  it('reports a video element without a file as a player that has not started', () => {
+    setBody('<video controls title="Lesson 2"></video><video></video><audio></audio>');
+    const found = scan();
+    expect(found).toHaveLength(1);
+    expect(found[0]).toMatchObject({
+      url: 'https://site.test/articles/page.html',
+      source: 'video',
+      title: 'Lesson 2',
+      player: { started: false, encrypted: false, mediaSource: false, audio: false },
+    });
+    expect(found[0]?.element).toMatch(/^m\d+$/);
+  });
+
+  it('keeps several players on one page apart', () => {
+    setBody('<video controls></video><video controls></video>');
+    const elements = scan().map((found) => found.element);
+    expect(new Set(elements).size).toBe(2);
+  });
+
+  it('reports a media file and no player once the element has a source', () => {
+    setBody('<video controls src="/media/lesson.mp4"></video>');
+    expect(scan()).toEqual([
+      expect.objectContaining({ url: 'https://site.test/media/lesson.mp4', player: null }),
+    ]);
+  });
+});
