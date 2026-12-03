@@ -262,3 +262,28 @@ describe('TabStore players', () => {
     ]);
   });
 });
+
+describe('TabStore diagnostics', () => {
+  it('accumulates detection facts for the page and starts over on a new page', () => {
+    const { store } = createStore();
+    store.startPage(1, page(1));
+    store.noteDiagnostics(1, { detectorOrigin: 'https://site.test' });
+    store.noteDiagnostics(1, { detectorOrigin: 'https://player.test' });
+    store.noteDiagnostics(1, {
+      frameOrigins: ['https://player.test', 'https://ads.test'],
+      rejected: { 'not-media': 2 },
+      scanned: { resourceBufferFull: true, startedLate: true },
+    });
+    store.noteDiagnostics(1, { rejected: { 'not-media': 1, scheme: 1 } });
+    expect(store.get(1)?.diagnostics).toEqual({
+      frameOrigins: ['https://player.test', 'https://ads.test'],
+      detectorOrigins: { 'https://site.test': 1, 'https://player.test': 1 },
+      rejected: { 'not-media': 3, scheme: 1 },
+      lastScanAt: 1000,
+      resourceBufferFull: true,
+      startedLate: true,
+    });
+    store.startPage(1, page(1, 'doc-next'));
+    expect(store.get(1)?.diagnostics?.rejected).toEqual({});
+  });
+});

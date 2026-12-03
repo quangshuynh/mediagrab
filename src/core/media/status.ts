@@ -1,0 +1,101 @@
+import { PROVIDERS } from './providers';
+import type { MediaRecord } from './types';
+
+/**
+ * What MediaGrab can tell the user about a page or a player. Statuses are
+ * derived from records and frame access only, so the popup, the diagnostics
+ * panel and the exported report always agree.
+ */
+export type PlayerStatus =
+  | 'permission-required'
+  | 'not-started'
+  | 'stream'
+  | 'source-unavailable'
+  | 'official-download'
+  | 'protected';
+
+export type PageStatus = 'no-media' | 'media' | 'player' | PlayerStatus;
+
+export const STATUS_LABELS: Record<PageStatus, string> = {
+  'no-media': 'No media detected',
+  media: 'Media detected',
+  player: 'Video player detected',
+  'permission-required': 'Additional site permission required',
+  'not-started': 'Playback has not started',
+  stream: 'Stream detected',
+  'source-unavailable': 'Media source unavailable',
+  'official-download': 'Official download required',
+  protected: 'Protected media unsupported',
+};
+
+export interface StatusContext {
+  records: MediaRecord[];
+  /** Whether MediaGrab can read frames of an origin (a detector runs there, or access was granted). */
+  canReadOrigin: (origin: string) => boolean;
+}
+
+export function originOf(url: string | null | undefined): string | null {
+  if (!url) return null;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.origin : null;
+  } catch {
+    return null;
+  }
+}
+
+function isPlayableStream(record: MediaRecord): boolean {
+  return record.capability === 'stream' && !record.likelyAd;
+}
+
+/** The status of one player record; null for media resources. */
+export function playerStatus(record: MediaRecord, context: StatusContext): PlayerStatus | null {
+  const player = record.player;
+  if (!player) return null;
+  if (player.encrypted) return 'protected';
+  if (record.provider && PROVIDERS[record.provider].policy === 'official') {
+    return 'official-download';
+  }
+  if (player.kind === 'embed') {
+    const origin = originOf(record.url);
+    if (origin && !context.canReadOrigin(origin)) return 'permission-required';
+  }
+  // The stream is listed separately: it is what a Media Source player plays.
+  if (context.records.some(isPlayableStream)) return 'stream';
+  if (player.kind === 'element' && player.started === false && !player.mediaSource) {
+    return 'not-started';
+  }
+  return 'source-unavailable';
+}
+
+/** Most actionable first: what the user can change comes before what nobody can. */
+const PLAYER_PRIORITY: PlayerStatus[] = [
+  'permission-required',
+  'not-started',
+  'official-download',
+  'protected',
+  'source-unavailable',
+  'stream',
+];
+
+/** One status that sums up the page. */
+export function pageStatus(context: StatusContext): PageStatus {
+  const records = context.records.filter((record) => !record.hidden);
+  if (records.some(isPlayableStream)) return 'stream';
+  const playable = records.filter(
+    (record) =>
+      !record.player &&
+      (record.category === 'video' || record.category === 'audio') &&
+      !record.likelyAd,
+  );
+  if (playable.some((record) => record.capability === 'direct')) return 'media';
+  if (playable.some((record) => record.unsupported?.code === 'encrypted')) return 'protected';
+  const statuses = new Set(
+    records
+      .map((record) => playerStatus(record, context))
+      .filter((status): status is PlayerStatus => status != null),
+  );
+  for (const status of PLAYER_PRIORITY) if (statuses.has(status)) return status;
+  if (records.some((record) => record.player)) return 'player';
+  return records.length > 0 ? 'media' : 'no-media';
+}

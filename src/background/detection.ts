@@ -44,8 +44,9 @@ export class DetectionService {
   private classify(
     candidates: MediaCandidate[],
     documentUrl: string | null = null,
-  ): { media: ClassifiedMedia[]; segments: number } {
+  ): { media: ClassifiedMedia[]; segments: number; rejected: Record<string, number> } {
     const media: ClassifiedMedia[] = [];
+    const rejected: Record<string, number> = {};
     let segments = 0;
     for (const candidate of candidates) {
       const result = classifyCandidate(candidate, {
@@ -54,8 +55,9 @@ export class DetectionService {
       });
       if (result.kind === 'media') media.push(result);
       else if (result.kind === 'segment') segments += 1;
+      else rejected[result.reason] = (rejected[result.reason] ?? 0) + 1;
     }
-    return { media, segments };
+    return { media, segments, rejected };
   }
 
   private blocked(pageUrl: string, incognito: boolean, settings: Settings): boolean {
@@ -92,6 +94,7 @@ export class DetectionService {
     const active = message.manual || isAutoDetectionAllowed(topPageUrl, settings);
     if (!active) return { active: false };
 
+    const detectorOrigin = originOf(message.frameUrl ?? message.pageUrl);
     if (message.isTop && sender.frameId === 0) {
       this.store.startPage(
         tabId,
@@ -112,6 +115,7 @@ export class DetectionService {
         incognito,
       });
     }
+    this.store.noteDiagnostics(tabId, { detectorOrigin });
     return { active: true };
   }
 
@@ -124,11 +128,16 @@ export class DetectionService {
     if (!tab) return; // Reports are only accepted after an accepted hello.
     if (this.blocked(tab.pageUrl, incognito, settings)) return;
     const frameUrl = message.isTop ? null : message.frameUrl;
-    const { media, segments } = this.classify(
+    const { media, segments, rejected } = this.classify(
       message.items.map((item) => rawItemToCandidate(item, frameUrl)),
       message.isTop ? tab.pageUrl : message.frameUrl,
     );
     this.store.ingest(tabId, media, segments);
+    this.store.noteDiagnostics(tabId, {
+      rejected,
+      frameOrigins: message.isTop ? message.frameOrigins : [],
+      scanned: message.isTop && message.stats ? message.stats : null,
+    });
     if (message.isTop) {
       this.store.updatePage(tabId, {
         pageTitle: message.pageTitle,
@@ -174,7 +183,8 @@ export class DetectionService {
     ) {
       return;
     }
-    const { media, segments } = this.classify([candidate]);
+    const { media, segments, rejected } = this.classify([candidate]);
     this.store.ingest(details.tabId, media, segments, { fromNetwork: true });
+    if (Object.keys(rejected).length > 0) this.store.noteDiagnostics(details.tabId, { rejected });
   }
 }

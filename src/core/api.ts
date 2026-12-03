@@ -9,6 +9,30 @@ import type { ScanStats } from './messages';
 
 export type HostAccess = 'all' | 'site' | 'none';
 
+/** An embedded frame's origin and whether MediaGrab can read it (no paths or queries). */
+export interface FrameAccess {
+  origin: string;
+  /** A MediaGrab detector runs in a frame of this origin on the current page. */
+  detector: boolean;
+  /** Website access was granted for this origin. */
+  access: boolean;
+}
+
+/** Detection facts for the diagnostics panel. Contains origins and counts only. */
+export interface PageDiagnostics {
+  frames: FrameAccess[];
+  /** Observations that were not listed, by reason. */
+  rejected: Record<string, number>;
+  /** Last detector report for this page (ms since the epoch). */
+  lastScanAt: number | null;
+  /** The browser's resource timing buffer was full before detection started. */
+  resourceBufferFull: boolean;
+  /** Detection started after the page had loaded (on demand from the popup). */
+  startedLate: boolean;
+  /** Documents (the page and its frames) with a running detector. */
+  detectorFrames: number;
+}
+
 export interface TabStateResponse {
   tabId: number;
   pageUrl: string | null;
@@ -28,6 +52,7 @@ export interface TabStateResponse {
   segmentCount: number;
   meta: PageMeta | null;
   stats: ScanStats | null;
+  diagnostics: PageDiagnostics;
 }
 
 export type ScanFailureReason = 'restricted' | 'excluded' | 'incognito' | 'no-access' | 'error';

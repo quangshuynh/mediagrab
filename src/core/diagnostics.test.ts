@@ -1,0 +1,281 @@
+import { describe, expect, it } from 'vitest';
+import type { TabStateResponse } from './api';
+import { diagnosticsReport, summarizeDiagnostics } from './diagnostics';
+import { pageStatus, playerStatus } from './media/status';
+import type { MediaRecord, PlayerDetails } from './media/types';
+
+let sequence = 0;
+function record(overrides: Partial<MediaRecord> = {}): MediaRecord {
+  sequence += 1;
+  return {
+    id: `r${sequence}`,
+    key: `k${sequence}`,
+    tabId: 1,
+    pageKey: 'p',
+    pageUrl: 'https://school.test/classroom/secret-lesson?md=private',
+    pageTitle: 'Private lesson title',
+    frameUrl: null,
+    url: `https://cdn.school.test/v/${sequence}.mp4?token=SECRET-TOKEN`,
+    category: 'video',
+    mime: 'video/mp4',
+    container: 'mp4',
+    codecs: null,
+    width: null,
+    height: null,
+    duration: null,
+    size: null,
+    sizeIsEstimate: false,
+    bitrate: null,
+    methods: ['dom'],
+    domSources: ['video'],
+    detectedAt: sequence,
+    lastSeenAt: sequence,
+    capability: 'direct',
+    unsupported: null,
+    thumbnailUrl: null,
+    title: 'Private lesson video',
+    filename: 'private-lesson.mp4',
+    variants: [],
+    likelyAd: false,
+    thumbnailOf: null,
+    subtitle: null,
+    stream: null,
+    live: null,
+    hidden: false,
+    confidence: 1,
+    provider: null,
+    player: null,
+    ...overrides,
+  };
+}
+
+function player(details: Partial<PlayerDetails>, overrides: Partial<MediaRecord> = {}) {
+  return record({
+    capability: 'none',
+    unsupported: { code: 'embedded-player', message: '' },
+    player: {
+      kind: 'embed',
+      watchUrl: null,
+      videoId: null,
+      started: null,
+      encrypted: false,
+      mediaSource: false,
+      ...details,
+    },
+    ...overrides,
+  });
+}
+
+const stream = () =>
+  record({
+    url: 'https://stream.video.school.test/abc.m3u8?token=SECRET-TOKEN',
+    category: 'stream',
+    capability: 'stream',
+    container: 'm3u8',
+    provider: 'skool',
+    methods: ['resource-timing'],
+    stream: { protocol: 'hls', state: 'pending', error: null, analysis: null, observedSegments: 0 },
+  });
+
+function state(
+  records: MediaRecord[],
+  overrides: Partial<TabStateResponse> = {},
+): TabStateResponse {
+  return {
+    tabId: 1,
+    pageUrl: 'https://school.test/classroom/secret-lesson?md=private',
+    pageTitle: 'Private lesson title',
+    restricted: false,
+    excluded: false,
+    incognitoBlocked: false,
+    hostAccess: 'none',
+    autoDetect: false,
+    scanned: true,
+    records,
+    segmentCount: 0,
+    meta: null,
+    stats: {
+      scanMs: 4,
+      elements: 120,
+      shadowRoots: 2,
+      resourceBufferFull: false,
+      startedLate: true,
+    },
+    diagnostics: {
+      frames: [],
+      rejected: {},
+      lastScanAt: 1_700_000_000_000,
+      resourceBufferFull: false,
+      startedLate: true,
+      detectorFrames: 1,
+    },
+    ...overrides,
+  };
+}
+
+const readable = (origins: string[]) => ({
+  canReadOrigin: (origin: string) => origins.includes(origin),
+});
+
+describe('playerStatus', () => {
+  it('asks for access to the frame of an embedded player MediaGrab cannot read', () => {
+    const embed = player({}, { url: 'https://player.video.test/e/1' });
+    expect(playerStatus(embed, { records: [embed], ...readable([]) })).toBe('permission-required');
+    expect(
+      playerStatus(embed, { records: [embed], ...readable(['https://player.video.test']) }),
+    ).toBe('source-unavailable');
+  });
+
+  it('sends YouTube players to the official download method before anything else', () => {
+    const youtube = player(
+      { videoId: 'MGtest00001' },
+      { url: 'https://www.youtube.com/embed/MGtest00001', provider: 'youtube' },
+    );
+    expect(playerStatus(youtube, { records: [youtube], ...readable([]) })).toBe(
+      'official-download',
+    );
+  });
+
+  it('reports protected, not started and stream-backed element players', () => {
+    const element = (details: Partial<PlayerDetails>) =>
+      player(
+        { kind: 'element', started: false, ...details },
+        { url: 'blob:https://school.test/1' },
+      );
+    const none = { records: [], ...readable([]) };
+    expect(playerStatus(element({ encrypted: true, started: true }), none)).toBe('protected');
+    expect(playerStatus(element({}), none)).toBe('not-started');
+    expect(playerStatus(element({ started: true, mediaSource: true }), none)).toBe(
+      'source-unavailable',
+    );
+    const withStream = { records: [stream()], ...readable([]) };
+    expect(playerStatus(element({ started: true, mediaSource: true }), withStream)).toBe('stream');
+  });
+
+  it('returns null for media resources', () => {
+    expect(playerStatus(record(), { records: [], ...readable([]) })).toBeNull();
+  });
+});
+
+describe('pageStatus', () => {
+  it.each<[string, MediaRecord[], string]>([
+    ['nothing', [], 'no-media'],
+    ['a direct video', [record()], 'media'],
+    ['a stream with its player', [stream(), player({ kind: 'element', started: true })], 'stream'],
+    ['only images', [record({ category: 'image', container: 'jpg' })], 'media'],
+    [
+      'an unreadable embed and a YouTube player',
+      [
+        player({}, { url: 'https://player.video.test/e/1' }),
+        player({}, { url: 'https://www.youtube.com/embed/x', provider: 'youtube' }),
+      ],
+      'permission-required',
+    ],
+    [
+      'an encrypted video',
+      [record({ capability: 'none', unsupported: { code: 'encrypted', message: '' } })],
+      'protected',
+    ],
+  ])('sums up %s', (_, records, expected) => {
+    expect(pageStatus({ records, ...readable([]) })).toBe(expected);
+  });
+});
+
+describe('summarizeDiagnostics', () => {
+  it('counts what was found, filtered and rejected', () => {
+    const summary = summarizeDiagnostics(
+      state(
+        [
+          stream(),
+          record(),
+          record({ likelyAd: true }),
+          player({ kind: 'element', started: true, mediaSource: true }),
+          player({}, { url: 'https://player.video.test/e/1' }),
+        ],
+        {
+          segmentCount: 7,
+          diagnostics: {
+            frames: [{ origin: 'https://player.video.test', detector: false, access: false }],
+            rejected: { 'not-media': 3, 'official-platform': 2 },
+            lastScanAt: 1_700_000_000_000,
+            resourceBufferFull: false,
+            startedLate: true,
+            detectorFrames: 1,
+          },
+        },
+      ),
+    );
+    expect(summary).toMatchObject({
+      status: 'stream',
+      statusLabel: 'Stream detected',
+      pageOrigin: 'https://school.test',
+      detector: 'active',
+      counts: { players: 2, direct: 2, manifests: 1, unsupported: 0, filtered: 8, segments: 7 },
+      methods: { dom: 4, 'resource-timing': 1 },
+      frames: [{ origin: 'https://player.video.test', readable: false }],
+      playerStatuses: { stream: 1, 'permission-required': 1 },
+    });
+    expect(summary.rejections.map((entry) => entry.reason)).toEqual([
+      'not-media',
+      'official-platform',
+    ]);
+    expect(summary.rescan).toMatch(/Allow access/);
+  });
+
+  it('asks for a reload when the request log was full before detection started', () => {
+    const summary = summarizeDiagnostics(
+      state([player({ kind: 'element', started: true, mediaSource: true })], {
+        diagnostics: {
+          frames: [],
+          rejected: {},
+          lastScanAt: 1,
+          resourceBufferFull: true,
+          startedLate: true,
+          detectorFrames: 1,
+        },
+      }),
+    );
+    expect(summary.status).toBe('source-unavailable');
+    expect(summary.rescan).toMatch(/reload the page/);
+  });
+
+  it('reports a page that was not scanned', () => {
+    expect(summarizeDiagnostics(state([], { scanned: false }))).toMatchObject({
+      detector: 'not-started',
+      rescan: 'The page has not been scanned yet.',
+    });
+  });
+});
+
+describe('diagnosticsReport', () => {
+  it('contains origins, statuses and counts but nothing from the page itself', () => {
+    const report = diagnosticsReport(
+      state([
+        stream(),
+        record(),
+        player({}, { url: 'https://player.video.test/e/1?sig=SECRET-SIG' }),
+      ]),
+      { extensionVersion: '1.0.0', browser: ['Chromium 158'], now: new Date(0) },
+    );
+    const json = JSON.stringify(report);
+    for (const secret of [
+      'SECRET-TOKEN',
+      'SECRET-SIG',
+      'secret-lesson',
+      'md=private',
+      'Private lesson',
+      'private-lesson.mp4',
+      '/v/',
+      '/e/1',
+    ]) {
+      expect(json).not.toContain(secret);
+    }
+    expect(report.page).toMatchObject({ origin: 'https://school.test', status: 'stream' });
+    expect(report.items.map((item) => item.host)).toEqual([
+      'https://stream.video.school.test',
+      'https://cdn.school.test',
+      'https://player.video.test',
+    ]);
+    expect(report.items[0]).toMatchObject({ provider: 'skool', protocol: 'hls' });
+  });
+});

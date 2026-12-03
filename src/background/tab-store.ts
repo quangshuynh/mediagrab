@@ -58,6 +58,32 @@ export interface TabState {
    * responses for it are ignored briefly so it does not reappear on the new route.
    */
   previousRouteKeys?: Record<string, number>;
+  /** Detection facts for diagnostics (optional: state saved by older versions lacks it). */
+  diagnostics?: StoredDiagnostics;
+}
+
+export interface StoredDiagnostics {
+  /** Origins of frames embedded in the page, as its detector reported them. */
+  frameOrigins: string[];
+  /** Origin -> documents of that origin with an accepted detector. */
+  detectorOrigins: Record<string, number>;
+  rejected: Record<string, number>;
+  lastScanAt: number | null;
+  resourceBufferFull: boolean;
+  startedLate: boolean;
+}
+
+const MAX_FRAME_ORIGINS = 50;
+
+export function emptyDiagnostics(): StoredDiagnostics {
+  return {
+    frameOrigins: [],
+    detectorOrigins: {},
+    rejected: {},
+    lastScanAt: null,
+    resourceBufferFull: false,
+    startedLate: false,
+  };
 }
 
 export interface PageStart {
@@ -169,6 +195,7 @@ export class TabStore {
       updatedAt: this.options.now(),
       routeCounter,
       stats: null,
+      diagnostics: emptyDiagnostics(),
       previousRouteKeys:
         existing && sameDocument
           ? Object.fromEntries(
@@ -241,6 +268,38 @@ export class TabStore {
     this.linkThumbnails(tab);
     this.evictRecords(tab);
     tab.updatedAt = now;
+    this.changed(tabId);
+  }
+
+  /** Records detection facts for the diagnostics panel. */
+  noteDiagnostics(
+    tabId: number,
+    facts: {
+      detectorOrigin?: string | null;
+      frameOrigins?: string[];
+      rejected?: Record<string, number>;
+      scanned?: { resourceBufferFull: boolean; startedLate: boolean } | null;
+    },
+  ): void {
+    const tab = this.tabs.get(tabId);
+    if (!tab) return;
+    const diagnostics = (tab.diagnostics ??= emptyDiagnostics());
+    if (facts.detectorOrigin) {
+      diagnostics.detectorOrigins[facts.detectorOrigin] =
+        (diagnostics.detectorOrigins[facts.detectorOrigin] ?? 0) + 1;
+    }
+    for (const origin of facts.frameOrigins ?? []) {
+      if (diagnostics.frameOrigins.length >= MAX_FRAME_ORIGINS) break;
+      if (!diagnostics.frameOrigins.includes(origin)) diagnostics.frameOrigins.push(origin);
+    }
+    for (const [reason, count] of Object.entries(facts.rejected ?? {})) {
+      diagnostics.rejected[reason] = (diagnostics.rejected[reason] ?? 0) + count;
+    }
+    if (facts.scanned) {
+      diagnostics.lastScanAt = this.options.now();
+      diagnostics.resourceBufferFull ||= facts.scanned.resourceBufferFull;
+      diagnostics.startedLate ||= facts.scanned.startedLate;
+    }
     this.changed(tabId);
   }
 
