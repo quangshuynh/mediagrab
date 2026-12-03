@@ -60,6 +60,7 @@ const REJECTION_LABELS: Record<string, string> = {
   'official-platform': 'Platform media served only to its own player',
   'player-without-element': 'Player report without an element',
   'not-a-player': 'Invalid player report',
+  'stream-part': 'Rendition playlist of a stream already listed',
 };
 
 export function canReadOrigin(state: TabStateResponse, origin: string): boolean {

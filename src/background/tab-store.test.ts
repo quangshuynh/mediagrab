@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { emptyCandidate, type MediaCandidate } from '../core/media/candidate';
 import { classifyCandidate, type ClassifiedMedia } from '../core/media/classify';
+import type { StreamAnalysis } from '../core/media/types';
+import { applyStreamAnalysis } from '../core/streaming/apply';
 import { MemoryPersistence, TabStore } from './tab-store';
 
 function classified(url: string, overrides: Partial<MediaCandidate> = {}): ClassifiedMedia {
@@ -260,6 +262,67 @@ describe('TabStore players', () => {
     expect(store.records(1).map((record) => [record.url, record.player])).toEqual([
       ['https://cdn.site.test/lesson.mp4', null],
     ]);
+  });
+});
+
+describe('TabStore stream parts', () => {
+  const master = 'https://cdn.site.test/hls/master.m3u8?token=a';
+  const rendition = (name: string) => `https://cdn.site.test/hls/${name}/index.m3u8?token=a`;
+  const analysis = (uris: string[]): StreamAnalysis => ({
+    protocol: 'hls',
+    live: false,
+    encrypted: false,
+    encryption: null,
+    duration: 3,
+    video: uris.map((uri, index) => ({
+      id: `v${index}`,
+      type: 'video',
+      label: `${index}`,
+      uri,
+      width: null,
+      height: null,
+      bitrate: null,
+      codecs: null,
+      mime: null,
+      language: null,
+      hasMuxedAudio: true,
+      audioGroupId: null,
+      estimatedSize: null,
+      isDefault: index === 0,
+    })),
+    audio: [],
+    subtitles: [],
+  });
+
+  it('lists the rendition playlists of an analysed master once, as that stream', () => {
+    const { store } = createStore();
+    store.startPage(1, page(1));
+    store.ingest(
+      1,
+      [master, rendition('v0'), rendition('v1')].map((url) => classified(url)),
+      0,
+    );
+    expect(store.records(1)).toHaveLength(3);
+    const id = store.records(1).find((record) => record.url === master)?.id ?? '';
+    store.updateRecord(1, id, (record) =>
+      applyStreamAnalysis(record, analysis([rendition('v0'), rendition('v1')])),
+    );
+    expect(store.records(1).map((record) => record.url)).toEqual([master]);
+    // A player that switches quality later fetches the rendition again.
+    store.ingest(1, [classified(rendition('v1'), { method: 'network' })], 0);
+    expect(store.records(1).map((record) => record.url)).toEqual([master]);
+    expect(store.get(1)?.diagnostics?.rejected).toEqual({ 'stream-part': 3 });
+  });
+
+  it('keeps a media playlist analysed on its own', () => {
+    const { store } = createStore();
+    store.startPage(1, page(1));
+    store.ingest(1, [classified(rendition('v0'))], 0);
+    const [record] = store.records(1);
+    store.updateRecord(1, record?.id ?? '', (current) =>
+      applyStreamAnalysis(current, analysis([rendition('v0')])),
+    );
+    expect(store.records(1)).toHaveLength(1);
   });
 });
 

@@ -58,6 +58,11 @@ export interface TabState {
    * responses for it are ignored briefly so it does not reappear on the new route.
    */
   previousRouteKeys?: Record<string, number>;
+  /**
+   * Media playlists named by an analysed master playlist (canonical key -> the
+   * master's key). They are parts of that stream, so they are not listed again.
+   */
+  streamParts?: Record<string, string>;
   /** Detection facts for diagnostics (optional: state saved by older versions lacks it). */
   diagnostics?: StoredDiagnostics;
 }
@@ -88,6 +93,11 @@ export function emptyDiagnostics(): StoredDiagnostics {
     resourceBufferFull: false,
     startedLate: false,
   };
+}
+
+function noteRejected(tab: TabState, reason: string): void {
+  const diagnostics = (tab.diagnostics ??= emptyDiagnostics());
+  diagnostics.rejected[reason] = (diagnostics.rejected[reason] ?? 0) + 1;
 }
 
 export interface PageStart {
@@ -260,6 +270,10 @@ export class TabStore {
     for (const item of items) {
       const graceUntil = tab.previousRouteKeys?.[item.key];
       if (options.fromNetwork && graceUntil != null && graceUntil > now) continue;
+      if (item.category === 'stream' && tab.streamParts?.[item.key]) {
+        noteRejected(tab, 'stream-part');
+        continue;
+      }
       if (!item.player && item.elementKey) {
         // The element now has a media file of its own: it is no longer just a player.
         delete tab.records[recordId(tabId, playerKey(item.frameUrl, item.elementKey))];
@@ -344,8 +358,35 @@ export class TabStore {
     if (!tab || !record) return null;
     const next = update(record);
     tab.records[id] = next;
+    if (next.stream?.analysis && next.stream.analysis !== record.stream?.analysis) {
+      this.foldStreamParts(tab, next);
+    }
     this.changed(tabId);
     return next;
+  }
+
+  /**
+   * A master playlist names its renditions' media playlists, which players
+   * fetch as well. Once the master is analysed those playlists are parts of
+   * its stream, not streams of their own: they are removed, and later
+   * sightings are dropped.
+   */
+  private foldStreamParts(tab: TabState, master: MediaRecord): void {
+    const analysis = master.stream?.analysis;
+    if (!analysis) return;
+    const parts = (tab.streamParts ??= {});
+    for (const rendition of [...analysis.video, ...analysis.audio, ...analysis.subtitles]) {
+      // DASH renditions are representations inside the manifest, not addresses.
+      if (!/^https?:\/\//i.test(rendition.uri)) continue;
+      const key = canonicalKey(rendition.uri);
+      if (key === master.key) continue;
+      parts[key] = master.key;
+      const id = recordId(tab.tabId, key);
+      if (tab.records[id]?.category === 'stream') {
+        delete tab.records[id];
+        noteRejected(tab, 'stream-part');
+      }
+    }
   }
 
   removeTab(tabId: number): void {
