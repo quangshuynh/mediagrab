@@ -1,7 +1,7 @@
 # Known limitations
 
-MediaGrab 1.0 is deliberately limited in some areas. This page lists what it
-does not do, and why.
+MediaGrab is deliberately limited in some areas, and browsers limit it in
+others. This page lists what it does not do, and why.
 
 ## By design (will not change)
 
@@ -31,6 +31,9 @@ does not do, and why.
 ## Not in this version
 
 - **Live streams** are recognised but not recorded.
+- **YouTube's length while an advertisement plays:** when you go from one YouTube
+  video to the next without reloading the page, the length shown can be that of
+  an advertisement until the video itself starts.
 - **Separate audio and video tracks are joined only when their formats
   allow it**: both fragmented MP4, or both MPEG-TS with H.264 and AAC. Other
   combinations (WebM, packed audio, mixed containers) are saved as two files
@@ -40,14 +43,16 @@ does not do, and why.
   as delivered (for example `.ts` with MP3 or AC-3 audio). See
   [streaming.md](streaming.md#mp4-output).
 - **Multi-period DASH** and HLS streams whose initialisation segment changes
-  are refused, because joining them reliably needs remuxing.
+  are refused: their parts can differ in codec and timeline, and joining them
+  could produce a file that plays wrongly.
 - **Adobe HDS and Microsoft Smooth Streaming** are not supported.
 - **Media Source players** (`blob:` URLs) cannot be saved unless the page also
   exposes an HLS or DASH manifest that MediaGrab can see.
 - **Firefox and Safari** are not supported yet (see [roadmap.md](roadmap.md)).
-- **No store listing.** MediaGrab is installed as an unpacked extension, so the
-  browser does not update it automatically and shows a developer-mode notice
-  on some versions.
+- **No store listing, so no automatic updates.** MediaGrab is installed as an
+  unpacked extension. You update it by replacing its files (see
+  [installation.md](installation.md#updating)), and some browser versions show
+  a developer-mode notice when they start.
 
 ## Browser constraints
 
@@ -66,10 +71,18 @@ does not do, and why.
 - **Network detection needs site access.** On click (`activeTab`) MediaGrab
   sees the page's elements but not requests the page made before the click.
   Starting playback after opening the popup, or allowing the site, helps.
+- **Access you allow applies to pages opened from then on.** Pages that were
+  already open need a reload to be watched automatically. Access you take away
+  ends at once, in open pages too.
+- **Private windows and cookies.** A download started from a private window is
+  requested with the cookies of your ordinary windows, because that is what
+  the browser gives extensions there. The website can therefore recognise you.
+  _Work in private windows_ says so and is off by default.
 - **The service worker can be stopped by the browser** when idle. MediaGrab
   restores its state when it starts again; a stream download in progress
-  continues in the offscreen document, and an interrupted one is marked as
-  failed and can be retried.
+  continues in the offscreen document. Closing the browser or reloading the
+  extension does end a stream download. It is marked as failed and can be
+  started again.
 - **Chromium resumes some interrupted downloads by itself.** MediaGrab follows
   the browser's own state for those downloads.
 - **Subtitle timing in merged HLS WebVTT files** follows the cue times as
@@ -82,6 +95,11 @@ does not do, and why.
 - Advertisement detection uses known ad-serving hosts and ad containers. It can
   miss ads or, rarely, flag non-ads; flagged items are hidden by default and
   can be shown with _Show likely advertisements_.
+- A file that a page offers under two different addresses is listed twice.
+- A stream is named after its player or page. Where neither has a title, its
+  name is the one in its address, which can be a meaningless identifier.
+- Text tracks that hold preview pictures or chapter marks for a player are listed
+  under subtitles, because they have the same format.
 - Images whose size is unknown are always listed; very small images are
   hidden once their size is known.
 - A tab keeps at most 400 media items (the least recently seen are dropped
