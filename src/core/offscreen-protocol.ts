@@ -8,6 +8,8 @@ import { z } from './zod';
  */
 
 export const OFFSCREEN_PATH = 'offscreen.html';
+/** Folder for unfinished files in the extension's own file system. */
+export const STREAM_DIRECTORY = 'mediagrab-streams';
 
 export type OffscreenRequest =
   | { target: 'offscreen'; type: 'analyze'; url: string; protocol: StreamProtocol }
@@ -22,7 +24,7 @@ export type OffscreenRequest =
       subtitleUri: string | null;
       bitrate: number | null;
     }
-  | { target: 'offscreen'; type: 'cancel'; jobId: string }
+  /** Stops the job if it is still working and deletes its files. */
   | { target: 'offscreen'; type: 'release'; jobId: string }
   | { target: 'offscreen'; type: 'status' };
 

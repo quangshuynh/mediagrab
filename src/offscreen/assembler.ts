@@ -3,21 +3,28 @@ import type { Mp4TrackKind } from '../core/mp4/muxer';
 import { inspectMp4, remuxToMp4 } from '../core/mp4/remux';
 import type { ChunkSource } from '../core/mp4/source';
 import { TsSource } from '../core/mp4/ts';
-import type { OffscreenEvent, OffscreenRequest } from '../core/offscreen-protocol';
+import {
+  STREAM_DIRECTORY,
+  type OffscreenEvent,
+  type OffscreenRequest,
+} from '../core/offscreen-protocol';
 import { parseDashManifest, planDashRepresentation } from '../core/streaming/dash';
 import { parseHlsPlaylist, planHlsMedia, StreamError } from '../core/streaming/hls';
 import { outputMime, remuxable, type SegmentPlan } from '../core/streaming/plan';
+import { expectedBytes, type TrackProgress } from '../core/streaming/progress';
 import { mergeWebVttSegments } from '../core/streaming/webvtt';
 import { ext } from '../platform/browser';
-import { fetchManifest, fetchSegment, fetchSegmentText } from './fetching';
+import { fetchManifest, fetchSegmentText } from './fetching';
+import { joinSegments, type SegmentLayout } from './joining';
 
 /**
  * Assembles HLS/DASH tracks into files without holding them in memory:
  * segments are fetched a few at a time and appended in order to a file in the
  * origin-private file system (on disk). The finished file is exposed as a
  * blob URL backed by that file, which the service worker passes to the
- * downloads API. Temporary files are deleted after the download completes,
- * on cancellation, and on the next start-up.
+ * downloads API. Temporary files are deleted when the download is complete,
+ * fails or is cancelled. Those of a browser that was closed in between are
+ * deleted when it starts again (see StreamCoordinator) or a document opens.
  *
  * Segments are first joined byte for byte, which is valid for MPEG-TS and for
  * fragmented MP4 (init segment + media segments). Then, when the codecs allow
@@ -28,8 +35,6 @@ import { fetchManifest, fetchSegment, fetchSegmentText } from './fetching';
  * because of the conversion.
  */
 
-const DIRECTORY = 'mediagrab-streams';
-const CONCURRENCY = 4;
 const PROGRESS_INTERVAL_MS = 250;
 
 type StartRequest = Extract<OffscreenRequest, { type: 'start' }>;
@@ -44,22 +49,22 @@ interface Output {
 }
 
 /** A track joined into a temporary file. */
-interface JoinedTrack {
+interface JoinedTrack extends SegmentLayout {
   role: Role;
   plan: SegmentPlan;
   name: string;
   file: File;
-  /** Byte offset where each segment starts. */
-  segmentStarts: number[];
-  /** Byte offsets of segments that start a new timeline. */
-  breaks: number[];
 }
 
 interface JobState {
   controller: AbortController;
+  /** Begins the names of this attempt's files, so that attempts never share any. */
+  prefix: string;
   files: string[];
   blobUrls: string[];
   running: boolean;
+  /** Resolves when the job writes nothing any more. */
+  settled: Promise<void>;
 }
 
 interface PlannedTrack {
@@ -69,7 +74,13 @@ interface PlannedTrack {
 
 async function directory(): Promise<FileSystemDirectoryHandle> {
   const root = await navigator.storage.getDirectory();
-  return root.getDirectoryHandle(DIRECTORY, { create: true });
+  return root.getDirectoryHandle(STREAM_DIRECTORY, { create: true });
+}
+
+async function deleteFiles(job: JobState): Promise<void> {
+  if (job.files.length === 0) return;
+  const folder = await directory();
+  for (const name of job.files) await folder.removeEntry(name).catch(() => undefined);
 }
 
 function emit(event: OffscreenEvent): void {
@@ -78,12 +89,11 @@ function emit(event: OffscreenEvent): void {
 
 export class StreamAssembler {
   private readonly jobs = new Map<string, JobState>();
-
-  /** Removes temporary files left behind by a previous session. */
-  async cleanUpLeftovers(): Promise<void> {
-    const root = await navigator.storage.getDirectory();
-    await root.removeEntry(DIRECTORY, { recursive: true }).catch(() => undefined);
-  }
+  /** Files left behind by an earlier document are gone. */
+  private readonly cleaned = navigator.storage
+    .getDirectory()
+    .then((root) => root.removeEntry(STREAM_DIRECTORY, { recursive: true }))
+    .catch(() => undefined);
 
   status(): { activeJobs: string[]; heldOutputs: number } {
     return {
@@ -93,49 +103,60 @@ export class StreamAssembler {
   }
 
   start(request: StartRequest): void {
-    if (this.jobs.has(request.jobId)) void this.release(request.jobId);
+    const previous = this.jobs.get(request.jobId);
+    if (previous) void this.dispose(previous);
     const job: JobState = {
       controller: new AbortController(),
+      prefix: crypto.randomUUID(),
       files: [],
       blobUrls: [],
       running: true,
+      settled: Promise.resolve(),
     };
     this.jobs.set(request.jobId, job);
-    this.run(request, job)
-      .then((outputs) => {
-        job.running = false;
-        emit({ target: 'background', type: 'stream/ready', jobId: request.jobId, outputs });
-      })
-      .catch(async (error: unknown) => {
-        job.running = false;
-        await this.release(request.jobId);
-        if (job.controller.signal.aborted) return;
-        const failure =
-          error instanceof StreamError
-            ? error
-            : new StreamError(error instanceof Error ? error.message : 'The download failed.');
-        emit({
-          target: 'background',
-          type: 'stream/failed',
-          jobId: request.jobId,
-          error: failure.message,
-          code: failure.code,
-        });
-      });
+    job.settled = this.work(request, job);
   }
 
-  async cancel(jobId: string): Promise<void> {
-    this.jobs.get(jobId)?.controller.abort();
-    await this.release(jobId);
-  }
-
+  /** Stops a job if it is still working and deletes its files. */
   async release(jobId: string): Promise<void> {
     const job = this.jobs.get(jobId);
     if (!job) return;
     this.jobs.delete(jobId);
+    await this.dispose(job);
+  }
+
+  private async dispose(job: JobState): Promise<void> {
+    job.controller.abort();
+    // A file cannot be deleted while it is being written.
+    await job.settled;
     for (const url of job.blobUrls) URL.revokeObjectURL(url);
-    const folder = await directory();
-    for (const name of job.files) await folder.removeEntry(name).catch(() => undefined);
+    await deleteFiles(job);
+  }
+
+  private async work(request: StartRequest, job: JobState): Promise<void> {
+    const { jobId } = request;
+    let event: OffscreenEvent;
+    try {
+      await this.cleaned;
+      const outputs = await this.run(request, job);
+      event = { target: 'background', type: 'stream/ready', jobId, outputs };
+    } catch (error) {
+      await deleteFiles(job).catch(() => undefined);
+      if (this.jobs.get(jobId) === job) this.jobs.delete(jobId);
+      const failure =
+        error instanceof StreamError
+          ? error
+          : new StreamError(error instanceof Error ? error.message : 'The download failed.');
+      event = {
+        target: 'background',
+        type: 'stream/failed',
+        jobId,
+        error: failure.message,
+        code: failure.code,
+      };
+    }
+    job.running = false;
+    if (!job.controller.signal.aborted) emit(event);
   }
 
   private async plan(request: StartRequest, signal: AbortSignal): Promise<PlannedTrack[]> {
@@ -180,16 +201,17 @@ export class StreamAssembler {
   private async run(request: StartRequest, job: JobState) {
     const { signal } = job.controller;
     const tracks = await this.plan(request, signal);
-    const segmentsTotal = tracks.reduce(
-      (sum, track) => sum + track.plan.segments.length + (track.plan.init ? 1 : 0),
-      0,
-    );
-    const estimates = tracks.map((track) => track.plan.estimatedSize);
-    const estimatedTotal = estimates.every((value) => value != null)
-      ? estimates.reduce<number>((sum, value) => sum + (value ?? 0), 0)
-      : null;
+    const measured = tracks.map(({ plan }): TrackProgress => ({
+      estimate: plan.estimatedSize,
+      size: null,
+      segments: plan.segments.length,
+      segmentsDone: 0,
+      bytesDone: 0,
+    }));
+    const segmentsTotal = measured.reduce((sum, track) => sum + track.segments, 0);
 
     const { quota = 0, usage = 0 } = await navigator.storage.estimate();
+    const estimatedTotal = expectedBytes(measured);
     if (estimatedTotal != null && quota > 0 && estimatedTotal * 1.1 > quota - usage) {
       throw new StreamError(
         'There is not enough free browser storage to assemble this stream.',
@@ -197,15 +219,9 @@ export class StreamAssembler {
       );
     }
 
-    let segmentsDone = 0;
     let bytes = 0;
     let lastProgress = 0;
-    const progress = (
-      force = false,
-      phase: Phase = 'fetching',
-      done = bytes,
-      total = estimatedTotal,
-    ) => {
+    const progress = (force = false, phase: Phase = 'fetching', done = bytes, total?: number) => {
       const now = performance.now();
       if (!force && now - lastProgress < PROGRESS_INTERVAL_MS) return;
       lastProgress = now;
@@ -214,10 +230,10 @@ export class StreamAssembler {
         type: 'stream/progress',
         jobId: request.jobId,
         phase,
-        segmentsDone,
+        segmentsDone: measured.reduce((sum, track) => sum + track.segmentsDone, 0),
         segmentsTotal,
         bytes: done,
-        estimatedTotal: total,
+        estimatedTotal: total ?? expectedBytes(measured),
       });
     };
     progress(true);
@@ -225,27 +241,47 @@ export class StreamAssembler {
     const folder = await directory();
     const joined: JoinedTrack[] = [];
     for (const [index, track] of tracks.entries()) {
-      const name = `${request.jobId}-${index}.${track.plan.extension}`;
+      const { plan } = track;
+      const name = `${job.prefix}-${index}.${plan.extension}`;
       job.files.push(name);
       const handle = await folder.getFileHandle(name, { create: true });
       const writable = await handle.createWritable();
-      let layout: { segmentStarts: number[]; breaks: number[] } = { segmentStarts: [], breaks: [] };
+      const written: TrackProgress | undefined = measured[index];
+      let trackBytes = 0;
+      const onBytes = (count: number) => {
+        trackBytes += count;
+        bytes += count;
+        progress();
+      };
+      const onSegment = () => {
+        if (!written) return;
+        written.segmentsDone += 1;
+        written.bytesDone = trackBytes;
+        progress();
+      };
+      let layout: SegmentLayout = { segmentStarts: [], breaks: [] };
       try {
-        if (track.plan.container === 'vtt') {
+        if (plan.container === 'vtt') {
           const texts: string[] = [];
-          for (const segment of track.plan.segments) {
+          for (const segment of plan.segments) {
             texts.push(await fetchSegmentText(segment, signal));
-            segmentsDone += 1;
-            progress();
+            onSegment();
           }
           const merged = new TextEncoder().encode(mergeWebVttSegments(texts));
           await writable.write(merged);
-          bytes += merged.byteLength;
+          onBytes(merged.byteLength);
         } else {
-          layout = await this.writeSegments(track.plan, writable, signal, (written) => {
-            segmentsDone += 1;
-            bytes += written;
-            progress();
+          const refs = plan.init ? [plan.init, ...plan.segments] : plan.segments;
+          const firstMedia = refs.length - plan.segments.length;
+          layout = await joinSegments(refs, signal, {
+            write: (chunk) => writable.write(chunk),
+            onBytes,
+            onSegment: (position) => {
+              if (position >= firstMedia) onSegment();
+            },
+            onSize: (_, size) => {
+              if (written && refs.length === 1) written.size = size;
+            },
           });
         }
         await writable.close();
@@ -255,7 +291,7 @@ export class StreamAssembler {
       }
       const file = await handle.getFile();
       if (file.size === 0) throw new StreamError('The assembled file is empty.', 'empty');
-      await assertContainer(file, track.plan);
+      await assertContainer(file, plan);
       joined.push({ ...track, name, file, ...layout });
     }
     progress(true);
@@ -268,7 +304,7 @@ export class StreamAssembler {
       progress(true, 'converting', 0, total);
       try {
         mediaOutputs = [
-          await this.remux(media, request.jobId, job, folder, signal, (read) =>
+          await this.remux(media, job, folder, signal, (read) =>
             progress(false, 'converting', read, total),
           ),
         ];
@@ -301,7 +337,6 @@ export class StreamAssembler {
   /** Copies the joined tracks' samples into one MP4 file. */
   private async remux(
     media: JoinedTrack[],
-    jobId: string,
     job: JobState,
     folder: FileSystemDirectoryHandle,
     signal: AbortSignal,
@@ -317,7 +352,7 @@ export class StreamAssembler {
         ? new TsSource(track.file, { breaks: track.breaks, kinds })
         : new FragmentedSource(track.file, { segmentStarts: track.segmentStarts, kinds });
     });
-    const name = `${jobId}-joined.mp4`;
+    const name = `${job.prefix}-joined.mp4`;
     job.files.push(name);
     try {
       const handle = await folder.getFileHandle(name, { create: true });
@@ -364,75 +399,6 @@ export class StreamAssembler {
   ): Promise<void> {
     await folder.removeEntry(name).catch(() => undefined);
     job.files = job.files.filter((entry) => entry !== name);
-  }
-
-  /**
-   * Fetches segments with bounded concurrency and appends them strictly in
-   * order. Returns where each segment starts in the file, and which of them
-   * start a new timeline.
-   */
-  private writeSegments(
-    plan: SegmentPlan,
-    writable: FileSystemWritableFileStream,
-    signal: AbortSignal,
-    onWritten: (bytes: number) => void,
-  ): Promise<{ segmentStarts: number[]; breaks: number[] }> {
-    const refs = plan.init ? [plan.init, ...plan.segments] : plan.segments;
-    const ready = new Map<number, Uint8Array<ArrayBuffer>>();
-    const segmentStarts: number[] = [];
-    const breaks: number[] = [];
-    let offset = 0;
-    let nextFetch = 0;
-    let nextWrite = 0;
-    let active = 0;
-    let writing = Promise.resolve();
-    let failed = false;
-
-    return new Promise((resolve, reject) => {
-      const fail = (error: unknown) => {
-        if (failed) return;
-        failed = true;
-        reject(error instanceof Error ? error : new StreamError('The download failed.'));
-      };
-      const drain = async () => {
-        while (ready.has(nextWrite)) {
-          const chunk = ready.get(nextWrite);
-          ready.delete(nextWrite);
-          if (chunk) {
-            segmentStarts.push(offset);
-            if (refs[nextWrite]?.discontinuity) breaks.push(offset);
-            await writable.write(chunk);
-            offset += chunk.byteLength;
-            onWritten(chunk.byteLength);
-          }
-          nextWrite += 1;
-        }
-        if (nextWrite === refs.length) resolve({ segmentStarts, breaks });
-      };
-      const launch = () => {
-        // Back-pressure: never hold more than a few completed segments in memory.
-        while (
-          !failed &&
-          active < CONCURRENCY &&
-          nextFetch < refs.length &&
-          ready.size < CONCURRENCY * 2
-        ) {
-          const index = nextFetch++;
-          const ref = refs[index];
-          if (!ref) continue;
-          active += 1;
-          fetchSegment(ref, signal)
-            .then((chunk) => {
-              active -= 1;
-              ready.set(index, chunk);
-              writing = writing.then(drain).then(launch).catch(fail);
-            })
-            .catch(fail);
-        }
-      };
-      if (refs.length === 0) resolve({ segmentStarts, breaks });
-      else launch();
-    });
   }
 }
 

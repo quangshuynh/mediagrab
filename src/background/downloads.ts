@@ -434,7 +434,7 @@ export class DownloadManager {
     if (!job || isTerminal(job.state)) return;
     this.apply(jobId, { type: 'cancel' });
     if (job.kind === 'stream') {
-      await this.deps.streams.cancel(jobId).catch(() => undefined);
+      await this.deps.streams.release(jobId).catch(() => undefined);
       // The files of a stream belong together: some of them alone are not what was asked for.
       for (const { browserDownloadId } of job.stream?.outputs ?? []) {
         if (browserDownloadId != null) await this.discard(browserDownloadId);
@@ -552,7 +552,11 @@ export class DownloadManager {
     } catch (error) {
       console.warn('MediaGrab: could not record a finished download', error);
     }
-    if (job.kind === 'stream') await this.deps.streams.release(job.id).catch(() => undefined);
+    // The user may have started it again while the lines above were at work.
+    const state = this.jobs.get(job.id)?.state;
+    if (job.kind === 'stream' && (!state || isTerminal(state))) {
+      await this.deps.streams.release(job.id).catch(() => undefined);
+    }
   }
 
   private forget(jobId: string): void {

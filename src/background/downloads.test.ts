@@ -3,7 +3,7 @@ import { fakeBrowser } from 'wxt/testing/fake-browser';
 import { createJob } from '../core/download/state';
 import { DEFAULT_SETTINGS } from '../core/settings/settings';
 import { ext } from '../platform/browser';
-import { DownloadManager, START_TIMEOUT_MS } from './downloads';
+import { DownloadManager, START_TIMEOUT_MS, type DownloadDependencies } from './downloads';
 import type { StreamCoordinator } from './streams';
 
 function createManager() {
@@ -406,10 +406,9 @@ describe('DownloadManager cancellation', () => {
 describe('DownloadManager stream files', () => {
   beforeEach(() => fakeBrowser.reset());
 
-  function streamManager() {
+  function streamManager(overrides: Partial<DownloadDependencies> = {}) {
     const streams = {
       start: vi.fn(() => Promise.resolve()),
-      cancel: vi.fn(() => Promise.resolve()),
       release: vi.fn(() => Promise.resolve()),
       isActive: () => Promise.resolve(true),
     };
@@ -420,6 +419,7 @@ describe('DownloadManager stream files', () => {
       recordHistory: () => Promise.resolve(),
       recordInventory: () => Promise.resolve(),
       notifyComplete: () => Promise.resolve(),
+      ...overrides,
     });
     const [job] = numbered(1, { kind: 'stream', maxAttempts: 3 });
     if (!job) throw new Error('one job');
@@ -476,6 +476,24 @@ describe('DownloadManager stream files', () => {
       await manager.onBrowserDownloadChanged({ id, state: { current: 'complete' } });
     }
     expect(states(manager)).toEqual({ 'job-1': 'completed' });
+  });
+
+  it('does not take away the work of a stream that was started again', async () => {
+    fakeDownloads();
+    let recorded: () => void = () => undefined;
+    const { manager, streams } = streamManager({
+      recordHistory: () => new Promise<void>((done) => (recorded = done)),
+    });
+    await settle();
+    await manager.action('job-1', 'cancel');
+    await manager.action('job-1', 'retry');
+    await settle();
+    expect(streams.start).toHaveBeenCalledTimes(2);
+    const released = streams.release.mock.calls.length;
+    recorded(); // Only now is the first attempt filed away.
+    await settle();
+    expect(streams.release).toHaveBeenCalledTimes(released);
+    expect(states(manager)).toEqual({ 'job-1': 'downloading' });
   });
 
   it('keeps a finished file when the user stops another one in the browser', async () => {

@@ -66,12 +66,15 @@ export function setupBackground(): void {
   });
   const badge = new BadgeUpdater(store, () => settings);
 
+  streams.cleanUp().catch(logError('delete unfinished stream files'));
   const ready = (async () => {
     [settings] = await Promise.all([loadSettings(), access.refresh()]);
     const tabs = await ext.tabs.query({});
-    await store.load(new Set(tabs.flatMap((tab) => (tab.id != null ? [tab.id] : []))));
+    await store
+      .load(new Set(tabs.flatMap((tab) => (tab.id != null ? [tab.id] : []))))
+      .catch(logError('restore the detected media'));
     store.prune(settings.privacy.mediaRetentionMinutes * 60_000);
-    await downloads.load();
+    await downloads.load().catch(logError('restore the download queue'));
     await registration.sync().catch(logError('register the detector'));
     await applyHistoryRetention(settings).catch(logError('apply history retention'));
   })();

@@ -1,10 +1,20 @@
-import { existsSync, readFileSync } from 'node:fs';
-import { basename } from 'node:path';
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import type { Page } from '@playwright/test';
 import type { DownloadJob } from '../../src/core/download/types';
 import type { MediaRecord } from '../../src/core/media/types';
 import { inspectMp4, type Mp4Summary } from '../../src/core/mp4/remux';
-import { expect, fixtureFile, sha256, test, until, type ExtensionSession } from './harness';
+import {
+  expect,
+  ExtensionSession,
+  fixtureFile,
+  removeFolder,
+  sha256,
+  test,
+  until,
+} from './harness';
 
 async function analysedStream(
   mg: ExtensionSession,
@@ -110,6 +120,24 @@ async function playback(mg: ExtensionSession, path: string): Promise<Playback> {
   });
   await viewer.close();
   return result;
+}
+
+/** Files of unfinished streams in the extension's own file system. */
+function temporaryFiles(extensionPage: Page): Promise<string[]> {
+  return extensionPage.evaluate(async () => {
+    const root = await navigator.storage.getDirectory();
+    const names: string[] = [];
+    try {
+      const folder = await root.getDirectoryHandle('mediagrab-streams');
+      for await (const name of (folder as unknown as { keys(): AsyncIterable<string> }).keys()) {
+        // Chromium writes to a swap file next to the real one.
+        if (!name.endsWith('.crswap')) names.push(name);
+      }
+    } catch {
+      // There is no such folder.
+    }
+    return names;
+  });
 }
 
 test.describe('streams', () => {
@@ -220,30 +248,79 @@ test.describe('streams', () => {
     expect(played.audioBytes).toBeGreaterThan(0);
   });
 
+  test('downloads tracks that are one file each over connections that break', async ({ mg }) => {
+    const stream = await analysedStream(mg, '/dash-files.html', '/dash/files.mpd');
+    await mg.download([stream]);
+    const job = await finishedStreamJob(mg);
+    expect(job.attempts).toBe(1);
+    const [path = ''] = await outputPaths(mg, job);
+    expect((await inspect(path)).tracks.map((track) => track.codec)).toEqual(['avc1', 'mp4a']);
+    const played = await playback(mg, path);
+    expect(played.duration).toBeCloseTo(3, 0);
+    expect(played).toMatchObject({ width: 480, height: 270 });
+    expect(played.audioBytes).toBeGreaterThan(0);
+  });
+
+  test('shows the progress of a track that is one file, and cancels it cleanly', async ({ mg }) => {
+    const stream = await analysedStream(mg, '/dash-files.html', '/dash/files-slow.mpd');
+    const manager = await mg.extensionPage('manager.html#downloads');
+    const [job] = await mg.download([stream]);
+    await expect(manager.getByText(/^\d+(\.\d)? KB of 1\d\d KB$/)).toBeVisible();
+    const [current] = await mg.jobs();
+    expect(current?.bytesReceived).toBeGreaterThan(0);
+    expect(current?.bytesReceived).toBeLessThan(current?.totalBytes ?? 0);
+    expect(await temporaryFiles(manager)).toHaveLength(1);
+
+    await mg.send({ type: 'download/action', jobId: job?.id, action: 'cancel' });
+    await until(
+      () => temporaryFiles(manager),
+      (names) => names.length === 0,
+      { what: 'temporary files to be removed' },
+    );
+    expect((await mg.jobs())[0]?.state).toBe('cancelled');
+  });
+
   test('removes temporary stream files after saving', async ({ mg }) => {
     const stream = await analysedStream(mg, '/streams.html', '/hls/ts/master.m3u8');
     await mg.download([stream]);
     await finishedStreamJob(mg);
     const manager = await mg.extensionPage('manager.html#downloads');
-    const leftovers = await until(
-      () =>
-        manager.evaluate(async () => {
-          const root = await navigator.storage.getDirectory();
-          const names: string[] = [];
-          try {
-            const folder = await root.getDirectoryHandle('mediagrab-streams');
-            for await (const name of (
-              folder as unknown as { keys(): AsyncIterable<string> }
-            ).keys())
-              names.push(name);
-          } catch {
-            // The folder is gone entirely.
-          }
-          return names;
-        }),
+    await until(
+      () => temporaryFiles(manager),
       (names) => names.length === 0,
       { what: 'temporary files to be removed' },
     );
-    expect(leftovers).toEqual([]);
+  });
+
+  test('removes the temporary files of a browser that was closed while downloading', async () => {
+    const profileDir = mkdtempSync(join(tmpdir(), 'mediagrab-restart-'));
+    const path = '.output/chrome-mv3-e2e';
+    try {
+      const first = await ExtensionSession.launch({ path, profileDir });
+      try {
+        const stream = await analysedStream(first, '/dash-files.html', '/dash/files-slow.mpd');
+        await first.download([stream]);
+        await until(
+          async () => temporaryFiles(await first.extensionPage('manager.html#downloads')),
+          (names) => names.length === 1,
+          { what: 'a temporary file' },
+        );
+      } finally {
+        await first.close({ graceful: true });
+      }
+      const second = await ExtensionSession.launch({ path, profileDir });
+      try {
+        const manager = await second.extensionPage('manager.html#downloads');
+        await until(
+          () => temporaryFiles(manager),
+          (names) => names.length === 0,
+          { what: 'the leftover file to be removed' },
+        );
+      } finally {
+        await second.close();
+      }
+    } finally {
+      await removeFolder(profileDir);
+    }
   });
 });

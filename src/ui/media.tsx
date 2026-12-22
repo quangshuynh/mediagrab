@@ -284,18 +284,28 @@ export function latestJobsByMedia(jobs: DownloadJob[]): Map<string, DownloadJob>
   return map;
 }
 
+/** With this many segments their number is a steadier measure than their estimated size. */
+const MANY_SEGMENTS = 20;
+
+/** Segments fetched, where their number tells more about the progress than the bytes. */
+function countedSegments(job: DownloadJob): { done: number; total: number } | null {
+  if (job.stream?.phase !== 'fetching') return null;
+  const { segmentsDone: done, segmentsTotal: total } = job.stream;
+  return total >= MANY_SEGMENTS || (total > 0 && !job.totalBytes) ? { done, total } : null;
+}
+
 export function jobPercent(job: DownloadJob): number | null {
   if (job.state === 'completed') return 100;
-  if (job.kind === 'stream' && job.stream && job.stream.segmentsTotal > 0) {
-    return Math.round((job.stream.segmentsDone / job.stream.segmentsTotal) * 100);
-  }
-  if (job.totalBytes && job.totalBytes > 0)
-    return Math.round((job.bytesReceived / job.totalBytes) * 100);
-  return null;
+  if (job.stream?.phase === 'saving') return null;
+  const segments = countedSegments(job);
+  if (segments) return Math.round((segments.done / segments.total) * 100);
+  if (!job.totalBytes) return null;
+  return Math.min(100, Math.round((job.bytesReceived / job.totalBytes) * 100));
 }
 
 export function JobStatus({ job, compact = false }: { job: DownloadJob; compact?: boolean }) {
   const percent = jobPercent(job);
+  const segments = countedSegments(job);
   if (job.state === 'completed') {
     const browserId = job.browserDownloadIds.at(-1);
     return (
@@ -341,13 +351,13 @@ export function JobStatus({ job, compact = false }: { job: DownloadJob; compact?
         ? 'Paused'
         : job.state === 'starting'
           ? 'Starting'
-          : job.kind === 'stream' && job.stream
-            ? job.stream.phase === 'saving'
-              ? 'Saving file'
-              : job.stream.phase === 'converting'
-                ? 'Creating MP4 file'
-                : `Segment ${job.stream.segmentsDone} of ${job.stream.segmentsTotal || '?'}`
-            : `${formatBytes(job.bytesReceived)}${job.totalBytes ? ` of ${formatBytes(job.totalBytes)}` : ''}`;
+          : job.stream?.phase === 'saving'
+            ? 'Saving file'
+            : job.stream?.phase === 'converting'
+              ? 'Creating MP4 file'
+              : segments
+                ? `Segment ${segments.done} of ${segments.total}`
+                : `${formatBytes(job.bytesReceived)}${job.totalBytes ? ` of ${formatBytes(job.totalBytes)}` : ''}`;
   return (
     <div className="mt-1.5">
       <ProgressBar
