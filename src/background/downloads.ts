@@ -40,6 +40,7 @@ export interface DownloadDependencies {
   recordHistory: (entry: HistoryEntry) => Promise<void>;
   recordInventory: (item: InventoryItem) => Promise<void>;
   notifyComplete: (job: DownloadJob) => Promise<void>;
+  privateWindowOpen: () => Promise<boolean>;
 }
 
 type StreamOutputs = Extract<OffscreenEvent, { type: 'stream/ready' }>['outputs'];
@@ -148,6 +149,16 @@ export class DownloadManager {
   clearFinished(): void {
     for (const job of [...this.jobs.values()]) {
       if (isTerminal(job.state)) this.forget(job.id);
+    }
+    this.changed();
+  }
+
+  /** Drops what private windows downloaded once the last of them is closed. */
+  async forgetPrivate(): Promise<void> {
+    if (![...this.jobs.values()].some((job) => job.incognito)) return;
+    if (await this.deps.privateWindowOpen()) return;
+    for (const job of [...this.jobs.values()]) {
+      if (job.incognito && isTerminal(job.state)) this.forget(job.id);
     }
     this.changed();
   }
@@ -547,16 +558,31 @@ export class DownloadManager {
         if (!job.incognito && settings.creator.addToInventory) {
           await this.deps.recordInventory(inventoryItemFromJob(job, settings));
         }
-        if (settings.downloads.notifyOnComplete) await this.deps.notifyComplete(job);
+        // The system may keep a list of notifications.
+        if (!job.incognito && settings.downloads.notifyOnComplete) {
+          await this.deps.notifyComplete(job);
+        }
       }
     } catch (error) {
       console.warn('MediaGrab: could not record a finished download', error);
     }
     // The user may have started it again while the lines above were at work.
-    const state = this.jobs.get(job.id)?.state;
-    if (job.kind === 'stream' && (!state || isTerminal(state))) {
-      await this.deps.streams.release(job.id).catch(() => undefined);
+    if (!isTerminal(this.jobs.get(job.id)?.state ?? job.state)) return;
+    if (job.kind === 'stream') await this.deps.streams.release(job.id).catch(() => undefined);
+    if (job.incognito) await this.unlist(job);
+  }
+
+  /**
+   * The browser saves files from private windows as those of ordinary ones and
+   * would keep them in its list of downloads: takes them off it. The files stay.
+   */
+  private async unlist(job: DownloadJob): Promise<void> {
+    for (const id of job.browserDownloadIds) {
+      this.browserIndex.delete(id);
+      await ext.downloads.erase({ id }).catch(() => undefined);
     }
+    this.patch(job.id, { browserDownloadIds: [] });
+    await this.forgetPrivate();
   }
 
   private forget(jobId: string): void {

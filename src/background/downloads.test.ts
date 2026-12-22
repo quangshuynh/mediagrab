@@ -6,7 +6,7 @@ import { ext } from '../platform/browser';
 import { DownloadManager, START_TIMEOUT_MS, type DownloadDependencies } from './downloads';
 import type { StreamCoordinator } from './streams';
 
-function createManager() {
+function createManager(overrides: Partial<DownloadDependencies> = {}) {
   return new DownloadManager({
     settings: () => DEFAULT_SETTINGS,
     streams: {} as StreamCoordinator,
@@ -14,6 +14,8 @@ function createManager() {
     recordHistory: () => Promise.resolve(),
     recordInventory: () => Promise.resolve(),
     notifyComplete: () => Promise.resolve(),
+    privateWindowOpen: () => Promise.resolve(true),
+    ...overrides,
   });
 }
 
@@ -419,6 +421,7 @@ describe('DownloadManager stream files', () => {
       recordHistory: () => Promise.resolve(),
       recordInventory: () => Promise.resolve(),
       notifyComplete: () => Promise.resolve(),
+      privateWindowOpen: () => Promise.resolve(true),
       ...overrides,
     });
     const [job] = numbered(1, { kind: 'stream', maxAttempts: 3 });
@@ -526,13 +529,8 @@ describe('DownloadManager stream files', () => {
     await settle();
     await new Promise((done) => setTimeout(done, 200)); // The queue is saved.
 
-    const restarted = new DownloadManager({
-      settings: () => DEFAULT_SETTINGS,
+    const restarted = createManager({
       streams: { isActive: () => Promise.resolve(false) } as unknown as StreamCoordinator,
-      now: () => Date.now(),
-      recordHistory: () => Promise.resolve(),
-      recordInventory: () => Promise.resolve(),
-      notifyComplete: () => Promise.resolve(),
     });
     await restarted.load();
     expect(restarted.list()[0]).toMatchObject({
@@ -559,5 +557,84 @@ describe('DownloadManager stream files', () => {
     expect([...browser.files]).toEqual([]);
     expect(browser.items.size).toBe(0);
     expect(streams.release).toHaveBeenCalledWith('job-1');
+  });
+});
+
+describe('downloads from private windows', () => {
+  beforeEach(() => fakeBrowser.reset());
+
+  /** Private windows are open until `close()`. */
+  function privateDownloads(count = 1) {
+    const browser = fakeDownloads();
+    let open = true;
+    const records = {
+      recordHistory: vi.fn(() => Promise.resolve()),
+      recordInventory: vi.fn(() => Promise.resolve()),
+      notifyComplete: vi.fn(() => Promise.resolve()),
+    };
+    const manager = createManager({
+      settings: () => ({
+        ...DEFAULT_SETTINGS,
+        downloads: { ...DEFAULT_SETTINGS.downloads, notifyOnComplete: true },
+      }),
+      privateWindowOpen: () => Promise.resolve(open),
+      ...records,
+    });
+    manager.enqueue(numbered(count, { incognito: true }));
+    const finish = async (id: number) => {
+      browser.finish(id);
+      await manager.onBrowserDownloadChanged({ id, state: { current: 'complete' } });
+      await settle();
+    };
+    const closeWindows = async () => {
+      open = false;
+      await manager.forgetPrivate();
+    };
+    return { browser, manager, records, finish, closeWindows };
+  }
+
+  it('keeps the file, but no trace of the download outside the list of the private window', async () => {
+    const { browser, manager, records, finish } = privateDownloads();
+    await settle();
+    const id = browser.waiting[0]?.start() ?? 0;
+    await settle();
+    await finish(id);
+    expect(browser.files.has(id)).toBe(true);
+    expect([...browser.items.values()]).toEqual([]);
+    expect(records.recordHistory).not.toHaveBeenCalled();
+    expect(records.recordInventory).not.toHaveBeenCalled();
+    expect(records.notifyComplete).not.toHaveBeenCalled();
+    // The browser can no longer show a file it does not list.
+    expect(manager.list()).toMatchObject([{ state: 'completed', browserDownloadIds: [] }]);
+  });
+
+  it('takes failed attempts off the list of the browser as well', async () => {
+    const { browser, manager } = privateDownloads();
+    await settle();
+    const id = browser.waiting[0]?.start() ?? 0;
+    await settle();
+    await manager.onBrowserDownloadChanged({
+      id,
+      state: { current: 'interrupted' },
+      error: { current: 'SERVER_FORBIDDEN' },
+    });
+    await settle();
+    expect(states(manager)).toEqual({ 'job-1': 'failed' });
+    expect([...browser.items.values()]).toEqual([]);
+  });
+
+  it('forgets downloads with the last private window, running ones when they are done', async () => {
+    const { browser, manager, finish, closeWindows } = privateDownloads(2);
+    manager.enqueue(numbered(1, { id: 'ordinary' }));
+    await settle();
+    const [first = 0, second = 0] = browser.waiting.map((request) => request.start());
+    await settle();
+    await finish(first);
+    expect(Object.keys(states(manager))).toEqual(['job-1', 'job-2', 'ordinary']);
+    await closeWindows();
+    expect(states(manager)).toEqual({ 'job-2': 'downloading', ordinary: 'downloading' });
+    await finish(second);
+    expect(states(manager)).toEqual({ ordinary: 'downloading' });
+    expect(browser.files.has(second)).toBe(true);
   });
 });

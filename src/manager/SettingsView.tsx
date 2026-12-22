@@ -790,7 +790,7 @@ function PrivacySection({
       </Row>
       <Switch
         label="Work in private windows"
-        description="Also requires allowing MediaGrab in private windows on the browser's extension page. Downloads from private windows are never added to history or the inventory."
+        description="Also requires allowing MediaGrab in private windows on the browser's extension page. Downloads from private windows are not recorded anywhere, but the browser requests them with the cookies of your ordinary windows."
         checked={privacy.allowIncognito}
         onChange={(value) =>
           save((s) => ({ ...s, privacy: { ...s.privacy, allowIncognito: value } }))

@@ -32,6 +32,8 @@ import { StreamCoordinator } from './streams';
 import { TabStore } from './tab-store';
 
 const DAY_MS = 86_400_000;
+/** How often the running worker looks for media the user has not come back to. */
+const RETENTION_CHECK_MS = 60_000;
 
 /**
  * Service worker setup. Every listener is registered synchronously during the
@@ -55,6 +57,7 @@ export function setupBackground(): void {
     recordHistory: addHistoryEntry,
     recordInventory: putInventoryItem,
     notifyComplete,
+    privateWindowOpen: async () => (await ext.windows.getAll()).some((window) => window.incognito),
   });
   const access = new GrantedAccess();
   const registration = new DetectorRegistration(() => settings);
@@ -66,6 +69,8 @@ export function setupBackground(): void {
   });
   const badge = new BadgeUpdater(store, () => settings);
 
+  const forgetOldMedia = () => store.prune(settings.privacy.mediaRetentionMinutes * 60_000);
+
   streams.cleanUp().catch(logError('delete unfinished stream files'));
   const ready = (async () => {
     [settings] = await Promise.all([loadSettings(), access.refresh()]);
@@ -73,7 +78,7 @@ export function setupBackground(): void {
     await store
       .load(new Set(tabs.flatMap((tab) => (tab.id != null ? [tab.id] : []))))
       .catch(logError('restore the detected media'));
-    store.prune(settings.privacy.mediaRetentionMinutes * 60_000);
+    forgetOldMedia();
     await downloads.load().catch(logError('restore the download queue'));
     await registration.sync().catch(logError('register the detector'));
     await applyHistoryRetention(settings).catch(logError('apply history retention'));
@@ -260,12 +265,18 @@ export function setupBackground(): void {
   ext.tabs.onReplaced.addListener(
     afterReady((_added: number, removed: number) => store.removeTab(removed)),
   );
+  ext.windows.onRemoved.addListener(afterReady(() => downloads.forgetPrivate()));
   ext.downloads.onChanged.addListener(
     afterReady((delta: Browser.downloads.DownloadDelta) =>
       downloads.onBrowserDownloadChanged(delta),
     ),
   );
-  ext.permissions.onAdded.addListener(afterReady(() => siteAccessChanged()));
+  ext.permissions.onAdded.addListener(
+    afterReady(() => {
+      listenForNotificationClicks();
+      return siteAccessChanged();
+    }),
+  );
   ext.permissions.onRemoved.addListener(afterReady(() => siteAccessChanged()));
   ext.storage.onChanged.addListener(
     afterReady((changes: Record<string, { newValue?: unknown }>, area: string) => {
@@ -273,6 +284,7 @@ export function setupBackground(): void {
       if (area !== 'local' || !change) return;
       settings = migrateSettings(change.newValue);
       stopDetectors(detection.applyRules());
+      forgetOldMedia();
       void registration.sync().catch(logError('register the detector'));
       void applyHistoryRetention(settings).catch(logError('apply history retention'));
       for (const tabId of store.tabIds()) badge.schedule(tabId);
@@ -309,12 +321,22 @@ export function setupBackground(): void {
     );
   }
 
+  setInterval(afterReady(forgetOldMedia), RETENTION_CHECK_MS);
+  listenForNotificationClicks();
+}
+
+/** The browser offers notifications only while the user allows them: called again when they do. */
+function listenForNotificationClicks(): void {
   const notifications = (ext as Partial<typeof ext>).notifications;
-  notifications?.onClicked.addListener((notificationId: string) => {
-    const id = Number(notificationId.split(':')[1]);
-    if (Number.isInteger(id)) ext.downloads.show(id);
-    void notifications.clear(notificationId);
-  });
+  if (notifications && !notifications.onClicked.hasListener(showNotifiedFile)) {
+    notifications.onClicked.addListener(showNotifiedFile);
+  }
+}
+
+function showNotifiedFile(notificationId: string): void {
+  const id = Number(notificationId.split(':')[1]);
+  if (Number.isInteger(id)) ext.downloads.show(id);
+  void ext.notifications.clear(notificationId);
 }
 
 async function applyHistoryRetention(settings: Settings): Promise<void> {

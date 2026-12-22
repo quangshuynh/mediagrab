@@ -121,6 +121,26 @@ test.describe('site access and the detection list', () => {
   });
 });
 
+test.describe('access taken back on the extensions page of the browser', () => {
+  test('stops detection at once, also in pages that are open', async ({ mg }) => {
+    const page = await mg.openPage('/dynamic.html');
+    const tabId = await mg.tabId(page);
+    await mg.waitForRecords(tabId, (items) => items.length >= 2);
+
+    await mg.setInBrowser({ hostAccess: 'ON_CLICK' });
+    await expect
+      .poll(() => mg.worker.evaluate(() => chrome.scripting.getRegisteredContentScripts()))
+      .toEqual([]);
+    await page.bringToFront();
+    await page.getByRole('button', { name: 'Insert audio' }).click();
+    await page.waitForTimeout(2500);
+    expect((await mg.tabState(tabId)).records).toHaveLength(2);
+
+    const popup = await mg.extensionPage(`popup.html?tab=${tabId}`, POPUP_SIZE);
+    await expect(popup.getByRole('button', { name: 'Detect automatically here' })).toBeVisible();
+  });
+});
+
 test.describe('excluded sites', () => {
   /** The excluded site's name is the fixture site's own address. */
   const EXCLUDED = { detection: { blocklist: ['127.0.0.1'] } };

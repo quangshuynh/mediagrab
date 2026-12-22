@@ -440,6 +440,29 @@ export class ExtensionSession {
     return response.jobs;
   }
 
+  /** Changes what the user can set for the extension on the browser's own extensions page. */
+  async setInBrowser(change: {
+    hostAccess?: 'ON_CLICK';
+    incognitoAccess?: boolean;
+  }): Promise<void> {
+    const page = await this.context.newPage();
+    await page.goto('chrome://extensions');
+    await page.evaluate(
+      async ([extensionId, configuration]) => {
+        interface ExtensionsPageApi {
+          updateProfileConfiguration(update: { inDeveloperMode: boolean }): Promise<void>;
+          updateExtensionConfiguration(update: { extensionId: string }): Promise<void>;
+        }
+        const { developerPrivate } = chrome as unknown as { developerPrivate: ExtensionsPageApi };
+        // Unpacked extensions, which some of these changes load again, need it.
+        await developerPrivate.updateProfileConfiguration({ inDeveloperMode: true });
+        await developerPrivate.updateExtensionConfiguration({ extensionId, ...configuration });
+      },
+      [this.extensionId, change] as const,
+    );
+    await page.close();
+  }
+
   /** Opens the popup UI as a page for a tab (for interaction with Playwright locators). */
   async popupFor(page: Page): Promise<Page> {
     const tabId = await this.tabId(page);
