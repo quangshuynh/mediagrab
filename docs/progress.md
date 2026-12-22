@@ -225,7 +225,7 @@ tests did not look:
 - ✅ Popup and manager reviewed in real browsers: themes, narrow windows, long titles, large lists, empty and error states, keyboard, contrast
 - ✅ Packages built from a clean checkout, verified, installed, and the last release updated to them
 - ✅ Google Chrome and Brave run the automated suite
-- 🟡 Microsoft Edge: part of the _Release candidate_ workflow; not installed on the computer used for development
+- 🟡 Microsoft Edge: the automated suite passes in the _Release candidate_ workflow; no website was tried in Edge, which is not installed on the computer used for development
 - ✅ Release candidate and release workflows repaired and shared; both run every check before anything is published
 - ✅ README, installation, update, compatibility, limitations, troubleshooting, testing, architecture, privacy, security, performance, roadmap and changelog
 - ⏭️ Publishing version 1.0.1 (needs the maintainer's approval)

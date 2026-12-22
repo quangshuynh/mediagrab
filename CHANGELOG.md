@@ -91,8 +91,8 @@ pages that were already open.
 ### Compatibility
 
 - All automated tests pass in Chromium 159 and Brave 159, and in Google Chrome 159
-  all but one, which cannot run there. The Microsoft Edge package holds the same
-  files. `docs/compatibility.md` states what was tested in each browser.
+  and Microsoft Edge 159 all but one, which cannot run there.
+  `docs/compatibility.md` states what was tested in each browser.
 - Checked on public pages of MDN, Wikimedia, archive.org, YouTube, Vimeo's player
   and several stream players. The live Skool website was not part of these
   tests; `docs/testing.md` has a checklist for people with a classroom.

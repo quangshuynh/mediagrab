@@ -80,17 +80,18 @@ Every feature with its status: [docs/features.md](docs/features.md).
 
 ## Supported browsers
 
-| Browser                                    | Package  | Status                                                                                       |
-| ------------------------------------------ | -------- | -------------------------------------------------------------------------------------------- |
-| Brave                                      | `chrome` | Fully tested                                                                                 |
-| Chromium                                   | `chrome` | Fully tested, on every change                                                                |
-| Google Chrome                              | `chrome` | Partially tested: everything except one test that Chrome does not let testing tools run      |
-| Microsoft Edge                             | `edge`   | Expected to work: same engine and same files as the Chrome package, not tried in Edge itself |
-| Opera, Vivaldi and other Chromium browsers | `chrome` | Not tested                                                                                   |
-| Firefox, Safari                            |          | Not supported                                                                                |
+| Browser                                    | Package  | Status                                                                                  |
+| ------------------------------------------ | -------- | --------------------------------------------------------------------------------------- |
+| Brave                                      | `chrome` | Fully tested                                                                            |
+| Chromium                                   | `chrome` | Fully tested, on every change                                                           |
+| Google Chrome                              | `chrome` | Partially tested: everything except one test that Chrome does not let testing tools run |
+| Microsoft Edge                             | `edge`   | Partially tested: the automated tests pass, but no website was tried in Edge itself     |
+| Opera, Vivaldi and other Chromium browsers | `chrome` | Not tested                                                                              |
+| Firefox, Safari                            |          | Not supported                                                                           |
 
 MediaGrab needs version 116 of these browsers or later. The tests ran in version
-159, the current one. What each status means and which websites were checked:
+159, the current one, on Windows and Linux; macOS was not tried. What each status
+means and which websites were checked:
 [docs/compatibility.md](docs/compatibility.md).
 
 ## Install
