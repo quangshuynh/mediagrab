@@ -49,6 +49,9 @@ The popup links to both.
 - **Start playback.** Many players only request the media, or the stream
   manifest, when you press play. MediaGrab then sees the request (on sites
   where it has access) and lists the stream.
+- **Reload the page if you have just allowed access to the site.** Access
+  applies to pages opened from then on. The same goes for pages that were open
+  while MediaGrab was updated.
 - **Check the page type.** Browser pages (`chrome://`, `edge://`), extension
   stores, the new tab page and local files cannot be scanned. The popup says so.
 - **Check your filters.** The category tabs, the search box, _Show likely
@@ -73,6 +76,7 @@ The popup explains why. The common cases:
 | Live stream                           | Live recording is not supported in this version.                                                                  |
 | Media Source Extensions (`blob:` URL) | The player streams data piece by piece. If MediaGrab also found an HLS or DASH stream on the page, download that. |
 | Fragments without a manifest          | The player loads segments MediaGrab cannot put back together.                                                     |
+| Official download required            | The platform allows downloads only through its own tools. The popup links to them.                                |
 | Unsupported streaming format          | Adobe HDS and Microsoft Smooth Streaming are not supported.                                                       |
 
 See [limitations.md](limitations.md).
@@ -83,6 +87,10 @@ See [limitations.md](limitations.md).
   to be signed in"**: the server does not allow this download outside its own
   player, or the link expired. Reload the page, play the media, then try
   again. MediaGrab does not work around access controls.
+- **"The server sent a web page instead of the file"**: the link leads to a
+  sign-in page, an error page or a page about the file. MediaGrab discards it
+  instead of saving it as a video. Reload the page, sign in if needed, and
+  download again.
 - **Network errors** are retried automatically (twice by default, see
   _Automatic retries_). _Retry_ in the downloads list tries again and resumes
   partial files where the server allows it.
@@ -91,6 +99,9 @@ See [limitations.md](limitations.md).
   for a prompt or a blocked download, then retry.
 - **Stream errors** name the failing segment or manifest. Signed stream links
   expire: reload the page and start the download again.
+- **"There is not enough free browser storage"**: a stream is put together on
+  your disk before it is saved, and making the MP4 file needs the same space
+  once more. Free some disk space, or choose a lower quality.
 
 ## Downloads land in an unexpected place
 
@@ -123,8 +134,25 @@ app for now. Details: [streaming.md](streaming.md#mp4-output).
   the browser's extension details (_Site access_). Turning off _Allow access
   to all websites_ also removes the sites allowed one by one: allow them again.
 - _Detect automatically on allowed sites_ may be off.
+- Pages that were already open when you allowed the site need a reload.
 - After updating MediaGrab by loading a different folder, permissions start
-  from scratch: allow the site again.
+  from scratch: see [After an update](#after-an-update).
+
+## After an update
+
+- **The old version still runs:** click the reload arrow on MediaGrab's card on
+  the extensions page. When only the files are replaced, the browser notices
+  the change at its next start at the earliest.
+- **Settings, history and allowed sites are gone:** the new version was loaded
+  from another folder, or MediaGrab was removed first. If the old folder is
+  still on the extensions page, remove the second copy, put the new files into
+  the old folder and click its reload arrow. Otherwise import the settings you
+  exported (_Settings → Settings file → Import settings_) and allow the sites
+  again.
+- **"Manifest file is missing or unreadable":** the files were extracted into a
+  folder inside the folder. `manifest.json` must be at the top level.
+
+[installation.md](installation.md#updating) describes the update step by step.
 
 ## Nothing works in private windows
 
@@ -133,10 +161,11 @@ details and _Work in private windows_ in MediaGrab's settings.
 
 ## Resetting MediaGrab
 
-_Settings → Settings file → Reset to defaults_ restores the settings;
-_Settings → Privacy and stored data → Clear all data_ removes detected media,
-finished downloads, history and the inventory. Removing and re-adding the
-extension starts completely fresh.
+_Settings → Settings file → Reset to defaults_ restores the settings after
+asking once more. It also empties the lists of sites, so sites you excluded can
+be scanned again. _Settings → Privacy and stored data → Clear all data_ removes
+detected media, finished downloads, history and the inventory. Removing and
+re-adding the extension starts completely fresh.
 
 ## Reporting a problem
 

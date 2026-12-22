@@ -1,20 +1,23 @@
 # Installing MediaGrab
 
 MediaGrab runs in Chromium browsers version 116 or later: Google Chrome,
-Microsoft Edge and Brave (see [compatibility.md](compatibility.md)). It is
-not in an extension store yet, so it is installed as an unpacked extension.
+Microsoft Edge and Brave (see [compatibility.md](compatibility.md) for what
+was tested). It is not in an extension store yet, so you install it from a ZIP
+file. You need nothing but the browser: no Node.js, Git, FFmpeg or other
+tools, and no administrator rights.
 
 ## From a release package
 
 1. Download the package for your browser from the
    [latest release](https://github.com/quangshuynh/mediagrab/releases/latest):
    `mediagrab-<version>-chrome.zip` for Chrome and Brave,
-   `mediagrab-<version>-edge.zip` for Edge.
+   `mediagrab-<version>-edge.zip` for Edge. The "Source code" files on the
+   same page are for developers.
 2. Extract the ZIP into a folder you will keep, for example
    `Documents/Extensions/MediaGrab`. The browser loads the extension from this
-   folder each time it starts, so do not delete it.
-3. Open the extensions page: `chrome://extensions` in Chrome,
-   `brave://extensions` in Brave, `edge://extensions` in Edge.
+   folder each time it starts, so do not move, rename or delete it.
+3. Open the extensions page: type `chrome://extensions` in the address bar in
+   Chrome, `brave://extensions` in Brave, `edge://extensions` in Edge.
 4. Turn on **Developer mode**: a switch at the top right in Chrome and Brave,
    in the left sidebar in Edge.
 5. Click **Load unpacked**.
@@ -23,15 +26,21 @@ not in an extension store yet, so it is installed as an unpacked extension.
 MediaGrab now appears in the browser's extensions menu (the puzzle-piece
 icon). Pin it so its button is always on the toolbar.
 
-To check the package, compare its SHA-256 checksum with the
-`SHA256SUMS.txt` file attached to the release:
+To try it, open a page with a video, for example this
+[public sample](https://developer.mozilla.org/shared-assets/videos/flower.mp4)
+from MDN, and click MediaGrab's button.
+
+### Checking the download
+
+Each release comes with a `SHA256SUMS.txt` file. The checksum of the ZIP file
+you downloaded must be the one in that file:
 
 ```powershell
-Get-FileHash .\mediagrab-1.0.0-chrome.zip -Algorithm SHA256
+Get-FileHash .\mediagrab-*.zip -Algorithm SHA256
 ```
 
 ```sh
-sha256sum mediagrab-1.0.0-chrome.zip
+sha256sum mediagrab-*.zip   # macOS: shasum -a 256 mediagrab-*.zip
 ```
 
 ## What the browser asks
@@ -50,6 +59,10 @@ sha256sum mediagrab-1.0.0-chrome.zip
   except the sites under _Never scan these sites_. The browser keeps this
   access when it restarts and when MediaGrab is updated. Turning the switch
   off removes it, together with the sites allowed one by one.
+
+  Access you allow applies to pages opened from then on: reload the ones that
+  are already open. Access you take away ends at once, in open pages too.
+
 - **When you turn on download notifications:** the browser asks for the
   notifications permission.
 
@@ -58,20 +71,39 @@ sha256sum mediagrab-1.0.0-chrome.zip
 MediaGrab does not run in private windows by default. To use it there, turn on
 _Allow in Incognito_ (Chrome, Brave) or _Allow in InPrivate_ (Edge) in the
 extension's details page, and _Work in private windows_ in MediaGrab's
-settings.
+settings. Downloads from private windows are kept in no history, but the
+browser requests them with the cookies of your ordinary windows (see
+[PRIVACY.md](../PRIVACY.md#private-windows)).
 
 ## Updating
 
-1. Download and extract the new release over the old folder (or into a new
-   folder).
-2. On the extensions page, click the reload icon on MediaGrab's card (or, if
-   you used a new folder, remove the old card and load the new folder).
+The browser does not update an unpacked extension by itself. Your settings,
+allowed sites, download history and media inventory belong to the folder
+MediaGrab was loaded from, so an update replaces the files in that folder:
 
-Settings, history and the media inventory are kept when you reload the same
-folder (the release package test checks this on every change: it installs
-the package in a clean profile, changes settings, saves a file, updates the
-extension in place and checks that all of it is still there). Loading a
-different folder installs a separate copy with its own data.
+1. If you like, save your settings first: _Settings → Settings file → Export
+   settings_.
+2. Let running downloads finish. Reloading MediaGrab stops them.
+3. Download the new package and extract it.
+4. Copy the extracted files into the folder you installed MediaGrab from, and
+   replace the files that are there. (You may empty the folder first. Files of
+   the old version that stay behind do no harm.)
+5. On the extensions page, click the reload arrow on MediaGrab's card. The card
+   shows the new version. Reload pages that were open to have media detected in
+   them again.
+
+What to avoid:
+
+- **Do not click _Remove_.** The browser then deletes everything MediaGrab
+  stored, and allowed sites have to be allowed again.
+- **Do not load the new version from another folder.** The browser installs it
+  as a second copy, with its own, empty settings. If that happened, remove the
+  second copy and replace the files in the first folder instead.
+
+This way of updating is tested for every change: the last published release is
+installed in a clean profile, used, and updated to the new package; its
+settings, history and access to websites must still be there, and the new
+version must be the one that runs.
 
 ## Removing
 
@@ -81,7 +113,8 @@ folder.
 
 ## Building it yourself
 
-You need Node.js 20.19 or later and npm.
+Only for this do you need development tools: Node.js 20.19 or later, npm and
+Git.
 
 ```sh
 git clone https://github.com/quangshuynh/mediagrab.git
