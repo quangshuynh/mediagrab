@@ -17,6 +17,9 @@ updates:
       # (https://github.com/quangshuynh/mediagrab/pull/7).
       - dependency-name: typescript
         update-types: ['version-update:semver-minor', 'version-update:semver-major']
+      # These types describe the Node.js version in .nvmrc and change together with it.
+      - dependency-name: '@types/node'
+        update-types: ['version-update:semver-major']
     groups:
       react:
         patterns: ['react', 'react-dom', '@types/react', '@types/react-dom']

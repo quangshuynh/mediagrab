@@ -23,7 +23,7 @@ import { addHistoryEntry, clearHistory, pruneHistory, putInventoryItem } from '.
 import { GrantedAccess, hasNotificationsPermission } from '../platform/permissions';
 import { loadSettings, SessionPersistence } from '../platform/storage';
 import { BadgeUpdater } from './badge';
-import { DetectionService, type NetworkDetails, type StoppedDetectors } from './detection';
+import { DetectionService, type StoppedDetectors } from './detection';
 import { DownloadManager } from './downloads';
 import { DetectorRegistration, injectDetector } from './injection';
 import { PortHub } from './ports';
@@ -313,7 +313,7 @@ export function setupBackground(): void {
   if (webRequest?.onHeadersReceived) {
     webRequest.onHeadersReceived.addListener(
       (details: Browser.webRequest.OnHeadersReceivedDetails) => {
-        afterReady(() => detection.handleNetwork(details as unknown as NetworkDetails))();
+        afterReady(() => detection.handleNetwork(details))();
         return undefined;
       },
       { urls: ['<all_urls>'], types: ['media', 'xmlhttprequest', 'other', 'object'] },
