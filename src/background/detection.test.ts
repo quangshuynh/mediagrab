@@ -325,6 +325,36 @@ describe('DetectionService.handleReport', () => {
     ]);
   });
 
+  it('renames what it found when a page sets its title after its address', () => {
+    const { store, detection } = setupChanging(['vimeo.com']);
+    const pageUrl = 'https://vimeo.com/22222222';
+    const report = (pageTitle: string) => {
+      const message = reportOf(
+        topHello({ pageUrl, frameUrl: pageUrl, pageTitle }),
+        'blob:https://vimeo.com/0b9c1f2e',
+      );
+      const player = { started: true, encrypted: false, mediaSource: true, audio: false };
+      const items = message.items.map((item) => ({ ...item, element: 'v1', player }));
+      const stream = { ...message.items[0], url: 'https://cdn.site.test/master.m3u8' };
+      return { ...message, items: [...items, { ...stream, source: 'resource' }] } as Report;
+    };
+    detection.handleHello(topHello({ pageUrl, frameUrl: pageUrl }), topSender());
+    // The page still has the title of the video before it.
+    detection.handleReport(report('First film on Vimeo'), topSender());
+    const names = () =>
+      store.records(tabId).map((record) => [record.category, record.title, record.pageTitle]);
+    detection.handleReport(report('Second film on Vimeo'), topSender());
+    expect(names()).toEqual([
+      ['video', 'Second film', 'Second film on Vimeo'],
+      ['stream', 'Second film', 'Second film on Vimeo'],
+    ]);
+    // A later report without a title takes nothing away.
+    detection.handleReport(report(''), topSender());
+    expect(names()).toEqual([
+      ['video', 'Second film', 'Second film on Vimeo'],
+      ['stream', 'Second film', 'Second film on Vimeo'],
+    ]);
+  });
 });
 
 describe('site access', () => {

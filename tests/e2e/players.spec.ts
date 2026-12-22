@@ -57,16 +57,21 @@ test.describe('embedded players and course lessons', () => {
       tabId,
       (items) =>
         items.some((item) => item.category === 'stream') &&
-        items.some((item) => item.player?.kind === 'embed'),
+        items.some((item) => item.player?.mediaSource === true),
     );
-    expect(records.find((record) => record.player?.kind === 'embed')).toMatchObject({
+    // The page and the player's own frame both report it: it is listed once.
+    const players = records.filter((record) => record.player);
+    expect(players).toHaveLength(1);
+    expect(players[0]).toMatchObject({
       url: `${CDN}/players/frame-stream.html`,
       title: 'Lesson 1: Welcome',
       capability: 'none',
       unsupported: { code: 'embedded-player' },
+      player: { kind: 'embed', mediaSource: true },
     });
     expect(records.find((record) => record.category === 'stream')).toMatchObject({
       url: `${CDN}/media/hls/fmp4/master.m3u8`,
+      title: 'Lesson 1: Welcome',
       capability: 'stream',
     });
   });

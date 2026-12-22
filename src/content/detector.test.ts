@@ -135,6 +135,45 @@ describe('detector', () => {
     expect(reportedUrls()).toEqual(['https://cdn.test/lesson-2/master.m3u8']);
   });
 
+  it('tells the title of a page that sets it after its address, and its players with it', async () => {
+    document.title = 'First video';
+    const player = document.createElement('video');
+    player.src = 'blob:https://site.test/1';
+    document.body.append(player);
+    addVideo('https://cdn.test/clip.mp4');
+    startDetector();
+    await settle();
+    window.history.pushState({}, '', '/second-video');
+    window.dispatchEvent(new Event('popstate'));
+    await settle();
+    sent = [];
+    document.title = 'Second video';
+    await settle();
+    expect(types()).toEqual(['hello', 'report']);
+    expect(sent.map((message) => message.pageTitle)).toEqual(['Second video', 'Second video']);
+    // The names of files do not depend on the page's title.
+    expect(reportedUrls()).toEqual(['blob:https://site.test/1']);
+  });
+
+  it('does not follow a title that never rests', async () => {
+    startDetector();
+    await settle();
+    sent = [];
+    for (let second = 0; second < 60; second++) {
+      document.title = `00:${second} left`;
+      await settle();
+    }
+    expect(sent.length).toBeLessThanOrEqual(10);
+    // The next page of a single-page app is followed again.
+    window.history.pushState({}, '', '/next');
+    window.dispatchEvent(new Event('popstate'));
+    await settle();
+    sent = [];
+    document.title = 'Next page';
+    await settle();
+    expect(sent.map((message) => message.pageTitle)).toEqual(['Next page']);
+  });
+
   it('leaves a page alone until the user sees it', async () => {
     addVideo('https://cdn.test/first.mp4');
     const page = document as Document & { prerendering?: boolean };

@@ -148,6 +148,11 @@ export function playerKey(frameUrl: string | null, elementKey: string): string {
   return `player:${frameUrl ? canonicalKey(frameUrl) : 'top'}#${elementKey}`;
 }
 
+/** Identity of the player that a page embeds from this address. */
+export function embedKey(url: string): string {
+  return `player:embed:${canonicalKey(url)}`;
+}
+
 export function unsupported(code: UnsupportedInfo['code']): UnsupportedInfo {
   return { code, message: UNSUPPORTED_MESSAGES[code] };
 }
@@ -252,7 +257,7 @@ function classifyPlayer(
   return {
     ...base,
     key: embed
-      ? `player:embed:${canonicalKey(candidate.url)}`
+      ? embedKey(candidate.url)
       : playerKey(candidate.frameUrl, candidate.elementKey ?? ''),
     category,
     capability: 'none',

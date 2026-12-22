@@ -1,12 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import { emptyCandidate, type MediaCandidate } from '../core/media/candidate';
-import { classifyCandidate, type ClassifiedMedia } from '../core/media/classify';
+import {
+  classifyCandidate,
+  type ClassifiedMedia,
+  type ClassifyOptions,
+} from '../core/media/classify';
 import type { StreamAnalysis } from '../core/media/types';
 import { applyStreamAnalysis } from '../core/streaming/apply';
 import { MemoryPersistence, TabStore } from './tab-store';
 
-function classified(url: string, overrides: Partial<MediaCandidate> = {}): ClassifiedMedia {
-  const result = classifyCandidate({ ...emptyCandidate(url, 'dom'), ...overrides });
+function classified(
+  url: string,
+  overrides: Partial<MediaCandidate> = {},
+  options: ClassifyOptions = {},
+): ClassifiedMedia {
+  const result = classifyCandidate({ ...emptyCandidate(url, 'dom'), ...overrides }, options);
   if (result.kind !== 'media') throw new Error('expected media');
   return result;
 }
@@ -265,6 +273,128 @@ describe('TabStore players', () => {
   });
 });
 
+describe('TabStore embedded players', () => {
+  const address = 'https://player.video.test/embed/1';
+  /** What the page around a player knows about it. */
+  const embed = (title: string | null, url = address) =>
+    classified(url, {
+      domSource: 'iframe',
+      title,
+      player: { started: null, encrypted: false, mediaSource: false, audio: false },
+    });
+  /** What the player's own frame reports. */
+  const inside = (overrides: Partial<MediaCandidate> = {}, documentTitle = '') => {
+    const frameUrl = overrides.frameUrl ?? address;
+    return classified(
+      'blob:https://player.video.test/0b9c1f2e',
+      {
+        domSource: 'video',
+        elementKey: 'm1',
+        frameUrl,
+        width: 640,
+        height: 360,
+        duration: 61,
+        player: { started: true, encrypted: false, mediaSource: true, audio: false },
+        ...overrides,
+      },
+      { documentUrl: frameUrl, documentTitle },
+    );
+  };
+  const stream = () =>
+    classified('https://cdn.video.test/hls/master.m3u8', { method: 'network', frameUrl: address });
+  /** The records after the reports have arrived one by one, in this order. */
+  const after = (...reports: ClassifiedMedia[]) => {
+    const { store } = createStore();
+    store.startPage(1, page(1));
+    for (const report of reports) store.ingest(1, [report], 0);
+    return store.records(1);
+  };
+
+  it('lists a player once when its own frame reports it as well', () => {
+    const lesson = embed('Lesson 1: Welcome');
+    for (const reports of [
+      [lesson, inside()],
+      [inside(), lesson],
+      [lesson, inside({ duration: null }), lesson, inside()],
+    ]) {
+      expect(after(...reports)).toMatchObject([
+        {
+          url: address,
+          title: 'Lesson 1: Welcome',
+          width: 640,
+          height: 360,
+          duration: 61,
+          player: { kind: 'embed', started: true, mediaSource: true },
+        },
+      ]);
+    }
+  });
+
+  it('shows the title that the provider gives the video', () => {
+    // The address changes when the player starts by itself: the video is the same.
+    const frameUrl = 'https://www.youtube-nocookie.com/embed/jNQXAC9IVRw?autoplay=1';
+    const outer = embed('YouTube video player', 'https://www.youtube.com/embed/jNQXAC9IVRw');
+    const inner = inside({ frameUrl }, 'Me at the zoo - YouTube');
+    for (const reports of [
+      [outer, inner],
+      [inner, outer],
+    ]) {
+      expect(after(...reports)).toMatchObject([
+        {
+          title: 'Me at the zoo',
+          provider: 'youtube',
+          unsupported: { code: 'official-download' },
+          player: { kind: 'embed', watchUrl: 'https://www.youtube.com/watch?v=jNQXAC9IVRw' },
+        },
+      ]);
+    }
+  });
+
+  it('says that a player is protected once its frame knows', () => {
+    const player = { started: true, encrypted: true, mediaSource: true, audio: false };
+    expect(after(embed('Lesson 1'), inside({ player }))).toMatchObject([
+      { unsupported: { code: 'encrypted' }, player: { kind: 'embed', encrypted: true } },
+    ]);
+  });
+
+  it('names a stream after the embedded player that plays it, whoever reports first', () => {
+    const lesson = embed('Lesson 1: Welcome');
+    const player = inside({ title: 'Main clip' });
+    for (const reports of [
+      [lesson, player, stream()],
+      [player, stream(), lesson],
+      [stream(), player, lesson],
+    ]) {
+      const found = after(...reports).find((record) => record.category === 'stream');
+      expect(found?.title).toBe('Lesson 1: Welcome');
+    }
+  });
+
+  it('lists the file that an embedded player plays instead of the player', () => {
+    const lesson = embed('Lesson 1: Welcome');
+    const file = classified('https://cdn.video.test/a8f3.mp4', {
+      domSource: 'video',
+      elementKey: 'm1',
+      frameUrl: address,
+    });
+    for (const reports of [
+      [lesson, file],
+      [file, lesson],
+      [lesson, inside(), file],
+    ]) {
+      expect(after(...reports)).toMatchObject([
+        { url: 'https://cdn.video.test/a8f3.mp4', title: 'Lesson 1: Welcome', player: null },
+      ]);
+    }
+  });
+
+  it('keeps players apart that belong to other frames or to the page itself', () => {
+    const elsewhere = inside({ frameUrl: 'https://player.video.test/embed/2' });
+    const own = inside({ frameUrl: null });
+    expect(after(embed('Lesson 1'), elsewhere, own)).toHaveLength(3);
+  });
+});
+
 describe('TabStore stream names', () => {
   const stream = () => classified('https://cdn.site.test/hls/master.m3u8', { method: 'network' });
   const mediaSourcePlayer = (elementKey: string, title: string | null) =>
@@ -293,6 +423,44 @@ describe('TabStore stream names', () => {
     expect(streamTitle(store)).toBeNull();
     store.ingest(1, [mediaSourcePlayer('m2', 'Preview'), mediaSourcePlayer('m3', 'Lesson')], 0);
     expect(streamTitle(store)).toBeNull();
+  });
+});
+
+describe('TabStore players that go on to the next video', () => {
+  const stream = (name: string) =>
+    classified(`https://cdn.site.test/${name}/master.m3u8`, { method: 'network' });
+  const playing = (source: string, title: string) =>
+    classified(`blob:https://site1.test/${source}`, {
+      domSource: 'video',
+      elementKey: 'm1',
+      title,
+      player: { started: true, encrypted: false, mediaSource: true, audio: false },
+    });
+
+  it('gives each stream the title it was played under', () => {
+    const { store, clock } = createStore();
+    store.startPage(1, page(1));
+    const report = (...items: ClassifiedMedia[]) => {
+      clock.now += 1000;
+      store.ingest(1, items, 0);
+    };
+    report(stream('one'));
+    report(playing('1', 'Lesson 1'));
+    // The browser requests the next stream before the page is looked at again.
+    report(stream('two'));
+    report(playing('2', 'Lesson 2'));
+    expect(store.records(1).map((record) => [record.url, record.title])).toEqual([
+      ['https://cdn.site.test/one/master.m3u8', 'Lesson 1'],
+      ['blob:https://site1.test/2', 'Lesson 2'],
+      ['https://cdn.site.test/two/master.m3u8', 'Lesson 2'],
+    ]);
+    // The same video, renamed.
+    report(playing('2', 'Lesson 2: Recap'));
+    expect(store.records(1).map((record) => record.title)).toEqual([
+      'Lesson 1',
+      'Lesson 2: Recap',
+      'Lesson 2: Recap',
+    ]);
   });
 });
 

@@ -32,6 +32,8 @@ const MAX_ITEMS_PER_PAGE = 3000;
 const MAX_PENDING_ELEMENTS = 5000;
 const SLICE_BUDGET_MS = 8;
 const MANUAL_SCAN_WINDOW_MS = 10_000;
+/** New titles followed per route: some pages count down in their title, or make it blink. */
+const MAX_TITLE_UPDATES = 10;
 const OBSERVED_ATTRIBUTES = [
   'src',
   'srcset',
@@ -136,6 +138,11 @@ class Detector implements DetectorHandle {
   private currentUrl = stripHash(location.href);
   /** When the current route of a single-page app began (0: the page's first one). */
   private routeStartedAt = 0;
+  /** The page's title as MediaGrab was last told. */
+  private title = '';
+  private titleUpdates = 0;
+  /** Players reported on this route: the page's title may name them. */
+  private readonly players = new Map<string, RawItem>();
   private scanMs = 0;
   private scannedElements = 0;
   /** Started for a scan the user asked for (popup), rather than by site access. */
@@ -223,6 +230,7 @@ class Detector implements DetectorHandle {
   }
 
   private hello(navigation: boolean) {
+    this.title = document.title;
     return this.send({
       type: 'detector/hello',
       pageUrl: location.href,
@@ -258,6 +266,7 @@ class Detector implements DetectorHandle {
       if (this.sent.get(id) === signature) continue;
       if (!this.sent.has(id) && this.sent.size >= MAX_ITEMS_PER_PAGE) continue;
       this.sent.set(id, signature);
+      if (item.player) this.players.set(id, item);
       this.queue.push(item);
     }
     if (this.queue.length > 0) this.scheduleFlush();
@@ -303,7 +312,7 @@ class Detector implements DetectorHandle {
     if (this.stopped || response?.active !== false) return;
     const again = await this.hello(false);
     if (this.stopped) return;
-    if (again?.active) await this.send(message);
+    if (again?.active) await this.send({ ...message, pageTitle: document.title });
     else this.stop();
   }
 
@@ -412,6 +421,7 @@ class Detector implements DetectorHandle {
     this.mutationTimer = setTimeout(() => {
       this.mutationTimer = null;
       this.checkUrl();
+      this.checkTitle();
       const roots = [...this.pending];
       this.pending.clear();
       const elements = new Set<Element>();
@@ -525,6 +535,21 @@ class Detector implements DetectorHandle {
   private enterRoute(url: string): void {
     this.currentUrl = url;
     this.routeStartedAt = performance.now();
+    this.titleUpdates = 0;
+    this.players.clear();
+  }
+
+  /**
+   * Pages that change without reloading often set their title after their
+   * address. It names the page's media, and the players of video sites.
+   */
+  private checkTitle(): void {
+    if (document.title === this.title || this.titleUpdates >= MAX_TITLE_UPDATES) return;
+    this.titleUpdates += 1;
+    if (this.isTop) void this.hello(false);
+    this.title = document.title;
+    this.queue.push(...this.players.values());
+    if (this.queue.length > 0) this.scheduleFlush();
   }
 
   private checkUrl(): void {

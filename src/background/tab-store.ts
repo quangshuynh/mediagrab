@@ -1,6 +1,12 @@
 import { canonicalKey, playlistKey, playlistKeys, playlistPath } from '../core/media/canonical';
-import { playerKey, unsupported, type ClassifiedMedia } from '../core/media/classify';
-import { absorbRecord, createRecord, mergeRecord, recordId } from '../core/media/records';
+import { embedKey, playerKey, unsupported, type ClassifiedMedia } from '../core/media/classify';
+import {
+  absorbRecord,
+  createRecord,
+  joinEmbed,
+  mergeRecord,
+  recordId,
+} from '../core/media/records';
 import type { DomSource, MediaCategory, MediaRecord, PageMeta } from '../core/media/types';
 import type { ScanStats } from '../core/messages';
 
@@ -65,6 +71,8 @@ export interface TabState {
   streamParts?: Record<string, string>;
   /** Names of numbered files that are pieces of a stream (see `foldPieces`). */
   pieces?: string[];
+  /** Players in frames (key) that are listed as the embedded player around them (record id). */
+  embedded?: Record<string, string>;
   /** Files that servers sent requests on to (canonical key -> key of the address asked for). */
   redirects?: Record<string, string>;
   /** Documents of the page (by document id) whose detector was accepted: only they may report. */
@@ -130,6 +138,23 @@ function isStreamPart(tab: TabState, playlistUrl: string): boolean {
   if (!tab.streamParts) return false;
   const path = playlistPath(playlistUrl);
   return playlistKey(playlistUrl) in tab.streamParts || (path != null && path in tab.streamParts);
+}
+
+/** Whether both records name the same video of the same site. */
+function isSameVideo(a: MediaRecord, b: MediaRecord): boolean {
+  const video = a.player?.videoId;
+  return video != null && a.provider === b.provider && video === b.player?.videoId;
+}
+
+/** A file that a media element plays, rather than an advertisement or a file only requested. */
+function isPlayedFile(record: MediaRecord): boolean {
+  return (
+    !record.player &&
+    !record.likelyAd &&
+    record.capability === 'direct' &&
+    (record.category === 'video' || record.category === 'audio') &&
+    record.domSources.some((source) => PLAYED.has(source))
+  );
 }
 
 export interface PageStart {
@@ -241,7 +266,7 @@ export class TabStore {
       existing != null && page.documentId != null && existing.documentId === page.documentId;
     if (existing && sameDocument && !options.force) {
       existing.pageUrl = page.pageUrl;
-      existing.pageTitle = page.pageTitle || existing.pageTitle;
+      this.retitle(existing, page.pageTitle);
       existing.updatedAt = this.options.now();
       this.changed(tabId);
       return existing;
@@ -292,12 +317,21 @@ export class TabStore {
   ): void {
     const tab = this.tabs.get(tabId);
     if (!tab) return;
-    if (update.pageTitle) tab.pageTitle = update.pageTitle;
+    if (update.pageTitle) this.retitle(tab, update.pageTitle);
     if (update.meta !== undefined) tab.meta = update.meta;
     if (update.scanned) tab.scanned = true;
     if (update.stats) tab.stats = update.stats;
     tab.updatedAt = this.options.now();
     this.changed(tabId);
+  }
+
+  /** Pages may set their title after their address: what was found belongs to the new one. */
+  private retitle(tab: TabState, pageTitle: string): void {
+    if (!pageTitle || pageTitle === tab.pageTitle) return;
+    tab.pageTitle = pageTitle;
+    for (const [id, record] of Object.entries(tab.records)) {
+      tab.records[id] = { ...record, pageTitle };
+    }
   }
 
   /**
@@ -324,12 +358,14 @@ export class TabStore {
       }
       if (!item.player && item.elementKey) {
         // The element now has a media file of its own: it is no longer just a player.
-        delete tab.records[recordId(tabId, playerKey(item.frameUrl, item.elementKey))];
+        const player = playerKey(item.frameUrl, item.elementKey);
+        delete tab.records[recordId(tabId, player)];
+        delete tab.embedded?.[player];
       }
       if (options.requestedUrl) this.noteRedirect(tab, options.requestedUrl, item.key);
       const id = recordId(tabId, item.key);
       const existing = tab.records[id];
-      tab.records[id] = existing
+      const record = existing
         ? mergeRecord(existing, item, now)
         : createRecord(item, {
             tabId,
@@ -338,9 +374,16 @@ export class TabStore {
             pageTitle: tab.pageTitle,
             now,
           });
+      tab.records[id] = record;
+      if (existing?.player) {
+        // With another source it plays the next video: the one before keeps its name.
+        const since = existing.url === item.url ? 0 : existing.lastSeenAt;
+        this.renameStreams(tab, existing.title, record.title, since);
+      }
     }
     tab.segmentCount += segments;
     this.joinRedirected(tab);
+    this.joinEmbeds(tab);
     this.foldPieces(tab);
     this.nameStreams(tab);
     this.updateSegmentedPlayback(tab, now);
@@ -462,6 +505,59 @@ export class TabStore {
         tab.records[id] = { ...record, title: title ?? null };
       }
     }
+  }
+
+  /** Streams named after a player are renamed with it: those found after `since`. */
+  private renameStreams(tab: TabState, from: string | null, to: string | null, since = 0): void {
+    if (from == null || to == null || from === to) return;
+    for (const [id, record] of Object.entries(tab.records)) {
+      if (record.stream && record.title === from && record.detectedAt > since) {
+        tab.records[id] = { ...record, title: to };
+      }
+    }
+  }
+
+  /**
+   * When MediaGrab can read the frame of an embedded player, both the page
+   * around it and the frame itself report the player: it is listed once. A
+   * frame that plays a file shows that file instead of the player, under the
+   * title the page gives the player when the file has none.
+   */
+  private joinEmbeds(tab: TabState): void {
+    const records = Object.values(tab.records);
+    const embeds = records.filter((record) => record.player?.kind === 'embed');
+    if (embeds.length === 0) return;
+    const framed = records
+      .filter((record) => record.player?.kind === 'element' || isPlayedFile(record))
+      .flatMap((record) =>
+        record.frameUrl ? [{ record, frameKey: embedKey(record.frameUrl) }] : [],
+      );
+    const embedded = (tab.embedded ??= {});
+    for (const embed of embeds) {
+      let joined = embed;
+      const files: MediaRecord[] = [];
+      for (const { record, frameKey } of framed) {
+        // Players may change the address of their frame. The video is still the same.
+        if (frameKey !== embed.key && !isSameVideo(embed, record)) continue;
+        if (!record.player) {
+          files.push(record);
+          continue;
+        }
+        joined = joinEmbed(joined, record);
+        embedded[record.key] = embed.id;
+        delete tab.records[record.id];
+        this.renameStreams(tab, record.title, joined.title);
+      }
+      tab.records[embed.id] = joined;
+      const official = embed.unsupported?.code === 'official-download';
+      if (files.length === 0 || official || Object.values(embedded).includes(embed.id)) continue;
+      delete tab.records[embed.id];
+      if (!joined.player?.titleFromPage) continue;
+      for (const file of files) {
+        tab.records[file.id] = { ...file, title: file.title ?? joined.title };
+      }
+    }
+    for (const [key, id] of Object.entries(embedded)) if (!tab.records[id]) delete embedded[key];
   }
 
   /** Remembers where a request led. The oldest make room. */
