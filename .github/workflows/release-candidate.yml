@@ -1,9 +1,10 @@
 name: Release candidate
 
 # Run by hand (Actions → Release candidate → Run workflow) on the branch or
-# commit to be released. It runs every check the release workflow runs and
-# keeps the packages and release notes as a workflow artifact for manual
-# testing. It creates no tag and publishes nothing.
+# commit to be released. It runs every check the release workflow runs, repeats
+# the browser and package tests in Google Chrome and Microsoft Edge, and keeps
+# the packages and release notes as a workflow artifact for manual testing. It
+# creates no tag and publishes nothing.
 
 on:
   workflow_dispatch:
@@ -64,6 +65,44 @@ jobs:
         if: failure()
         with:
           name: rc-test-results
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 14
+
+  browsers:
+    name: Browser and package tests (${{ matrix.browser }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - browser: Google Chrome
+            path: /opt/google/chrome/chrome
+          - browser: Microsoft Edge
+            path: /opt/microsoft/msedge/msedge
+    env:
+      BROWSER_PATH: ${{ matrix.path }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - name: Browser version
+        run: |
+          version="$("$BROWSER_PATH" --version)"
+          echo "$version"
+          echo "Tested in $version" >> "$GITHUB_STEP_SUMMARY"
+      - name: End-to-end tests
+        run: npm run test:e2e
+      - uses: ./.github/actions/release-packages
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: test-results-${{ strategy.job-index }}
           path: |
             playwright-report/
             test-results/

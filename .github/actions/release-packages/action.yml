@@ -2,7 +2,8 @@ name: Release packages
 description: >-
   Builds the Chrome and Edge packages, checks their contents, installs them in a clean
   profile, updates the last release to them, and leaves the tested files in release/.
-  Needs the installed dependencies and Playwright's Chromium.
+  Needs the installed dependencies, and Playwright's Chromium unless BROWSER_PATH
+  names another browser to test in.
 
 runs:
   using: composite

@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import type { Page } from '@playwright/test';
 import { readZip } from '../../scripts/lib/package-check.mjs';
 import {
@@ -19,12 +19,14 @@ import {
  * folder the end-to-end tests use) into a clean browser profile, uses it, and
  * updates to it in place. Run with `npm run test:package` after `npm run package`.
  *
- * PREVIOUS_PACKAGE names the Chrome package of the last release, to update from.
- * Without it, the updates start from the new package itself.
+ * PREVIOUS_PACKAGE names the package of the last release, to update from. Without
+ * it, the updates start from the new package itself.
  */
 
 const { version } = JSON.parse(readFileSync('package.json', 'utf8')) as { version: string };
-const PACKAGE = join('.output', `mediagrab-${version}-chrome.zip`);
+/** Microsoft Edge has a package of its own; the other browsers use the Chrome package. */
+const BROWSER = /edge/i.test(basename(process.env.BROWSER_PATH ?? '')) ? 'edge' : 'chrome';
+const PACKAGE = join('.output', `mediagrab-${version}-${BROWSER}.zip`);
 const PREVIOUS_PACKAGE = process.env.PREVIOUS_PACKAGE || PACKAGE;
 
 const folders: string[] = [];
