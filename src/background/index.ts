@@ -57,18 +57,6 @@ export function setupBackground(): void {
   });
   const detection = new DetectionService(store, () => settings, origin);
   const badge = new BadgeUpdater(store, () => settings);
-  const ports = new PortHub({
-    store,
-    downloads,
-    settings: () => settings,
-    extensionId: ext.runtime.id,
-    extensionOrigin: origin,
-  });
-  store.subscribe((tabId) => {
-    badge.schedule(tabId);
-    ports.tabChanged(tabId);
-  });
-  downloads.subscribe(() => ports.downloadsChanged());
 
   const ready = (async () => {
     settings = await loadSettings();
@@ -80,6 +68,20 @@ export function setupBackground(): void {
     await applyHistoryRetention(settings).catch(logError('apply history retention'));
   })();
   ready.catch(logError('start'));
+
+  const ports = new PortHub({
+    store,
+    downloads,
+    settings: () => settings,
+    ready,
+    extensionId: ext.runtime.id,
+    extensionOrigin: origin,
+  });
+  store.subscribe((tabId) => {
+    badge.schedule(tabId);
+    ports.tabChanged(tabId);
+  });
+  downloads.subscribe(() => ports.downloadsChanged());
 
   const afterReady =
     <Args extends unknown[]>(handler: (...args: Args) => unknown) =>
@@ -238,9 +240,7 @@ export function setupBackground(): void {
     });
   }
 
-  ext.runtime.onConnect.addListener((port) => {
-    ready.then(() => ports.connect(port)).catch(logError('connect a page'));
-  });
+  ext.runtime.onConnect.addListener((port) => ports.connect(port));
   ext.tabs.onRemoved.addListener(afterReady((tabId: number) => store.removeTab(tabId)));
   ext.tabs.onReplaced.addListener(
     afterReady((_added: number, removed: number) => store.removeTab(removed)),
