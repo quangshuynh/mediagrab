@@ -11,7 +11,13 @@ can check that claim against the source code.
 
 MediaGrab reads a page only when you click its toolbar button (the browser's
 `activeTab` permission, valid for that tab until it navigates) or when the page
-is on a site you allowed for automatic detection. On a page it reads:
+is on a site you allowed for automatic detection: one by one, or all websites at
+once. Sites you list under _Never scan these sites_ are never read, not even
+after a click. When you take access away or exclude a site, MediaGrab stops
+reading its pages at once, including those that are open. A page that the
+browser loads in advance is not read until you open it.
+
+On a page it reads:
 
 - media elements and their attributes: `<video>`, `<audio>`, `<source>`,
   `<img>` (including `srcset` and common lazy-loading attributes), `<picture>`,
@@ -48,22 +54,25 @@ block or change requests.
 
 All data stays in your browser profile.
 
-| Data                                  | Where                                      | Kept until                                                                                                                               |
-| ------------------------------------- | ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| Settings                              | `chrome.storage.local`                     | You reset them or remove MediaGrab                                                                                                       |
-| Media detected in open tabs           | `chrome.storage.session` (memory)          | The tab closes or navigates, the media is idle for longer than _Forget detected media after_ (2 hours by default), or the browser closes |
-| Download queue                        | `chrome.storage.session` (memory)          | You clear finished downloads, or the browser closes                                                                                      |
-| Download history                      | IndexedDB                                  | _Keep download history for_ (90 days by default; can be off)                                                                             |
-| Media inventory (attribution records) | IndexedDB                                  | You delete the entry                                                                                                                     |
-| Stream segments being joined          | Origin private file system                 | The file is handed to the browser's download manager; leftovers are removed on the next start                                            |
-| Downloaded files                      | Your download folder, saved by the browser | You delete them                                                                                                                          |
+| Data                                  | Where                                      | Kept until                                                                                                                                                                                              |
+| ------------------------------------- | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Settings                              | `chrome.storage.local`                     | You reset them or remove MediaGrab                                                                                                                                                                      |
+| Media detected in open tabs           | `chrome.storage.session` (memory)          | The tab closes or navigates, the media is idle for longer than _Forget detected media after_ (2 hours by default; checked every minute while MediaGrab runs, and when it starts), or the browser closes |
+| Download queue                        | `chrome.storage.session` (memory)          | You clear finished downloads, or the browser closes. Downloads from private windows: at the latest when the last private window closes                                                                  |
+| Download history                      | IndexedDB                                  | _Keep download history for_ (90 days by default; can be off)                                                                                                                                            |
+| Media inventory (attribution records) | IndexedDB                                  | You delete the entry                                                                                                                                                                                    |
+| Stream segments being joined          | Origin private file system                 | The download has finished, failed or been cancelled. What a closed browser leaves behind is deleted when MediaGrab starts next                                                                          |
+| Downloaded files                      | Your download folder, saved by the browser | You delete them                                                                                                                                                                                         |
 
-History and inventory entries store links with user names, passwords, URL
-fragments and signed or secret query parameters (such as `token`, `signature`,
-`key`, `auth`, `session` and long opaque values) replaced by `REDACTED`, and
-file locations relative to your download folder, never the absolute path
-(which contains your account name). The live list of detected media keeps full
-addresses because they are needed to download; it lives in memory only.
+History and inventory entries store links without user names, passwords and URL
+fragments. Query parameters that look signed or secret (such as `token`,
+`signature`, `key`, `auth`, `session` and long opaque values) are replaced by
+`REDACTED`, also in signed parts of the path and in addresses inside the query.
+One thing cannot be recognised: a secret in the path that looks like any other
+folder name is kept. File locations are stored relative to your download folder,
+never as the absolute path (which contains your account name). The live list of
+detected media keeps full addresses because they are needed to download; it
+lives in memory only.
 
 ## What MediaGrab requests
 
@@ -102,7 +111,15 @@ addresses the page itself uses:
 MediaGrab does not run in private (incognito) windows unless you enable it
 both in the browser (_Allow in Incognito_) and in MediaGrab's settings
 (_Work in private windows_). Media detected in private windows is kept in
-memory only and is never added to history or the inventory.
+memory only. A download from a private window is never added to history or the
+inventory and causes no notification. When it has finished it is removed from
+the browser's list of downloads, and when the last private window closes it is
+removed from MediaGrab's list too. The file itself stays in your download folder.
+
+**Cookies:** the browser requests a download that an extension starts from a
+private window with the cookies of your ordinary windows, not with those of the
+private window. A website you are signed in to elsewhere can therefore recognise
+you. MediaGrab cannot change this. The setting says so, and it is off by default.
 
 ## Deleting your data
 
@@ -121,10 +138,10 @@ redacted source links and the attribution you recorded.
 
 The diagnostics report (_Diagnostics → Copy report_ or _Save report_) is made
 for sharing in a bug report. It contains MediaGrab's version, the browser's
-name and major version, the origin (scheme, host and port) of the page and of
-its embedded frames, statuses, counts and the time of the last scan. It never
-contains page or media paths, query strings, titles, file names, cookies or
-other page content. MediaGrab does not send it anywhere.
+name and major version, the origins (scheme, host and port) of the page, its
+embedded frames and the media found, media formats, statuses, counts and the
+time of the last scan. It never contains the rest of an address, titles, file
+names, cookies or other page content. MediaGrab does not send it anywhere.
 
 ## Changes
 

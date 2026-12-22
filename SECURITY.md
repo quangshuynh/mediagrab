@@ -15,7 +15,9 @@ unpacked extension, so updating means installing the newest release package
 
 Please report vulnerabilities privately through GitHub:
 [Security → Report a vulnerability](https://github.com/quangshuynh/mediagrab/security/advisories/new).
-Do not open a public issue for a vulnerability.
+Do not describe a vulnerability in a public issue. If GitHub does not offer you
+that form, open an issue that only asks for a private way to report one, without
+any details.
 
 Include what you found, the steps or a test page to reproduce it, the browser
 and MediaGrab version, and the impact you see. You will get an acknowledgement
@@ -50,11 +52,14 @@ Out of scope:
 
 ## How MediaGrab is hardened
 
-- Minimal permissions; website access is optional, granted per site and
-  revocable. Browser-internal pages and extension stores are never scanned.
+- Minimal permissions; website access is optional, granted per site or for all
+  websites, and revocable. Taking it away or excluding a site takes effect at
+  once, in open pages too. Browser-internal pages and extension stores are never
+  scanned.
 - Every message from a page is parsed with a strict schema (Zod) and size
-  limits. Messages for privileged actions are accepted only from MediaGrab's
-  own pages.
+  limits. Only documents that MediaGrab has accepted may report media, and what
+  they report stays in their own tab. Messages for privileged actions are
+  accepted only from MediaGrab's own pages.
 - React renders all page-derived text as text; no `innerHTML`. Only `http`,
   `https` and media `data:` URLs are handled; `javascript:`, `file:` and other
   schemes are rejected. Links opened from MediaGrab are checked first.
@@ -62,7 +67,11 @@ Out of scope:
   relax, forbids remote and inline scripts and `eval`. Fonts, icons and all
   code are bundled; nothing executable is loaded from the network.
 - File names are sanitised (reserved names, control and path characters,
-  length) before they reach the download manager.
+  length) before they reach the download manager, and their extension is the one
+  of the real format. A web page that a server sends in place of a file is
+  deleted instead of saved.
+- Manifests and media files are untrusted input: the sizes, counts and offsets
+  in them are checked before they are used.
 - A source check rejects invisible and bidirectional control characters
   (Trojan Source) in the code base. Dependencies are kept current by Dependabot
   and checked in CI.
@@ -75,4 +84,4 @@ Out of scope:
   no host permissions or static content scripts, no source maps, test data or
   anything that looks like a key or token, and matching checksums
   (`SHA256SUMS.txt`). CI installs the release package in a clean profile and
-  updates it in place.
+  updates the last release to it.

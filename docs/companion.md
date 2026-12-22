@@ -1,6 +1,6 @@
 # Optional local companion (design)
 
-Status: design only. Nothing in MediaGrab 1.0 needs or uses a companion.
+Status: design only. Nothing in MediaGrab needs or uses a companion.
 
 Some jobs are beyond what a browser extension can do well. This document
 describes an optional desktop helper, the _MediaGrab companion_, that would
