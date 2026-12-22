@@ -366,10 +366,12 @@ function scanImage(element: Element, base: string, ads: AdContainerCache): RawIt
   const image = element as HTMLImageElement;
   let url = resolve(image.currentSrc || element.getAttribute('src'), base);
   let source: RawItem['source'] = 'img';
+  const lazyCandidates = parseSrcset(element.getAttribute('data-srcset') ?? '', base);
   const lazy =
     element.getAttribute('data-src') ??
     element.getAttribute('data-lazy-src') ??
-    element.getAttribute('data-original');
+    element.getAttribute('data-original') ??
+    lazyCandidates[0]?.url;
   if (lazy && (!url || isPlaceholder(url))) {
     url = resolve(lazy, base);
     source = 'lazy';
@@ -383,10 +385,10 @@ function scanImage(element: Element, base: string, ads: AdContainerCache): RawIt
   // they have loaded, which may be after they were reported: it is always sent.
   if (source === 'img' && width == null && isDeclaredPixel(element)) return [];
 
-  const variants = parseSrcset(
-    element.getAttribute('srcset') ?? element.getAttribute('data-srcset') ?? '',
-    base,
-  );
+  // Until a lazy image is loaded, its srcset can only name the placeholder as well.
+  const srcset = element.getAttribute('srcset');
+  const useLazyCandidates = source === 'lazy' && lazyCandidates.length > 0;
+  const variants = srcset == null || useLazyCandidates ? lazyCandidates : parseSrcset(srcset, base);
   const picture = element.parentElement?.localName === 'picture' ? element.parentElement : null;
   if (picture) {
     for (const sourceElement of Array.from(picture.children)) {

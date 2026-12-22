@@ -49,8 +49,9 @@ pages that were already open.
 - A file that a website redirects, as archive.org does, is listed once.
 - When a page goes on to its next video without reloading, the title follows,
   also when the page sets it late. Embedded players are listed once.
-- Photos that a page loads only when you scroll to them are listed. Before, the
-  popup left them out, because their tiny placeholder was taken for the photo.
+- Photos that a page loads only when you scroll to them are listed while an
+  invisible placeholder stands in for them. Before, the popup left them out,
+  because the size of the placeholder was taken for theirs.
 - Tracking pixels that load slowly no longer stay in the list as if they were
   pictures.
 - Links to pages _about_ a file, such as Wikipedia's, are not listed as files.

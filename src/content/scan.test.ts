@@ -118,6 +118,33 @@ describe('scanRoot', () => {
     ]);
   });
 
+  it('reports lazy-loaded images that are only named as candidates', () => {
+    setBody(`
+      <img src="/blank.gif" data-srcset="/quay.jpg 1x, /quay@2x.jpg 2x">
+      <img srcset="data:image/gif;base64,R0lGODlhAQABAAAAACw="
+        data-srcset="/pier-400.jpg 400w, /pier-800.jpg 800w">
+    `);
+    for (const image of document.querySelectorAll('img')) load(image, 1, 1);
+    expect(
+      scan().map(({ source, width, height, variants }) => ({
+        source,
+        size: [width, height],
+        candidates: variants.map((variant) => variant.url),
+      })),
+    ).toEqual([
+      {
+        source: 'lazy',
+        size: [null, null],
+        candidates: ['https://site.test/quay.jpg', 'https://site.test/quay@2x.jpg'],
+      },
+      {
+        source: 'lazy',
+        size: [null, null],
+        candidates: ['https://site.test/pier-400.jpg', 'https://site.test/pier-800.jpg'],
+      },
+    ]);
+  });
+
   it('waits for the real size of images that are declared as tracking pixels', () => {
     // Pages also declare square photos as 1x1, to reserve room for them.
     setBody(
