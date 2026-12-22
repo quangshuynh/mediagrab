@@ -1,48 +1,65 @@
 # Roadmap
 
-Plans, roughly in order. Nothing here will add DRM circumvention, access
-control bypass, accounts, telemetry or mandatory servers.
+Plans, in the order they are meant to be worked on. Nothing here will add DRM
+circumvention, access control bypass, accounts, telemetry or mandatory servers.
 
-## Interval 1.1: real-world compatibility and release hardening (done)
+**Interval numbers are not version numbers.** An interval is a stage of
+development; a release has a version of its own. Intervals 1.0 and 1.1 became
+version 1.0.0, and interval 1.2 leads to version 1.0.1. Interval 2.0 does not
+have to become version 2.0.0.
 
-Part of the 1.0.0 release; see [progress.md](progress.md#interval-11-real-world-compatibility-and-release-hardening).
+Phase 1 is the state of the project today. Work on phases 2 to 4 has not
+started. The notes below an interval are ideas collected so far, not promises.
 
-- Players and embeds recognised with their provider, title, thumbnail and
-  duration; YouTube pointed to its official download method.
-- One status per page and per player, and a diagnostics panel with a report
-  that contains no page content.
-- Streams saved as one MP4 file without re-encoding, with separate video and
-  audio joined, so the FFmpeg companion is no longer needed for that.
-- Release packages verified automatically and installed and updated in a
-  clean profile in CI; a manual release candidate workflow.
+## Phase 1: Foundation
 
-## Next
+- **1.0: Core extension** (done).
+- **1.1: Real-world compatibility and release hardening** (done, released as
+  1.0.0).
+- **1.2: Release qualification and v1.0.0 preparation** (done). Version 1.0.0 had
+  already been published when this interval began, so its fixes go into 1.0.1.
 
-- **Store listings** for the Chrome Web Store and Microsoft Edge Add-ons, with
-  automatic updates, using the packages CI already builds.
-- **Checks on more real sites**: Skool classrooms, Loom and Wistia players
-  and DASH streams on live sites, following the manual procedure in
-  [testing.md](testing.md#manual-checks-before-a-release); results go into
-  [compatibility.md](compatibility.md).
-- **Optional FFmpeg companion** (see [companion.md](companion.md)) remains a
-  design: MP4 output no longer needs it. It would be the route to format
-  conversion, trimming and codecs MP4 cannot hold. Only allowlisted
-  operations, no shell, no network.
+What each interval covered is in [progress.md](progress.md).
 
-## Later
+## Phase 2: Detection and processing
 
-- **Firefox build** from the same code base. Firefox supports Manifest V3 but
-  not offscreen documents; stream assembly would run in its background page
-  instead.
-- **Live stream recording** (unencrypted HLS and DASH): record from now until
-  stopped, with a size limit.
-- **Multi-period DASH** where periods share codecs and timelines.
-- **Keyboard shortcuts** for the popup and a context-menu entry for links to
-  media.
-- **Localisation** of the interface.
-- **Inventory improvements**: bulk editing of attribution, import of an
-  exported inventory, licence presets.
-- **Accessibility audit** of the popup and manager with screen readers.
+- **2.0: Detection Engine 2.0**
+  - Checks on more real sites: Skool classrooms, Loom and Wistia players, streams
+    on live sites, following the procedure in
+    [testing.md](testing.md#manual-checks-before-a-release).
+- **2.1: Streaming reliability**
+  - Multi-period DASH where periods share codecs and timelines.
+  - Recording of unencrypted live streams, from now until stopped, with a size
+    limit.
+- **2.2: Optional local media companion**
+  - A helper for what a browser extension cannot do well. It stays optional, with
+    a fixed list of operations, no shell and no network. The design is in
+    [companion.md](companion.md).
+- **2.3: Media conversion and processing**
+  - Codecs that MP4 cannot hold, other output formats, trimming. Needs the
+    companion.
+
+## Phase 3: Productivity
+
+- **3.0: Advanced download manager**
+  - Keyboard shortcuts, and a context menu entry for links to media.
+- **3.1: Media organization**
+  - Import of an exported inventory, bulk editing.
+- **3.2: Transcriber integration**
+- **3.3: Creator workflow and attribution**
+  - Licence presets, bulk editing of attribution.
+
+## Phase 4: Expansion
+
+- **4.0: Firefox compatibility**
+  - Firefox supports Manifest V3 but not offscreen documents; stream assembly
+    would run in its background page instead.
+- **4.1: Public product website**
+- **4.2: Browser store distribution**
+  - Chrome Web Store and Microsoft Edge Add-ons, with automatic updates, using
+    the packages CI already builds.
+- **4.3: Long-term stability, accessibility and localization**
+  - A review of the popup and manager with screen readers, and translations.
 
 ## Not planned
 

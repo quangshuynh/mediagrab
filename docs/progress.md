@@ -5,6 +5,9 @@ Status of each interval's requirements. ✅ done, 🟡 partial (see note),
 
 - [Interval 1.0: first release](#interval-10-first-release)
 - [Interval 1.1: real-world compatibility and release hardening](#interval-11-real-world-compatibility-and-release-hardening)
+- [Interval 1.2: release qualification](#interval-12-release-qualification)
+
+Interval numbers are not version numbers: see [roadmap.md](roadmap.md).
 
 ## Interval 1.0: first release
 
@@ -100,7 +103,7 @@ Status of each interval's requirements. ✅ done, 🟡 partial (see note),
 - ✅ Unit tests for core logic, background services, the detector and UI components
 - ✅ End-to-end tests in real Chromium with local, legally usable fixtures
 - ✅ Downloaded files verified byte for byte; assembled streams verified as playable media
-- 🟡 Permission prompts, Chrome and Edge checked by hand (browsers cannot automate prompts, and branded Chrome cannot load the test build); Brave runs the automated suite since Interval 1.1 (see [testing.md](testing.md))
+- 🟡 The browser's own permission prompts can only be answered by a person (see [testing.md](testing.md#manual-checks-before-a-release)); Brave runs the automated suite since Interval 1.1, Google Chrome since Interval 1.2
 
 ### Repository
 
@@ -174,6 +177,55 @@ exercised:
 - ✅ Release packages `mediagrab-1.0.0-chrome.zip`, `mediagrab-1.0.0-edge.zip` and `SHA256SUMS.txt`, verified automatically (manifest at the root, files, versions, permissions, no host permissions, no test data or secrets, checksums)
 - ✅ Clean install and in-place update with settings kept, tested on the release package in CI; manual release candidate workflow
 - ✅ Real-site checks in Chromium 159 and Brave 1.100 (public file, public HLS stream, YouTube, Vimeo embed): results in [compatibility.md](compatibility.md#sites-and-players)
-- 🟡 Chrome and Edge checked by hand: not done yet (branded Chrome cannot load the test build; Edge was not installed); procedure in [testing.md](testing.md#manual-checks-before-a-release)
+- 🟡 Chrome and Edge: not done in this interval (Google Chrome followed in Interval 1.2)
 - ✅ Documentation: README, CHANGELOG, compatibility, limitations, troubleshooting, installation, roadmap, testing, this checklist, PRIVACY and SECURITY
-- ⏭️ Publishing the 1.0.0 release (needs the maintainer's approval)
+- ✅ Version 1.0.0 published on 2026-12-03
+
+## Interval 1.2: release qualification
+
+Goal: find out whether MediaGrab is ready for everyday use, and repair what is
+not, without adding features. Branch `feat/interval-1.2-release-qualification`.
+
+Version 1.0.0 was already public when this interval began. Its tag and files stay
+as they are, and the repairs are released as 1.0.1.
+
+### What the qualification found
+
+The automated tests all passed at the start. The defects showed up where the
+tests did not look:
+
+- **Slow and broken connections.** Every part of a stream had 30 seconds in total,
+  so a track that is one large file could never be finished on an ordinary
+  connection. A test server that sends slowly now covers this.
+- **Pages that are already open.** Taking access away or excluding a site only
+  affected pages loaded afterwards.
+- **Real websites.** They name the pieces of a stream like whole videos, redirect
+  files, change titles late, and answer with a web page where a video should be.
+  Twenty-one public pages were compared with what MediaGrab listed.
+- **Comparison with the source.** Saved files were compared with the original
+  streams frame by frame, which showed a shift of 83 ms in one kind of DASH
+  stream and drift after missing parts.
+- **A real update.** Updating the published 1.0.0, as people do, showed that the
+  browser went on running the old background script after a restart.
+- **The release process itself.** The packages were never kept as artifacts of the
+  workflows, which only warned about it.
+
+### Checklist
+
+- ✅ Repository, PR #9, CI, CodeQL, releases and open pull requests reviewed; H.264 parser fix present, its tests sharpened
+- ✅ Three ways of detection: after a click, on chosen sites, on all websites; the last stays off until it is turned on
+- ✅ Access taken away and exclusions take effect at once; access and settings survive restarts and updates; private windows off by default; nothing but "Manage your downloads" at installation
+- 🟡 The browser's own permission prompt, answered by a person: on the list of [manual checks](testing.md#manual-checks-before-a-release)
+- ✅ Detection on public pages, and downloads from them, checked separately ([compatibility.md](compatibility.md#detection-on-public-pages))
+- ✅ YouTube watch pages, Shorts and embedded videos on the live site: right title, length and links, and no download offered
+- 🟡 Skool on the live website: not verified, because no classroom was available; [checklist and form for sharing results](testing.md#skool-checklist)
+- ✅ Queue, retries, cancellation, clean-up, duplicate names, slow and broken connections, large files without large memory use
+- ✅ MP4 files checked with FFprobe and decoded completely; pictures, sound and timing identical to seven public test streams; other codecs keep their format
+- ✅ Security and privacy review: permissions, messages, page input, URL schemes, file names, isolation of tabs, content security policy, dependencies, redaction, retention, diagnostics report, temporary files
+- ✅ Popup and manager reviewed in real browsers: themes, narrow windows, long titles, large lists, empty and error states, keyboard, contrast
+- ✅ Packages built from a clean checkout, verified, installed, and the last release updated to them
+- ✅ Google Chrome and Brave run the automated suite
+- 🟡 Microsoft Edge: part of the _Release candidate_ workflow; not installed on the computer used for development
+- ✅ Release candidate and release workflows repaired and shared; both run every check before anything is published
+- ✅ README, installation, update, compatibility, limitations, troubleshooting, testing, architecture, privacy, security, performance, roadmap and changelog
+- ⏭️ Publishing version 1.0.1 (needs the maintainer's approval)
