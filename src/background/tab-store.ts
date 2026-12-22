@@ -1,6 +1,6 @@
 import { canonicalKey, playlistKey, playlistKeys, playlistPath } from '../core/media/canonical';
 import { playerKey, unsupported, type ClassifiedMedia } from '../core/media/classify';
-import { createRecord, mergeRecord, recordId } from '../core/media/records';
+import { absorbRecord, createRecord, mergeRecord, recordId } from '../core/media/records';
 import type { DomSource, MediaCategory, MediaRecord, PageMeta } from '../core/media/types';
 import type { ScanStats } from '../core/messages';
 
@@ -65,6 +65,8 @@ export interface TabState {
   streamParts?: Record<string, string>;
   /** Names of numbered files that are pieces of a stream (see `foldPieces`). */
   pieces?: string[];
+  /** Files that servers sent requests on to (canonical key -> key of the address asked for). */
+  redirects?: Record<string, string>;
   /** Documents of the page (by document id) whose detector was accepted: only they may report. */
   detectors: Record<string, DetectorDocument>;
   /** Detection facts for diagnostics (optional: state saved by older versions lacks it). */
@@ -87,6 +89,7 @@ export interface StoredDiagnostics {
 }
 
 const MAX_FRAME_ORIGINS = 50;
+const MAX_REDIRECTS = 100;
 const MAX_PIECE_NAMES = 100;
 /** Formats in which players fetch a stream piece by piece. */
 const PIECE_FORMATS = new Set(['mp4', 'm4v', 'm4a', 'webm', 'weba', 'aac', 'ac3', 'ec3']);
@@ -299,13 +302,15 @@ export class TabStore {
 
   /**
    * Adds classified media and streaming-segment observations to a tab.
-   * `fromNetwork` marks observations that come only from network requests.
+   * `fromNetwork` marks observations that come only from network requests;
+   * `requestedUrl` is the address a page asked for when the server sent the
+   * request on to another one.
    */
   ingest(
     tabId: number,
     items: ClassifiedMedia[],
     segments: number,
-    options: { fromNetwork?: boolean } = {},
+    options: { fromNetwork?: boolean; requestedUrl?: string | null } = {},
   ): void {
     const tab = this.tabs.get(tabId);
     if (!tab) return;
@@ -321,6 +326,7 @@ export class TabStore {
         // The element now has a media file of its own: it is no longer just a player.
         delete tab.records[recordId(tabId, playerKey(item.frameUrl, item.elementKey))];
       }
+      if (options.requestedUrl) this.noteRedirect(tab, options.requestedUrl, item.key);
       const id = recordId(tabId, item.key);
       const existing = tab.records[id];
       tab.records[id] = existing
@@ -334,6 +340,7 @@ export class TabStore {
           });
     }
     tab.segmentCount += segments;
+    this.joinRedirected(tab);
     this.foldPieces(tab);
     this.nameStreams(tab);
     this.updateSegmentedPlayback(tab, now);
@@ -454,6 +461,27 @@ export class TabStore {
       if (record.category === 'stream' && record.stream && record.title == null) {
         tab.records[id] = { ...record, title: title ?? null };
       }
+    }
+  }
+
+  /** Remembers where a request led. The oldest make room. */
+  private noteRedirect(tab: TabState, requestedUrl: string, finalKey: string): void {
+    const requestedKey = canonicalKey(requestedUrl);
+    if (requestedKey === finalKey) return;
+    const redirects = (tab.redirects ??= {});
+    delete redirects[finalKey];
+    redirects[finalKey] = requestedKey;
+    for (const oldest of Object.keys(redirects).slice(0, -MAX_REDIRECTS)) delete redirects[oldest];
+  }
+
+  /** A file the page names by one address and the server sent from another is listed once. */
+  private joinRedirected(tab: TabState): void {
+    for (const [finalKey, requestedKey] of Object.entries(tab.redirects ?? {})) {
+      const final = tab.records[recordId(tab.tabId, finalKey)];
+      const requested = tab.records[recordId(tab.tabId, requestedKey)];
+      if (!final || !requested) continue;
+      tab.records[requested.id] = absorbRecord(requested, final);
+      delete tab.records[final.id];
     }
   }
 

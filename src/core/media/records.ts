@@ -1,5 +1,6 @@
 import { hashString } from '../util/text';
 import type { ClassifiedMedia } from './classify';
+import { extensionOfFilename, lookupExtension } from './formats';
 import type { MediaRecord, QualityVariant } from './types';
 
 export interface PageContext {
@@ -114,6 +115,35 @@ export function mergeRecord(
     // A player's state (started, Media Source, protection) follows the latest report.
     player: incoming.player ?? existing.player,
     scripted: existing.scripted === true && incoming.scripted,
+  };
+}
+
+/**
+ * Joins two records of one file: the address a page names, and the one a
+ * server sent the request on to. The page's address stays, as the other one
+ * is often valid only for a while; what the response said about the file is added.
+ */
+export function absorbRecord(requested: MediaRecord, final: MediaRecord): MediaRecord {
+  let joined = requested;
+  for (const method of final.methods) {
+    joined = mergeRecord(
+      joined,
+      {
+        ...final,
+        kind: 'media',
+        method,
+        domSource: null,
+        elementKey: null,
+        scripted: final.scripted ?? false,
+      },
+      final.lastSeenAt,
+    );
+  }
+  const named = lookupExtension(extensionOfFilename(requested.filename) ?? '') != null;
+  return {
+    ...joined,
+    url: requested.url,
+    filename: named ? requested.filename : joined.filename,
   };
 }
 

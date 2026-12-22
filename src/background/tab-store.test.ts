@@ -562,6 +562,52 @@ describe('TabStore pieces of a stream', () => {
   });
 });
 
+describe('TabStore redirects', () => {
+  const requested = 'https://archive.test/download/film.mp4';
+  const final = 'https://node7.archive.test/0/items/8c1f.mp4';
+  const element = () =>
+    classified(requested, { domSource: 'video', title: 'The film', width: 640, height: 360 });
+  const response = () =>
+    classified(final, {
+      method: 'network',
+      requestType: 'media',
+      mimeHint: 'video/mp4',
+      mimeFromHeader: true,
+      size: 5000,
+    });
+
+  it('lists a file once when its address leads to another one', () => {
+    for (const networkFirst of [true, false]) {
+      const { store } = createStore();
+      store.startPage(1, page(1));
+      const steps = [
+        () => store.ingest(1, [element()], 0),
+        () => store.ingest(1, [response()], 0, { fromNetwork: true, requestedUrl: requested }),
+      ];
+      for (const step of networkFirst ? steps.reverse() : steps) step();
+      // The address in the page is the one that keeps working.
+      expect(store.records(1)).toMatchObject([
+        {
+          url: requested,
+          title: 'The film',
+          filename: 'film.mp4',
+          width: 640,
+          size: 5000,
+          mime: 'video/mp4',
+          methods: expect.arrayContaining(['dom', 'network']) as string[],
+        },
+      ]);
+    }
+  });
+
+  it('keeps the final address when the page does not show the first one', () => {
+    const { store } = createStore();
+    store.startPage(1, page(1));
+    store.ingest(1, [response()], 0, { fromNetwork: true, requestedUrl: requested });
+    expect(store.records(1).map((record) => record.url)).toEqual([final]);
+  });
+});
+
 describe('TabStore diagnostics', () => {
   it('accumulates detection facts for the page and starts over on a new page', () => {
     const { store } = createStore();

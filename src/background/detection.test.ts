@@ -132,6 +132,7 @@ const reportOf = (hello: Hello, url: string): Report => ({
 });
 
 const response = (overrides: Partial<NetworkDetails>): NetworkDetails => ({
+  requestId: '1',
   url: 'https://cdn.site.test/clip.mp4',
   type: 'media',
   statusCode: 200,
@@ -150,6 +151,40 @@ describe('DetectionService.handleNetwork', () => {
     expect(store.records(tabId).map((record) => record.url)).toEqual([
       'https://cdn.site.test/clip.mp4',
     ]);
+  });
+
+  it('follows a request to the address it was sent on to', async () => {
+    const hello = topHello({
+      pageUrl: 'https://site.test/next',
+      frameUrl: 'https://site.test/next',
+    });
+    const requested = 'https://site.test/files/clip';
+    const requestId = '7';
+    // The request may be faster than the page's own report.
+    for (const known of [true, false]) {
+      const { store, detection } = setup();
+      if (!known) store.removeTab(tabId);
+      const report = () => {
+        detection.handleHello(hello, topSender({ documentId: 'doc-new' }));
+        detection.handleReport(reportOf(hello, requested), topSender({ documentId: 'doc-new' }));
+      };
+      if (known) report();
+      await detection.handleNetwork(response({ url: requested, statusCode: 302, requestId }));
+      await detection.handleNetwork(response({ url: 'https://cdn.site.test/9f3a.mp4', requestId }));
+      if (!known) report();
+      expect(store.records(tabId)).toMatchObject([{ url: requested, mime: 'video/mp4' }]);
+    }
+  });
+
+  it('does not mix up requests that were redirected with later ones', async () => {
+    const { store, detection } = setup();
+    const { url } = response({});
+    await detection.handleNetwork(
+      response({ url: 'https://site.test/gone', statusCode: 302, requestId: '7' }),
+    );
+    await detection.handleNetwork(response({ url, statusCode: 404, requestId: '7' }));
+    await detection.handleNetwork(response({ url, requestId: '7' }));
+    expect(store.get(tabId)?.redirects ?? {}).toEqual({});
   });
 
   it('ignores late requests of a page that is being unloaded', async () => {
@@ -289,6 +324,7 @@ describe('DetectionService.handleReport', () => {
       { title: 'Me at the zoo', provider: 'youtube', unsupported: { code: 'official-download' } },
     ]);
   });
+
 });
 
 describe('site access', () => {

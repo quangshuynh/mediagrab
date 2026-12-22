@@ -122,6 +122,31 @@ test.describe('streams played by the browser', () => {
   });
 });
 
+test.describe('redirected files', () => {
+  test('lists a file under the address of the page, not of the server it leads to', async ({
+    mg,
+  }) => {
+    const page = await mg.openPage('/empty.html');
+    const tabId = await mg.tabId(page);
+    await page.evaluate(async () => {
+      const video = document.createElement('video');
+      video.src = '/redirect/served/f00d?file=media/video/sample.mp4&type=video/mp4';
+      document.body.append(video);
+      await new Promise((done) => video.addEventListener('loadeddata', done, { once: true }));
+    });
+    const records = await mg.waitForRecords(tabId, (items) =>
+      items.some((record) => record.size != null && record.width != null),
+    );
+    expect(records).toHaveLength(1);
+    expect(records[0]?.url).toContain('/redirect/');
+    await mg.download(records);
+    const [job] = await mg.waitForJobs((jobs) => jobs[0]?.state === 'completed', 30_000);
+    expect(sha256(await savedFile(job?.finalPath ?? ''))).toBe(
+      sha256(fixtureFile('media/video/sample.mp4')),
+    );
+  });
+});
+
 test.describe('toolbar-only access on a busy page', () => {
   test.use({ build: 'standard' });
 

@@ -14,6 +14,10 @@ function documentKey(sender: Browser.runtime.MessageSender): string {
   return sender.documentId ?? `frame:${sender.frameId ?? 0}`;
 }
 
+/** Answers that send the browser on to another address. */
+const REDIRECTS = new Set([301, 302, 303, 307, 308]);
+const MAX_OPEN_REDIRECTS = 100;
+
 /** Largest data: URL kept in a media record (larger ones are listed as unsupported). */
 const MAX_STORED_DATA_URL = 256 * 1024;
 
@@ -21,6 +25,8 @@ type Hello = Extract<DetectorMessage, { type: 'detector/hello' }>;
 type Report = Extract<DetectorMessage, { type: 'detector/report' }>;
 
 export interface NetworkDetails extends ResponseLike {
+  /** The same for a request and those it is redirected to. */
+  requestId: string;
   tabId: number;
   frameId: number;
   documentId?: string;
@@ -49,6 +55,8 @@ export interface StoppedDetectors {
  */
 export class DetectionService {
   private readonly store: TabStore;
+  /** The address a page asked for, by request, while servers send it on. */
+  private readonly redirected = new Map<string, string>();
 
   constructor(private readonly deps: DetectionDependencies) {
     this.store = deps.store;
@@ -252,10 +260,21 @@ export class DetectionService {
     if (details.documentLifecycle && details.documentLifecycle !== 'active') return;
     if (details.initiator && `${details.initiator}/`.startsWith(this.deps.extensionOrigin)) return;
     if (details.initiator && isSiteExcluded(details.initiator, settings)) return;
+    const { requestId } = details;
+    const requestedUrl = this.redirected.get(requestId) ?? null;
+    const tab = this.store.get(details.tabId);
+    if (REDIRECTS.has(details.statusCode)) {
+      if (tab && this.blocked(tab.pageUrl, tab.incognito, settings)) return;
+      this.redirected.set(requestId, requestedUrl ?? details.url);
+      for (const oldest of [...this.redirected.keys()].slice(0, -MAX_OPEN_REDIRECTS)) {
+        this.redirected.delete(oldest);
+      }
+      return;
+    }
+    this.redirected.delete(requestId);
     const candidate = candidateFromResponse(details);
     if (!candidate) return;
 
-    const tab = this.store.get(details.tabId);
     const newTopDocument =
       details.frameId === 0 &&
       details.documentId != null &&
@@ -281,7 +300,7 @@ export class DetectionService {
       return;
     }
     const { media, segments, rejected } = this.classify([candidate]);
-    this.store.ingest(details.tabId, media, segments, { fromNetwork: true });
+    this.store.ingest(details.tabId, media, segments, { fromNetwork: true, requestedUrl });
     if (Object.keys(rejected).length > 0) this.store.noteDiagnostics(details.tabId, { rejected });
   }
 }
