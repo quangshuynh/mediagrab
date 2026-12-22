@@ -498,7 +498,8 @@ function deriveFilename(
       } catch {
         // Malformed escapes: keep the raw segment.
       }
-      name = cleanText(decoded, 180);
+      // An encoded path ("videos%2Flesson.mp4") names folders before the file.
+      name = cleanText(decoded.split(/[\\/]/).findLast(Boolean), 180);
     } catch {
       name = null;
     }

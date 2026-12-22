@@ -142,6 +142,16 @@ describe('classifyCandidate: direct files', () => {
     expect(result.mime).toBe('video/x-matroska');
   });
 
+  it.each([
+    // Firebase Storage puts the whole path of a file in one encoded segment.
+    ['https://storage.test/v0/b/course/o/videos%2FLesson%201.mp4?alt=media', 'Lesson 1.mp4'],
+    ['https://x.test/get/videos%5Clesson.mp4', 'lesson.mp4'],
+    ['https://x.test/get/videos%2F?type=mp4', 'videos.mp4'],
+  ])('leaves folders out of the file name of %s', (url, filename) => {
+    const result = media(classifyCandidate(candidate(url, { mimeHint: 'video/mp4' })));
+    expect(result.filename).toBe(filename);
+  });
+
   it('uses the Content-Disposition filename', () => {
     const result = media(
       classifyCandidate(

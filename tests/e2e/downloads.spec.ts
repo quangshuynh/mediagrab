@@ -360,17 +360,15 @@ test.describe('downloads', () => {
     const tabId = await mg.tabId(page);
     await mg.waitForRecords(tabId, (items) => items.length >= 7);
     const manager = await mg.extensionPage('manager.html#library');
-    for (const name of ['WAV', 'FLAC', 'Opus']) {
+    // The links only say "WAV", "FLAC" and "Opus": the files are listed by their names.
+    const names = ['tone.flac', 'tone.opus', 'tone.wav'];
+    for (const name of names) {
       await manager.getByRole('checkbox', { name: `Select ${name}` }).check();
     }
     await manager.getByRole('button', { name: 'Download selected' }).click();
     const jobs = await mg.waitForJobs(
       (all) => all.length === 3 && all.every((job) => job.state === 'completed'),
     );
-    expect(jobs.map((job) => job.finalPath?.split(/[\\/]/).pop()).sort()).toEqual([
-      'FLAC.flac',
-      'Opus.opus',
-      'WAV.wav',
-    ]);
+    expect(jobs.map((job) => job.finalPath?.split(/[\\/]/).pop()).sort()).toEqual(names);
   });
 });
