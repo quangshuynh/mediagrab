@@ -86,8 +86,16 @@ describe('finalizeFilename', () => {
     expect(finalizeFilename('render', null)).toBe('render');
   });
 
-  it('accepts a different but genuine media extension of the name', () => {
+  it('accepts another extension of the same format', () => {
     expect(finalizeFilename('song.m4a', 'mp4')).toBe('song.m4a');
+    expect(finalizeFilename('photo.JPEG', 'jpg')).toBe('photo.JPEG');
+    expect(finalizeFilename('clip.m2ts', 'ts')).toBe('clip.m2ts');
+  });
+
+  it('appends the real extension to that of another media format', () => {
+    // Many sites serve photo.jpg.webp, which a template without {extension} calls photo.jpg.
+    expect(finalizeFilename('photo.jpg', 'webp')).toBe('photo.jpg.webp');
+    expect(finalizeFilename('clip.mp4', 'png')).toBe('clip.mp4.png');
   });
 });
 

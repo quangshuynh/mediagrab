@@ -59,6 +59,21 @@ function isMediaExtension(extension: string | null): boolean {
   );
 }
 
+/** Containers whose extensions differ although the MIME types do not say that they are related. */
+const RELATED_EXTENSIONS = [
+  ['mp4', 'm4v', 'm4a', 'm4b', 'mov', 'qt', '3gp', '3g2'],
+  ['webm', 'weba', 'mkv', 'mka'],
+  ['ogg', 'oga', 'ogv', 'opus'],
+];
+
+function sameFormat(a: string, b: string): boolean {
+  return (
+    a === b ||
+    (lookupExtension(a)?.mime != null && lookupExtension(a)?.mime === lookupExtension(b)?.mime) ||
+    RELATED_EXTENSIONS.some((related) => related.includes(a) && related.includes(b))
+  );
+}
+
 /** A title without the media extension it ends in, as when a link's text is the file's name. */
 export function withoutMediaExtension(title: string): string {
   const dot = title.lastIndexOf('.');
@@ -76,12 +91,11 @@ export function withoutMediaExtension(title: string): string {
 export function finalizeFilename(name: string, extension: string | null): string {
   const dot = name.lastIndexOf('.');
   const own = dot > 0 ? name.slice(dot + 1).toLowerCase() : null;
-  const ownIsMedia = isMediaExtension(own);
   if (extension) {
-    if (own === extension.toLowerCase() || ownIsMedia) return name;
-    return `${name}.${extension.toLowerCase()}`;
+    const real = extension.toLowerCase();
+    return own && sameFormat(own, real) ? name : `${name}.${real}`;
   }
-  if (!own || ownIsMedia) return name;
+  if (!own || isMediaExtension(own)) return name;
   return `${name.slice(0, dot)}_${name.slice(dot + 1)}`;
 }
 
