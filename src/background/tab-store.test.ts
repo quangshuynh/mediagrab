@@ -195,6 +195,24 @@ describe('TabStore', () => {
     expect(full?.thumbnailUrl).toBe('https://cdn.test/thumb.jpg');
   });
 
+  it('takes an image off the list once it turns out to be a tracking pixel', () => {
+    const { store } = createStore();
+    store.startPage(1, page(1));
+    const image = (url: string, width: number | null, height: number | null) =>
+      classified(url, { domSource: 'img', width, height });
+    // While images load, their size is not known.
+    const pixel = 'https://stats.test/visit?id=7';
+    const line = 'https://site1.test/line.png';
+    store.ingest(1, [image(pixel, null, null), image(line, null, null)], 0);
+    expect(store.records(1)).toHaveLength(2);
+    store.ingest(1, [image(pixel, 1, 1), image(line, 1, 600)], 0);
+    expect(store.records(1).map((record) => record.url)).toEqual([line]);
+    // It does not come back when the page is scanned again.
+    store.ingest(1, [image(pixel, 1, 1)], 0);
+    expect(store.records(1)).toHaveLength(1);
+    expect(store.get(1)?.diagnostics?.rejected).toEqual({ 'tracking-pixel': 2 });
+  });
+
   it('represents segmented playback without a manifest as one unsupported item', () => {
     const { store } = createStore();
     store.startPage(1, page(1));

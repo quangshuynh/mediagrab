@@ -240,10 +240,12 @@ name is used. One card stands for each embedded player, whether the page, the
 player's frame or both report it.
 
 Advertising is detected from known ad-serving hosts and ad containers in the
-page, and hidden by default. Tracking pixels are dropped, and images smaller
-than 100 × 100 pixels (when their size is known; adjustable in Settings) are
-not listed. Small images that link to a larger image are treated as its
-thumbnail.
+page, and hidden by default. Tracking pixels are dropped: at once if the page says
+how small they are, otherwise as soon as they have loaded. Images smaller than
+100 × 100 pixels (when their size is known; adjustable in Settings) are not
+listed. For images that load when they are scrolled to, that is the size of the
+image, not of its placeholder. Small images that link to a larger image are
+treated as its thumbnail.
 
 ## Downloads
 

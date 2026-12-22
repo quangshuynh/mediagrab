@@ -67,6 +67,7 @@ const REJECTION_LABELS: Record<string, string> = {
   'player-without-element': 'Player report without an element',
   'not-a-player': 'Invalid player report',
   'stream-part': 'Rendition playlist of a stream already listed',
+  'tracking-pixel': 'Invisible image, such as a tracking pixel',
 };
 
 export function canReadOrigin(state: TabStateResponse, origin: string): boolean {

@@ -65,6 +65,31 @@ describe('detector', () => {
     expect(reportedUrls()).toEqual(['https://cdn.test/first.mp4', 'https://cdn.test/second.mp4']);
   });
 
+  it('tells the size of an image once it has loaded, whatever it turns out to be', async () => {
+    const image = document.createElement('img');
+    image.src = 'https://stats.test/visit?id=7';
+    Object.defineProperty(image, 'complete', { value: false, configurable: true });
+    document.body.append(image);
+    startDetector();
+    await settle();
+    Object.defineProperties(image, {
+      complete: { value: true },
+      naturalWidth: { value: 1 },
+      naturalHeight: { value: 1 },
+    });
+    image.dispatchEvent(new Event('load'));
+    await settle();
+    const sizes = sent.flatMap((message) =>
+      message.type === 'detector/report'
+        ? message.items.map((item) => [item.width, item.height])
+        : [],
+    );
+    expect(sizes).toEqual([
+      [null, null],
+      [1, 1],
+    ]);
+  });
+
   it('stops watching as soon as MediaGrab may no longer read the page', async () => {
     startDetector();
     await settle();

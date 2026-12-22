@@ -1,3 +1,4 @@
+import { MAX_PIXEL_SIZE } from '../core/limits';
 import { canonicalKey, playlistKey, playlistKeys, playlistPath } from '../core/media/canonical';
 import { embedKey, playerKey, unsupported, type ClassifiedMedia } from '../core/media/classify';
 import {
@@ -122,6 +123,16 @@ export function emptyDiagnostics(): StoredDiagnostics {
 function noteRejected(tab: TabState, reason: string): void {
   const diagnostics = (tab.diagnostics ??= emptyDiagnostics());
   diagnostics.rejected[reason] = (diagnostics.rejected[reason] ?? 0) + 1;
+}
+
+/** An image that shows nothing, such as those that count visits. */
+function isTrackingPixel(item: ClassifiedMedia): boolean {
+  return (
+    item.category === 'image' &&
+    item.width != null &&
+    item.height != null &&
+    Math.max(item.width, item.height) <= MAX_PIXEL_SIZE
+  );
 }
 
 /** Addresses of a stream's media playlists. DASH renditions have none: they are parts of the manifest. */
@@ -354,6 +365,12 @@ export class TabStore {
       if (options.fromNetwork && graceUntil != null && graceUntil > now) continue;
       if (item.category === 'stream' && isStreamPart(tab, item.url)) {
         noteRejected(tab, 'stream-part');
+        continue;
+      }
+      if (isTrackingPixel(item)) {
+        // Its size is known only now if it was still loading when the page was read.
+        delete tab.records[recordId(tabId, item.key)];
+        noteRejected(tab, 'tracking-pixel');
         continue;
       }
       if (!item.player && item.elementKey) {
