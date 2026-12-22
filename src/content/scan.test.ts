@@ -143,11 +143,13 @@ describe('scanRoot', () => {
     setBody(`
       <a href="/clips/2026-12-22T10:30:00.mp4">Morning</a>
       <a href="/clips/Interview:%20Part%201.mp4">Interview</a>
+      <a href="/clips/lesson:intro.mp4">Introduction</a>
+      <a href="/clips/Lesson:intro.mp4">Introduction</a>
       <a href="/wiki/Special:Redirect/file/Bird.webm">Bird</a>
       <a href="/wiki/Special:FilePath/Bird.ogg">Bird</a>
       <a href="https://github.com/user/repo/blob/main/demo.mp4?raw=true">Demo</a>
       <a href="https://media.site.test/blob/demo.mp4">Demo</a>`);
-    expect(scan()).toHaveLength(6);
+    expect(scan()).toHaveLength(8);
   });
 
   it.each([

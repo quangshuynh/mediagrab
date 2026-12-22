@@ -164,8 +164,8 @@ export function parseSrcset(srcset: string, base: string): Variant[] {
 
 /** Pages of a wiki; two of them only lead to the file itself. */
 const WIKI_PAGE = /^\/wiki\/(?!Special:(?:Redirect|FilePath)\/)[^/:]+:/i;
-/** "File:Bird.webm", but not "Interview: Part 1.mp4". */
-const WIKI_NAME = /^[\p{L}\p{M}_ ]+:(?![\s_])/u;
+/** "File:Bird.webm", but not "Interview: Part 1.mp4" or "lesson:intro.mp4": wikis use capitals. */
+const WIKI_NAME = /^(?!\p{Ll})[\p{L}\p{M}_ ]+:(?![\s_\p{Ll}])/u;
 
 /** Pages about a file whose address ends like the file's: in a wiki, on GitHub or GitLab. */
 function isPageAboutFile(url: string): boolean {
