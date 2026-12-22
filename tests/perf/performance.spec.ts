@@ -35,6 +35,8 @@ import {
 // Page load times in a fresh profile vary a lot from run to run (with or without
 // any extension), so several runs are needed to compare set-ups at all.
 const RUNS = Number(process.env.PERF_RUNS ?? 10);
+/** They also fall into two groups, fast and slow, so one load per run says little. */
+const PLAIN_LOADS = 5;
 /** Observation window after the late images were inserted (covers MediaGrab's debouncing). */
 const SETTLE_MS = 4000;
 const OUT = join('test-results', 'performance');
@@ -116,26 +118,34 @@ async function heapMb(target: Target): Promise<number> {
  * Load timing with no DevTools tooling attached: an attached profiler changes
  * how long page loads take, so timing and profiling use separate loads.
  */
-async function plainLoad(context: BrowserContext): Promise<Metrics> {
+async function plainLoads(context: BrowserContext): Promise<Metrics> {
   for (const open of context.pages()) {
     if (open.url().startsWith('chrome-extension://')) await open.close();
   }
-  const page = await context.newPage();
-  await page.goto(`${SITE}/empty.html`);
-  await page.goto(`${SITE}/perf.html`);
-  const timing = await page.evaluate(() => {
-    const [navigation] = performance.getEntriesByType(
-      'navigation',
-    ) as PerformanceNavigationTiming[];
-    return {
-      loadMs: navigation?.loadEventEnd ?? 0,
-      domContentLoadedMs: navigation?.domContentLoadedEventEnd ?? 0,
-    };
-  });
-  await page.close();
-  // Let MediaGrab finish with that page before the profiled load starts.
-  await new Promise((done) => setTimeout(done, 2000));
-  return timing;
+  const loads: Array<{ loadMs: number; domContentLoadedMs: number }> = [];
+  for (let load = 0; load < PLAIN_LOADS; load++) {
+    const page = await context.newPage();
+    await page.goto(`${SITE}/empty.html`);
+    await page.goto(`${SITE}/perf.html`);
+    loads.push(
+      await page.evaluate(() => {
+        const [navigation] = performance.getEntriesByType(
+          'navigation',
+        ) as PerformanceNavigationTiming[];
+        return {
+          loadMs: navigation?.loadEventEnd ?? 0,
+          domContentLoadedMs: navigation?.domContentLoadedEventEnd ?? 0,
+        };
+      }),
+    );
+    await page.close();
+    // Let MediaGrab finish with that page before the next load starts.
+    await new Promise((done) => setTimeout(done, load < PLAIN_LOADS - 1 ? 500 : 2000));
+  }
+  return {
+    loadMs: summarise(loads.map((load) => load.loadMs)).median,
+    domContentLoadedMs: summarise(loads.map((load) => load.domContentLoadedMs)).median,
+  };
 }
 
 /** Loads perf.html under the CPU profiler and measures it from the page's point of view. */
@@ -240,7 +250,7 @@ async function popupFirstRow(mg: ExtensionSession, tabId: number): Promise<numbe
 async function runBaseline(): Promise<Metrics> {
   const chromium = await startChromium(null);
   try {
-    const timing = await plainLoad(chromium.context);
+    const timing = await plainLoads(chromium.context);
     const { metrics } = await loadHeavyPage(chromium.context, null, null);
     return { ...timing, ...metrics };
   } finally {
@@ -251,7 +261,7 @@ async function runBaseline(): Promise<Metrics> {
 async function runInstalled(): Promise<Metrics> {
   const mg = await ExtensionSession.launch('standard');
   try {
-    const timing = await plainLoad(mg.context);
+    const timing = await plainLoads(mg.context);
     const worker = await mg.serviceWorkerTarget();
     const origin = mg.extensionUrl('');
     const loaded = await loadHeavyPage(mg.context, origin, worker);
@@ -284,7 +294,7 @@ async function runInstalled(): Promise<Metrics> {
 async function runAutomatic(): Promise<Metrics> {
   const mg = await ExtensionSession.launch('e2e');
   try {
-    const timing = await plainLoad(mg.context);
+    const timing = await plainLoads(mg.context);
     const worker = await mg.serviceWorkerTarget();
     const loaded = await loadHeavyPage(mg.context, mg.extensionUrl(''), worker);
     const { page, timeOrigin } = loaded;
@@ -341,8 +351,8 @@ function sizes(): Array<{ file: string; raw: number; gzip: number }> {
 }
 
 const LABELS: Array<[key: string, label: string, unit: string]> = [
-  ['domContentLoadedMs', 'DOMContentLoaded (no profiler attached)', 'ms'],
-  ['loadMs', 'Load event (no profiler attached)', 'ms'],
+  ['domContentLoadedMs', `DOMContentLoaded (median of ${PLAIN_LOADS} loads)`, 'ms'],
+  ['loadMs', `Load event (median of ${PLAIN_LOADS} loads)`, 'ms'],
   ['longTasks', 'Long tasks (over 50 ms)', ''],
   ['blockingMs', 'Total blocking time', 'ms'],
   ['pageScriptMs', "CPU time of the page's own script", 'ms'],
