@@ -3,7 +3,10 @@
  * Local fixture web server for development and end-to-end tests.
  *
  * Serves tests/fixtures/site with Range support, plus test routes:
- *   /generated/<name>?bytes=N[&rate=B]   deterministic bytes (see generatedByte), optional bytes/s limit
+ *   /generated/<name>?bytes=N[&rate=B][&wait=MS][&cut=C]
+ *                                        deterministic bytes (see generatedByte), optionally limited to B
+ *                                        bytes/s, answered after MS, or with every response cut off after
+ *                                        C bytes
  *   /flaky/<path>[?key=K][&resumable=0][&mode=error]
  *                                        first request is cut off mid-transfer (optionally without range
  *                                        support) or, with mode=error, answered with 503; later ones succeed
@@ -98,6 +101,7 @@ export function createFixtureServer({ name = 'site' } = {}) {
       Math.min(Number(url.searchParams.get('bytes') ?? 1048576), 512 * 1024 * 1024),
     );
     const rate = Number(url.searchParams.get('rate') ?? 0);
+    const cut = Number(url.searchParams.get('cut') ?? 0);
     const extension = extname(url.pathname);
     const range = parseRange(request.headers.range, size);
     if (range === 'invalid') {
@@ -107,6 +111,8 @@ export function createFixtureServer({ name = 'site' } = {}) {
     }
     const start = range ? range.start : 0;
     const end = range ? range.end : size - 1;
+    const delay = Number(url.searchParams.get('wait') ?? 0);
+    if (delay > 0) await wait(delay);
     response.writeHead(range ? 206 : 200, {
       'Content-Type': MIME[extension] ?? 'application/octet-stream',
       'Content-Length': String(end - start + 1),
@@ -127,6 +133,11 @@ export function createFixtureServer({ name = 'site' } = {}) {
       const chunk = Buffer.allocUnsafe(length);
       for (let i = 0; i < length; i++) chunk[i] = generatedByte(offset + i);
       if (!response.write(chunk)) await new Promise((done) => response.once('drain', done));
+      if (cut > 0 && offset + length - start >= cut) {
+        await wait(50);
+        response.destroy();
+        return;
+      }
       if (rate > 0) await wait((length / rate) * 1000);
     }
     response.end();
