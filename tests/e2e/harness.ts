@@ -45,6 +45,8 @@ export type Build = 'standard' | 'e2e';
 export interface ExtensionFolder {
   path: string;
   profileDir?: string;
+  /** Opens the pages of the last run again, as users can set their browser to do. */
+  restoreTabs?: boolean;
 }
 
 function wait(ms: number): Promise<void> {
@@ -139,7 +141,7 @@ async function loadOverPipe(child: ChildProcess, extensionPath: string): Promise
  */
 export async function startChromium(
   extensionPath: string | null,
-  options: { profileDir?: string } = {},
+  options: { profileDir?: string; restoreTabs?: boolean } = {},
 ): Promise<ChromiumProcess> {
   const profileDir = options.profileDir ?? mkdtempSync(join(tmpdir(), 'mediagrab-e2e-'));
   // Outside the profile: Chrome treats its own profile directory as a sensitive
@@ -197,6 +199,7 @@ export async function startChromium(
     '--disable-renderer-backgrounding',
     '--no-first-run',
     '--no-default-browser-check',
+    ...(options.restoreTabs ? ['--restore-last-session'] : []),
     '--window-size=1280,900',
     // A mouse on every platform, as on the desktops MediaGrab runs on. Headless Chromium on
     // Linux reports no pointer at all, so styles for (hover: hover) never applied there.
@@ -303,6 +306,15 @@ export async function devToolsTargets(
   }>;
 }
 
+/** What the browser's extensions page can do (see `ExtensionSession.setInBrowser`). */
+interface ExtensionsPage {
+  developerPrivate: {
+    updateProfileConfiguration(update: { inDeveloperMode: boolean }): Promise<void>;
+    updateExtensionConfiguration(update: { extensionId: string }): Promise<void>;
+    reload(extensionId: string, options: { failQuietly: boolean }): Promise<void>;
+  };
+}
+
 export class ExtensionSession {
   private messenger: Page | null = null;
   readonly browser: Browser;
@@ -331,9 +343,7 @@ export class ExtensionSession {
           : `Build ${extensionPath} is missing. Run "npm run build:test-extensions".`,
       );
     }
-    return ExtensionSession.attach(
-      await startChromium(extensionPath, { profileDir: folder?.profileDir }),
-    );
+    return ExtensionSession.attach(await startChromium(extensionPath, folder ?? {}));
   }
 
   /** The same browser once it has loaded the extension again, which starts a new worker. */
@@ -367,7 +377,11 @@ export class ExtensionSession {
     extension.messenger = await extension.extensionPage('manager.html#settings');
     // Requests are answered once the background has started, which includes
     // registering the detector: pages opened earlier would not be scanned.
-    await extension.send({ type: 'downloads/list' });
+    const answered = await Promise.race([
+      extension.send({ type: 'downloads/list' }).then(() => true),
+      wait(20_000).then(() => false),
+    ]);
+    if (!answered) throw new Error('MediaGrab does not answer its own pages.');
     return extension;
   }
 
@@ -491,22 +505,37 @@ export class ExtensionSession {
     hostAccess?: 'ON_CLICK';
     incognitoAccess?: boolean;
   }): Promise<void> {
-    const page = await this.context.newPage();
-    await page.goto('chrome://extensions');
+    const page = await this.extensionsPage();
     await page.evaluate(
       async ([extensionId, configuration]) => {
-        interface ExtensionsPageApi {
-          updateProfileConfiguration(update: { inDeveloperMode: boolean }): Promise<void>;
-          updateExtensionConfiguration(update: { extensionId: string }): Promise<void>;
-        }
-        const { developerPrivate } = chrome as unknown as { developerPrivate: ExtensionsPageApi };
-        // Unpacked extensions, which some of these changes load again, need it.
-        await developerPrivate.updateProfileConfiguration({ inDeveloperMode: true });
+        const { developerPrivate } = chrome as unknown as ExtensionsPage;
         await developerPrivate.updateExtensionConfiguration({ extensionId, ...configuration });
       },
       [this.extensionId, change] as const,
     );
     await page.close();
+  }
+
+  /** Clicks the reload arrow on the extension's card, which starts a new worker. */
+  async reload(): Promise<ExtensionSession> {
+    const page = await this.extensionsPage();
+    await page.evaluate(async (extensionId) => {
+      const { developerPrivate } = chrome as unknown as ExtensionsPage;
+      await developerPrivate.reload(extensionId, { failQuietly: true });
+    }, this.extensionId);
+    await page.close();
+    return this.afterReload();
+  }
+
+  /** The browser's own extensions page, in developer mode as unpacked extensions need it. */
+  private async extensionsPage(): Promise<Page> {
+    const page = await this.context.newPage();
+    await page.goto('chrome://extensions');
+    await page.evaluate(async () => {
+      const { developerPrivate } = chrome as unknown as ExtensionsPage;
+      await developerPrivate.updateProfileConfiguration({ inDeveloperMode: true });
+    });
+    return page;
   }
 
   /** Opens the popup UI as a page for a tab (for interaction with Playwright locators). */
@@ -550,7 +579,7 @@ export class ExtensionSession {
 
   /** The service worker's DevTools target (e.g. for profiling it). */
   serviceWorkerTarget(): Promise<DevToolsTarget> {
-    const url = this.extensionUrl('background.js');
+    const url = this.worker.url();
     return this.connectTarget(
       (entry) => entry.type === 'service_worker' && entry.url === url,
       'the service worker target',

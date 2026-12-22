@@ -325,6 +325,7 @@ function summarise(values: number[]): { median: number; min: number; max: number
 function sizes(): Array<{ file: string; raw: number; gzip: number }> {
   const root = join('.output', 'chrome-mv3');
   const files = listFiles(root);
+  const background = files.filter((path) => /background-[^/\\]*\.js$/.test(path));
   const sizeOf = (paths: string[]) => {
     const contents = paths.map((path) => readFileSync(path));
     return {
@@ -334,7 +335,7 @@ function sizes(): Array<{ file: string; raw: number; gzip: number }> {
   };
   return [
     { file: 'detector.js (runs in web pages)', ...sizeOf([join(root, 'detector.js')]) },
-    { file: 'background.js (service worker)', ...sizeOf([join(root, 'background.js')]) },
+    { file: 'Background script (service worker)', ...sizeOf(background) },
     { file: 'Whole extension', ...sizeOf(files) },
   ];
 }

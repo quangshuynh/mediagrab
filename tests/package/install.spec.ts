@@ -17,11 +17,15 @@ import {
 /**
  * Installs the release package built by `npm run package` (not the build
  * folder the end-to-end tests use) into a clean browser profile, uses it, and
- * updates it in place. Run with `npm run test:package` after `npm run package`.
+ * updates to it in place. Run with `npm run test:package` after `npm run package`.
+ *
+ * PREVIOUS_PACKAGE names the Chrome package of the last release, to update from.
+ * Without it, the updates start from the new package itself.
  */
 
 const { version } = JSON.parse(readFileSync('package.json', 'utf8')) as { version: string };
 const PACKAGE = join('.output', `mediagrab-${version}-chrome.zip`);
+const PREVIOUS_PACKAGE = process.env.PREVIOUS_PACKAGE || PACKAGE;
 
 const folders: string[] = [];
 
@@ -31,16 +35,45 @@ function temporaryFolder(prefix: string): string {
   return folder;
 }
 
-/** Extracts the release package, as a user does before "Load unpacked". */
-function extractPackage(): string {
-  if (!existsSync(PACKAGE)) throw new Error(`${PACKAGE} is missing. Run "npm run package" first.`);
-  const folder = temporaryFolder('mediagrab-package-');
-  for (const [path, content] of readZip(readFileSync(PACKAGE))) {
+/** Extracts a release package, as a user does before "Load unpacked". */
+function extractPackage(file: string, folder = temporaryFolder('mediagrab-package-')): string {
+  if (!existsSync(file)) throw new Error(`${file} is missing. Run "npm run package" first.`);
+  for (const [path, content] of readZip(readFileSync(file))) {
     const target = join(folder, path);
     mkdirSync(dirname(target), { recursive: true });
     writeFileSync(target, content);
   }
   return folder;
+}
+
+interface Manifest {
+  version: string;
+  optional_host_permissions: string[];
+}
+
+function readManifest(folder: string): Manifest {
+  return JSON.parse(readFileSync(join(folder, 'manifest.json'), 'utf8')) as Manifest;
+}
+
+function writeManifest(folder: string, manifest: object): void {
+  writeFileSync(join(folder, 'manifest.json'), JSON.stringify(manifest));
+}
+
+/** Puts the files of the new package in place of the old ones, as users do. Returns its version. */
+function updatePackage(folder: string): string {
+  const previous = readManifest(folder).version;
+  extractPackage(PACKAGE, folder);
+  test.info().annotations.push({ type: 'updated from', description: previous });
+  if (previous !== version) return version;
+  const next = `${version}.1`;
+  writeManifest(folder, { ...readManifest(folder), version: next });
+  return next;
+}
+
+/** Checks that the browser runs the new version, not the background script it has in its cache. */
+async function expectToRun(mg: ExtensionSession, updated: string): Promise<void> {
+  expect(await mg.worker.evaluate(() => chrome.runtime.getManifest().version)).toBe(updated);
+  expect(mg.worker.url()).toBe(mg.extensionUrl(`background-${version}.js`));
 }
 
 /** Opens an extension page and collects its script errors from the start. */
@@ -97,7 +130,6 @@ async function expectAccessToAllWebsites(mg: ExtensionSession): Promise<void> {
   ]);
   const settings = await mg.extensionPage('manager.html#settings');
   await expect(settings.getByRole('switch', ALL_WEBSITES)).toBeChecked();
-  await expect(settings.getByText('Reload pages that were already open.')).toBeVisible();
   await settings.close();
 
   const page = await mg.openPage(SITE_PAGE);
@@ -118,7 +150,7 @@ test.afterAll(async () => {
 
 test.describe('release package', () => {
   test('installs cleanly without website access and saves media after a toolbar click', async () => {
-    const mg = await ExtensionSession.launch({ path: extractPackage() });
+    const mg = await ExtensionSession.launch({ path: extractPackage(PACKAGE) });
     try {
       expect(await mg.worker.evaluate(() => chrome.runtime.getManifest().version)).toBe(version);
       // Nothing is granted at install: website access is asked for at run time only.
@@ -142,32 +174,21 @@ test.describe('release package', () => {
   });
 
   test('keeps settings and download history when it is updated', async () => {
-    const extension = extractPackage();
-    const profileDir = temporaryFolder('mediagrab-profile-');
-
-    let mg = await ExtensionSession.launch({ path: extension, profileDir });
-    const extensionId = mg.extensionId;
+    const extension = extractPackage(PREVIOUS_PACKAGE);
+    let mg = await ExtensionSession.launch({ path: extension });
+    const { extensionId } = mg;
     try {
       await mg.updateSettings({
         downloads: { subdirectory: 'Course videos' },
         detection: { blocklist: ['bank.example'] },
       });
       await saveFixtureVideo(mg);
-    } finally {
-      await mg.close({ graceful: true });
-    }
 
-    // A newer version replaces the files in the same folder, as an update does.
-    const manifestPath = join(extension, 'manifest.json');
-    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as { version: string };
-    writeFileSync(manifestPath, JSON.stringify({ ...manifest, version: `${version}.1` }));
-
-    mg = await ExtensionSession.launch({ path: extension, profileDir });
-    try {
+      // As docs/installation.md describes it: replace the files, then click the reload arrow.
+      const updated = updatePackage(extension);
+      mg = await mg.reload();
       expect(mg.extensionId).toBe(extensionId);
-      expect(await mg.worker.evaluate(() => chrome.runtime.getManifest().version)).toBe(
-        `${version}.1`,
-      );
+      await expectToRun(mg, updated);
       const settings = await mg.extensionPage('manager.html#settings');
       await expect(
         settings.getByRole('textbox', { name: 'Folder inside your downloads folder' }),
@@ -188,25 +209,17 @@ test.describe('release package', () => {
       'This browser forgets an extension installed for testing, and its access, when it closes.',
     );
     test.setTimeout(240_000);
-    const extension = extractPackage();
+    const extension = extractPackage(PREVIOUS_PACKAGE);
     const profileDir = temporaryFolder('mediagrab-profile-');
-    const manifestPath = join(extension, 'manifest.json');
-    const packaged = readFileSync(manifestPath, 'utf8');
-    const manifest = JSON.parse(packaged) as {
-      version: string;
-      optional_host_permissions: string[];
-    };
+    const manifest = readManifest(extension);
 
     // The browser asks the user before granting optional access, and a test cannot answer
     // its prompt. A first version that requires the access stands in for that answer: the
     // browser keeps access it granted when the next version, the package, makes it optional.
-    writeFileSync(
-      manifestPath,
-      JSON.stringify({ ...manifest, host_permissions: manifest.optional_host_permissions }),
-    );
+    writeManifest(extension, { ...manifest, host_permissions: manifest.optional_host_permissions });
     let mg = await ExtensionSession.launch({ path: extension, profileDir });
     await mg.close({ graceful: true });
-    writeFileSync(manifestPath, packaged);
+    writeManifest(extension, manifest);
 
     mg = await ExtensionSession.launch({ path: extension, profileDir });
     try {
@@ -224,13 +237,12 @@ test.describe('release package', () => {
       await mg.close({ graceful: true });
     }
 
-    // MediaGrab is updated.
-    writeFileSync(manifestPath, JSON.stringify({ ...manifest, version: `${version}.1` }));
-    mg = await ExtensionSession.launch({ path: extension, profileDir });
+    // Replacing the files and starting the browser again is enough for an update, too. So it
+    // is when the browser opens a MediaGrab page of the last session again.
+    const updated = updatePackage(extension);
+    mg = await ExtensionSession.launch({ path: extension, profileDir, restoreTabs: true });
     try {
-      expect(await mg.worker.evaluate(() => chrome.runtime.getManifest().version)).toBe(
-        `${version}.1`,
-      );
+      await expectToRun(mg, updated);
       await expectAccessToAllWebsites(mg);
       const open = await mg.openPage('http://videos.test:4173/dynamic.html');
       const openTab = await mg.tabId(open);
@@ -238,6 +250,7 @@ test.describe('release package', () => {
 
       // Turned off in Settings: nothing is detected by itself any more...
       const settings = await mg.extensionPage('manager.html#settings');
+      await expect(settings.getByText('Reload pages that were already open.')).toBeVisible();
       await settings.getByRole('switch', ALL_WEBSITES).click();
       await expect(settings.getByRole('switch', ALL_WEBSITES)).not.toBeChecked();
       expect((await mg.worker.evaluate(() => chrome.permissions.getAll())).origins).toEqual([]);
