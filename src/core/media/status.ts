@@ -44,6 +44,19 @@ export function originOf(url: string | null | undefined): string | null {
   }
 }
 
+/** A few seconds of sound at most. */
+const MAX_INTERFACE_SOUND_BYTES = 64 * 1024;
+
+/** The clicks and chimes that scripts load for a page's buttons, rather than something to listen to. */
+export function isInterfaceSound(record: MediaRecord): boolean {
+  return (
+    record.category === 'audio' &&
+    record.scripted === true &&
+    record.size != null &&
+    record.size <= MAX_INTERFACE_SOUND_BYTES
+  );
+}
+
 function isPlayableStream(record: MediaRecord): boolean {
   return record.capability === 'stream' && !record.likelyAd;
 }
@@ -61,7 +74,7 @@ export function playerStatus(record: MediaRecord, context: StatusContext): Playe
     if (origin && !context.canReadOrigin(origin)) return 'permission-required';
   }
   // A player without a source plays nothing yet, whatever other players on the page stream.
-  if (player.kind === 'element' && player.started === false && !player.mediaSource) {
+  if (player.started === false && !player.mediaSource) {
     return 'not-started';
   }
   // The stream is listed separately: it is what a Media Source player plays.
@@ -93,7 +106,8 @@ export function pageStatus(context: StatusContext): PageStatus {
     (record) =>
       !record.player &&
       (record.category === 'video' || record.category === 'audio') &&
-      !record.likelyAd,
+      !record.likelyAd &&
+      !isInterfaceSound(record),
   );
   if (playable.some((record) => record.capability === 'direct')) return 'media';
   if (playable.some((record) => record.unsupported?.code === 'encrypted')) return 'protected';

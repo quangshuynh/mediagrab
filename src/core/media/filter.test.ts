@@ -165,12 +165,40 @@ describe('sortRecords', () => {
 
   it('puts downloadable media before unsupported media in relevance order', () => {
     const unsupportedVideo = record({ capability: 'none', size: 9_000_000 });
-    const image = record({ category: 'image', size: 10 });
+    const audio = record({ category: 'audio', size: 10 });
     const stream = record({ category: 'stream', capability: 'stream' });
-    expect(sortRecords([unsupportedVideo, image, stream], 'relevance', 'desc')).toEqual([
+    expect(sortRecords([unsupportedVideo, audio, stream], 'relevance', 'desc')).toEqual([
       stream,
-      image,
+      audio,
       unsupportedVideo,
+    ]);
+  });
+
+  it("puts a page's player, which says how to get its video, before images and subtitles", () => {
+    const icon = record({ category: 'image', size: 900 });
+    const subtitle = record({ category: 'subtitle' });
+    const player = record({ capability: 'none', provider: 'youtube' });
+    const unsupportedImage = record({ category: 'image', capability: 'none' });
+    expect(sortRecords([unsupportedImage, icon, subtitle, player], 'relevance', 'desc')).toEqual([
+      player,
+      icon,
+      subtitle,
+      unsupportedImage,
+    ]);
+  });
+
+  it("puts the short sounds of a page's interface after its player", () => {
+    const click = record({ category: 'audio', size: 6000, scripted: true });
+    const song = record({ category: 'audio', size: 4_000_000, scripted: true });
+    const shown = record({ category: 'audio', size: 6000 });
+    const player = record({ capability: 'none', provider: 'youtube' });
+    const icon = record({ category: 'image', size: 900 });
+    expect(sortRecords([icon, click, player, shown, song], 'relevance', 'desc')).toEqual([
+      song,
+      shown,
+      player,
+      click,
+      icon,
     ]);
   });
 

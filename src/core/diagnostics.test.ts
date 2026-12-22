@@ -155,6 +155,17 @@ describe('playerStatus', () => {
     expect(playerStatus(element({}), withStream)).toBe('not-started');
   });
 
+  it('says when an embedded player it can read has not started', () => {
+    const waiting = player({ started: false });
+    expect(playerStatus(waiting, { records: [waiting], canReadOrigin: () => true })).toBe(
+      'not-started',
+    );
+    const unknown = player({ started: null });
+    expect(playerStatus(unknown, { records: [unknown], canReadOrigin: () => true })).toBe(
+      'source-unavailable',
+    );
+  });
+
   it('returns null for media resources', () => {
     expect(playerStatus(record(), { records: [], ...readable([]) })).toBeNull();
   });
@@ -173,6 +184,14 @@ describe('pageStatus', () => {
         player({}, { url: 'https://www.youtube.com/embed/x', provider: 'youtube' }),
       ],
       'permission-required',
+    ],
+    [
+      'a YouTube player among the sounds of its interface',
+      [
+        record({ category: 'audio', size: 6000, scripted: true }),
+        player({}, { url: 'https://www.youtube.com/embed/x', provider: 'youtube' }),
+      ],
+      'official-download',
     ],
     [
       'an encrypted video',

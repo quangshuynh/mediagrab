@@ -1,4 +1,5 @@
 import type { Settings } from '../settings/settings';
+import { isInterfaceSound } from './status';
 import { MEDIA_CATEGORIES, type MediaCategory, type MediaRecord } from './types';
 
 export type CategoryFilter = 'all' | MediaCategory;
@@ -128,9 +129,21 @@ function tieBreak(a: MediaRecord, b: MediaRecord): number {
   return a.detectedAt - b.detectedAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 }
 
+/**
+ * Streams, videos and sounds that can be saved, then those that cannot, which
+ * say why and where else to look, then the sounds of the page's interface,
+ * then pictures and subtitles.
+ */
+function relevanceGroup(record: MediaRecord): number {
+  const unavailable = record.capability === 'none';
+  if (record.category === 'image' || record.category === 'subtitle') return unavailable ? 4 : 3;
+  if (isInterfaceSound(record)) return 2;
+  return unavailable ? 1 : 0;
+}
+
 function compareRelevance(a: MediaRecord, b: MediaRecord): number {
-  const capability = Number(a.capability === 'none') - Number(b.capability === 'none');
-  if (capability !== 0) return capability;
+  const group = relevanceGroup(a) - relevanceGroup(b);
+  if (group !== 0) return group;
   const category = CATEGORY_RANK[a.category] - CATEGORY_RANK[b.category];
   if (category !== 0) return category;
   return compareValues(a.size, b.size, 'desc');
