@@ -26,6 +26,9 @@ jobs:
             echo "Tag $GITHUB_REF_NAME does not match package.json ($version)" >&2
             exit 1
           fi
+      # Two tests decode finished MP4 files with FFmpeg. Users never need it.
+      - name: Install FFmpeg
+        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends ffmpeg
       - run: npm run check
       - name: Audit runtime dependencies
         run: npm audit --omit=dev --audit-level=moderate

@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -110,7 +110,8 @@ function hasTool(name: string): boolean {
     return false;
   }
 }
-const ffprobeAvailable = hasTool('ffprobe') && hasTool('ffmpeg');
+// Skipped on computers without FFmpeg, but never in the workflows, which install it.
+const canDecode = Boolean(process.env.CI) || (hasTool('ffprobe') && hasTool('ffmpeg'));
 const scratch = mkdtempSync(join(tmpdir(), 'mediagrab-mp4-'));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
@@ -141,11 +142,11 @@ function probe(name: string, bytes: Bytes): ProbedStream[] {
     ],
     { encoding: 'utf8' },
   );
-  const decodeErrors = execFileSync('ffmpeg', ['-v', 'error', '-i', path, '-f', 'null', '-'], {
+  // ffmpeg reports damaged pictures and sound on stderr, and still ends with 0.
+  const decoded = spawnSync('ffmpeg', ['-v', 'error', '-i', path, '-f', 'null', '-'], {
     encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'pipe'],
   });
-  expect(decodeErrors).toBe('');
+  expect({ status: decoded.status, errors: decoded.stderr }).toEqual({ status: 0, errors: '' });
   return (JSON.parse(output) as { streams: ProbedStream[] }).streams;
 }
 
@@ -209,7 +210,7 @@ describe('transport stream to MP4', () => {
     expect(summary.duration).toBeCloseTo(3.042, 3);
   });
 
-  it.runIf(ffprobeAvailable)('produces a file that decodes like the original', async () => {
+  it.runIf(canDecode)('produces a file that decodes like the original', async () => {
     const original = probe('original.ts', new Uint8Array(Buffer.concat(tsSegments)));
     const streams = probe('remuxed.mp4', await remux(new TsSource(new Blob(tsSegments))));
     expect(streams.map((stream) => stream.codec_name)).toEqual(['h264', 'aac']);
@@ -399,7 +400,7 @@ describe('separate fragmented MP4 tracks to one MP4 file', () => {
     }
   });
 
-  it.runIf(ffprobeAvailable)('produces a file that decodes with both tracks', async () => {
+  it.runIf(canDecode)('produces a file that decodes with both tracks', async () => {
     const streams = probe(
       'merged.mp4',
       await remux(

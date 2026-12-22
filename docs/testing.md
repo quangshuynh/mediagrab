@@ -31,6 +31,10 @@ fetched, and the clean-up after them; detector registration across
 service-worker restarts; the offscreen document's life; and the scripts that
 check release packages and write release notes.
 
+Two of the MP4 tests read the finished file with FFprobe and decode all of it
+with FFmpeg. They are skipped on computers without FFmpeg. The workflows install
+it, and fail if it is missing.
+
 `npm run test:coverage` writes a coverage report to `coverage/`.
 
 ## End-to-end tests
