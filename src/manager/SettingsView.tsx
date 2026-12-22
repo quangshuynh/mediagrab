@@ -636,7 +636,7 @@ function SiteAccessSection() {
         label="Allow access to all websites"
         description={
           allSites
-            ? 'MediaGrab can detect media on every website you open, except sites excluded under Detection. Turn this off to remove the access.'
+            ? 'MediaGrab can detect media on every website you open, except sites excluded under Detection. Reload pages that were already open. Turn this off to remove the access.'
             : 'Detect media on every website without allowing sites one by one. The browser asks you to confirm.'
         }
         checked={allSites}

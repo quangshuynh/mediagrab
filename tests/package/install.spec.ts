@@ -97,6 +97,7 @@ async function expectAccessToAllWebsites(mg: ExtensionSession): Promise<void> {
   ]);
   const settings = await mg.extensionPage('manager.html#settings');
   await expect(settings.getByRole('switch', ALL_WEBSITES)).toBeChecked();
+  await expect(settings.getByText('Reload pages that were already open.')).toBeVisible();
   await settings.close();
 
   const page = await mg.openPage(SITE_PAGE);
