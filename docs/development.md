@@ -18,13 +18,15 @@ Node.js 20.19 or later is required; `.nvmrc` pins the version CI uses.
 | `npm run fixtures:serve`        | Serves the local test site on `http://127.0.0.1:4173` (and a second origin on `http://localhost:4174`) |
 | `npm run build` / `build:edge`  | Production builds in `.output/chrome-mv3` and `.output/edge-mv3`                                       |
 | `npm run build:test-extensions` | The production build plus the end-to-end variant in `.output/chrome-mv3-e2e`                           |
-| `npm run package`               | Release ZIPs for Chrome and Edge, plus SHA-256 checksums                                               |
+| `npm run package`               | Release ZIPs for Chrome and Edge with SHA-256 checksums, and a check of their contents                 |
+| `npm run verify:package`        | Only the check of the ZIPs' contents                                                                   |
+| `npm run test:package`          | Installs the release ZIP in a clean profile and updates to it (needs `npm run package`)                |
 | `npm run check`                 | Typecheck, lint (ESLint and the source character check), formatting, unit tests                        |
 | `npm run test:watch`            | Unit tests in watch mode                                                                               |
 | `npm run test:coverage`         | Unit tests with a coverage report in `coverage/`                                                       |
 | `npm run test:e2e`              | End-to-end tests in real Chromium (builds first)                                                       |
 | `npm run screenshots`           | Regenerates `docs/screenshots` from the real extension                                                 |
-| `npm run perf`                  | Performance measurements (see [performance.md](performance.md))                                        |
+| `npm run perf`                  | Performance measurements, about 10 minutes (see [performance.md](performance.md))                      |
 | `npm run fixtures:generate`     | Regenerates the fixture media (needs `ffmpeg`)                                                         |
 | `npm run icons:generate`        | Renders the toolbar icons from `docs/assets/logo.svg`                                                  |
 
@@ -80,3 +82,7 @@ See [architecture.md](architecture.md#code-layout). In short:
 - **End-to-end failures:** `test-results/` holds a Playwright trace for each
   failed test (`npx playwright show-trace <file>`). Set `HEADED=1` to watch the
   browser and `CHROME_LOG=chrome.log` to capture Chromium's own logs.
+
+## Releasing
+
+See [releasing.md](releasing.md).
