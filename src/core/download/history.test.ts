@@ -72,6 +72,21 @@ describe('buildDownloadPath', () => {
     );
   });
 
+  it('does not repeat the extension when the title is a file name', () => {
+    // A link whose text is the file's name, or a page that is the file itself.
+    const named = (title: string, extension?: string) =>
+      buildDownloadPath({ ...record, title }, DEFAULT_SETTINGS, {
+        now: new Date(0),
+        ...(extension ? { extension } : {}),
+      });
+    expect(named('Lesson 1.mp4')).toBe('MediaGrab/example.com/Lesson 1.mp4');
+    expect(named('Lesson 1.MP4')).toBe('MediaGrab/example.com/Lesson 1.mp4');
+    expect(named('Lesson 1.m3u8', 'mp4')).toBe('MediaGrab/example.com/Lesson 1.mp4');
+    // Only extensions of media files: the rest is part of the title.
+    expect(named('Learn Node.js')).toBe('MediaGrab/example.com/Learn Node.js.mp4');
+    expect(named('.mp4')).toBe('MediaGrab/example.com/mp4.mp4');
+  });
+
   it('works without a subdirectory', () => {
     const settings = migrateSettings({
       downloads: { subdirectory: '', filenameTemplate: '{name}' },

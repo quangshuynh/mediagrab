@@ -22,7 +22,11 @@ export function sanitizeSegment(name: string, maxLength = MAX_SEGMENT_LENGTH): s
   if (value.length > maxLength) {
     const dot = value.lastIndexOf('.');
     const extension = dot > 0 && value.length - dot <= 11 ? value.slice(dot) : '';
-    value = `${value.slice(0, maxLength - extension.length).replace(/[.\s]+$/, '')}${extension}`;
+    const stem = value
+      .slice(0, maxLength - extension.length)
+      .replace(/[\uD800-\uDBFF]$/, '') // Half of a character, such as an emoji.
+      .replace(/[.\s]+$/, '');
+    value = `${stem}${extension}`;
   }
   return value || 'untitled';
 }
@@ -53,6 +57,14 @@ function isMediaExtension(extension: string | null): boolean {
       info.category === 'image' ||
       info.category === 'subtitle')
   );
+}
+
+/** A title without the media extension it ends in, as when a link's text is the file's name. */
+export function withoutMediaExtension(title: string): string {
+  const dot = title.lastIndexOf('.');
+  const own = dot > 0 ? title.slice(dot + 1).toLowerCase() : null;
+  const isManifest = own != null && lookupExtension(own)?.category === 'stream';
+  return isManifest || isMediaExtension(own) ? title.slice(0, dot) : title;
 }
 
 /**

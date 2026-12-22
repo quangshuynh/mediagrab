@@ -2,7 +2,7 @@ import type { InventoryItem } from '../inventory/types';
 import type { MediaCategory, MediaRecord, PageMeta } from '../media/types';
 import { redactUrl, siteDomain } from '../security/url';
 import type { Settings } from '../settings/settings';
-import { finalizeFilename, sanitizePath } from './filename';
+import { finalizeFilename, sanitizePath, withoutMediaExtension } from './filename';
 import { renderTemplate } from './template';
 import type { DownloadJob, DownloadMediaInfo } from './types';
 
@@ -55,7 +55,7 @@ export function buildDownloadPath(
   const { stem, extension: nameExtension } = splitName(record.filename);
   const extension = (options.extension ?? record.container ?? nameExtension)?.toLowerCase() ?? null;
   const rendered = renderTemplate(settings.downloads.filenameTemplate, {
-    title: record.title,
+    title: record.title && withoutMediaExtension(record.title),
     name: stem,
     extension,
     domain: siteDomain(record.pageUrl),
@@ -67,7 +67,7 @@ export function buildDownloadPath(
     duration: record.duration,
     date: options.now,
     project: settings.creator.project || null,
-    pageTitle: record.pageTitle || null,
+    pageTitle: withoutMediaExtension(record.pageTitle) || null,
   });
   const segments = rendered.split('/');
   const last = segments.pop() ?? 'untitled';

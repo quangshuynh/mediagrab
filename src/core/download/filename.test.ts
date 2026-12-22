@@ -35,6 +35,13 @@ describe('sanitizeSegment', () => {
     expect(result.endsWith('.mp4')).toBe(true);
   });
 
+  it('never cuts an emoji in half', () => {
+    const name = sanitizeSegment(`${'a'.repeat(115)}${'\u{1F600}'.repeat(20)}.mp4`);
+    expect(name.isWellFormed()).toBe(true);
+    expect(name).toMatch(/\.mp4$/);
+    expect(name.length).toBeLessThanOrEqual(120);
+  });
+
   it('keeps Unicode letters and normalises them to NFC', () => {
     expect(sanitizeSegment('re\u0301sume\u0301.mp4')).toBe('r\u00e9sum\u00e9.mp4');
   });
