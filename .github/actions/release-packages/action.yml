@@ -1,0 +1,38 @@
+name: Release packages
+description: >-
+  Builds the Chrome and Edge packages, checks their contents, installs them in a clean
+  profile, updates the last release to them, and leaves the tested files in release/.
+  Needs the installed dependencies and Playwright's Chromium.
+
+runs:
+  using: composite
+  steps:
+    - name: Build and verify the Chrome and Edge packages
+      shell: bash
+      run: npm run package
+    - name: Get the last release, to update from it
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        last="$RUNNER_TEMP/last-release"
+        if gh release download --repo "$GITHUB_REPOSITORY" --dir "$last" \
+          --pattern 'mediagrab-*-chrome.zip' --pattern SHA256SUMS.txt; then
+          (cd "$last" && sha256sum --check --ignore-missing SHA256SUMS.txt)
+          echo "PREVIOUS_PACKAGE=$(ls "$last"/mediagrab-*-chrome.zip)" >> "$GITHUB_ENV"
+        else
+          echo "::warning title=No earlier release::The update is tested from the new package itself."
+        fi
+    - name: Install the Chrome package in a clean profile, and update the last release to it
+      shell: bash
+      run: npm run test:package
+      env:
+        SKIP_BUILD: '1'
+    # upload-artifact leaves out hidden folders such as .output.
+    - name: Collect the tested files
+      shell: bash
+      run: |
+        mkdir release
+        cp .output/mediagrab-*-chrome.zip .output/mediagrab-*-edge.zip .output/SHA256SUMS.txt release/
+        cd release
+        sha256sum --check SHA256SUMS.txt

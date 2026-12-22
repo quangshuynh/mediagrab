@@ -63,7 +63,7 @@ function writeManifest(folder: string, manifest: object): void {
 function updatePackage(folder: string): string {
   const previous = readManifest(folder).version;
   extractPackage(PACKAGE, folder);
-  test.info().annotations.push({ type: 'updated from', description: previous });
+  console.info(`Updating MediaGrab ${previous} to ${version}`);
   if (previous !== version) return version;
   const next = `${version}.1`;
   writeManifest(folder, { ...readManifest(folder), version: next });
