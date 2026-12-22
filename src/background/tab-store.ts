@@ -63,17 +63,21 @@ export interface TabState {
    * master's key). They are parts of that stream, so they are not listed again.
    */
   streamParts?: Record<string, string>;
+  /** Documents of the page (by document id) whose detector was accepted: only they may report. */
+  detectors: Record<string, DetectorDocument>;
   /** Detection facts for diagnostics (optional: state saved by older versions lacks it). */
   diagnostics?: StoredDiagnostics;
+}
+
+export interface DetectorDocument {
+  origin: string;
+  /** Watched because the user allowed the site, rather than for one scan they asked for. */
+  automatic: boolean;
 }
 
 export interface StoredDiagnostics {
   /** Origins of frames embedded in the page, as its detector reported them. */
   frameOrigins: string[];
-  /** Origin -> documents of that origin with an accepted detector. */
-  detectorOrigins: Record<string, number>;
-  /** Documents counted in detectorOrigins (each document says hello more than once). */
-  detectorDocuments: string[];
   rejected: Record<string, number>;
   lastScanAt: number | null;
   resourceBufferFull: boolean;
@@ -86,8 +90,6 @@ const MAX_DETECTOR_DOCUMENTS = 200;
 export function emptyDiagnostics(): StoredDiagnostics {
   return {
     frameOrigins: [],
-    detectorOrigins: {},
-    detectorDocuments: [],
     rejected: {},
     lastScanAt: null,
     resourceBufferFull: false,
@@ -149,8 +151,12 @@ export class TabStore {
         stale.push(key);
         continue;
       }
-      if (!this.tabs.has(state.tabId as number))
-        this.tabs.set(state.tabId as number, state as TabState);
+      if (!this.tabs.has(state.tabId as number)) {
+        this.tabs.set(state.tabId as number, {
+          ...(state as TabState),
+          detectors: state.detectors ?? {},
+        });
+      }
     }
     if (stale.length > 0) await this.persistence.remove(stale);
   }
@@ -181,9 +187,26 @@ export class TabStore {
    * Starts (or confirms) the page shown in a tab. A different document id
    * starts a new page and clears its records; `force` does the same for
    * same-document route changes in single-page apps.
+   *
+   * The frames of an allowed player may have reported before the page around
+   * them was known. When one of those frames is among the `liveDocuments` of
+   * the tab, this is the page they reported for: its records are kept.
    */
-  startPage(tabId: number, page: PageStart, options: { force?: boolean } = {}): TabState {
+  startPage(
+    tabId: number,
+    page: PageStart,
+    options: { force?: boolean; liveDocuments?: readonly string[] } = {},
+  ): TabState {
     const existing = this.tabs.get(tabId);
+    if (
+      existing?.documentId === null &&
+      options.liveDocuments?.some((id) => existing.detectors[id] != null)
+    ) {
+      existing.documentId = page.documentId;
+      for (const [id, record] of Object.entries(existing.records)) {
+        existing.records[id] = { ...record, pageUrl: page.pageUrl, pageTitle: page.pageTitle };
+      }
+    }
     const sameDocument =
       existing != null && page.documentId != null && existing.documentId === page.documentId;
     if (existing && sameDocument && !options.force) {
@@ -209,16 +232,9 @@ export class TabStore {
       updatedAt: this.options.now(),
       routeCounter,
       stats: null,
-      diagnostics: {
-        ...emptyDiagnostics(),
-        // A route change keeps the document and its frames, and their detectors.
-        ...(existing && sameDocument && existing.diagnostics
-          ? {
-              detectorOrigins: existing.diagnostics.detectorOrigins,
-              detectorDocuments: existing.diagnostics.detectorDocuments ?? [],
-            }
-          : {}),
-      },
+      // A route change keeps the document and its frames, and their detectors.
+      detectors: existing && sameDocument ? existing.detectors : {},
+      diagnostics: emptyDiagnostics(),
       previousRouteKeys:
         existing && sameDocument
           ? Object.fromEntries(
@@ -299,12 +315,48 @@ export class TabStore {
     this.changed(tabId);
   }
 
+  /** The documents of a tab whose detector was accepted, by document id. */
+  detectors(tabId: number): Readonly<Record<string, DetectorDocument>> {
+    return this.tabs.get(tabId)?.detectors ?? {};
+  }
+
+  /** Lets a document report. The oldest frames make room; if still there, they are asked again. */
+  acceptDetector(tabId: number, documentId: string, detector: DetectorDocument): void {
+    const tab = this.tabs.get(tabId);
+    if (!tab) return;
+    tab.detectors[documentId] = detector;
+    const documents = Object.keys(tab.detectors);
+    for (const id of documents.filter(
+      (known) => known !== tab.documentId && known !== documentId,
+    )) {
+      if (Object.keys(tab.detectors).length <= MAX_DETECTOR_DOCUMENTS) break;
+      delete tab.detectors[id];
+    }
+    this.changed(tabId);
+  }
+
+  /** Accepts nothing more from these documents. */
+  dropDetectors(tabId: number, documentIds: readonly string[]): void {
+    const tab = this.tabs.get(tabId);
+    if (!tab || documentIds.length === 0) return;
+    for (const id of documentIds) delete tab.detectors[id];
+    this.changed(tabId);
+  }
+
+  /** Forgets the records of a tab that match. */
+  removeRecords(tabId: number, matches: (record: MediaRecord) => boolean): void {
+    const tab = this.tabs.get(tabId);
+    if (!tab) return;
+    const removed = Object.values(tab.records).filter(matches);
+    if (removed.length === 0) return;
+    for (const record of removed) delete tab.records[record.id];
+    this.changed(tabId);
+  }
+
   /** Records detection facts for the diagnostics panel. */
   noteDiagnostics(
     tabId: number,
     facts: {
-      /** A detector said hello from this origin and document. */
-      detector?: { origin: string; document: string } | null;
       frameOrigins?: string[];
       rejected?: Record<string, number>;
       scanned?: { resourceBufferFull: boolean; startedLate: boolean } | null;
@@ -313,17 +365,6 @@ export class TabStore {
     const tab = this.tabs.get(tabId);
     if (!tab) return;
     const diagnostics = (tab.diagnostics ??= emptyDiagnostics());
-    const detector = facts.detector;
-    const documents = (diagnostics.detectorDocuments ??= []);
-    if (
-      detector &&
-      !documents.includes(detector.document) &&
-      documents.length < MAX_DETECTOR_DOCUMENTS
-    ) {
-      documents.push(detector.document);
-      diagnostics.detectorOrigins[detector.origin] =
-        (diagnostics.detectorOrigins[detector.origin] ?? 0) + 1;
-    }
     for (const origin of facts.frameOrigins ?? []) {
       if (diagnostics.frameOrigins.length >= MAX_FRAME_ORIGINS) break;
       if (!diagnostics.frameOrigins.includes(origin)) diagnostics.frameOrigins.push(origin);

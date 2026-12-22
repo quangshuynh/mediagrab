@@ -358,15 +358,9 @@ describe('TabStore stream parts', () => {
 });
 
 describe('TabStore diagnostics', () => {
-  const detector = (origin: string, document: string) => ({ detector: { origin, document } });
-
   it('accumulates detection facts for the page and starts over on a new page', () => {
     const { store } = createStore();
     store.startPage(1, page(1));
-    store.noteDiagnostics(1, detector('https://site.test', 'doc-1'));
-    // The same document says hello again once it has been parsed.
-    store.noteDiagnostics(1, detector('https://site.test', 'doc-1'));
-    store.noteDiagnostics(1, detector('https://player.test', 'frame-doc'));
     store.noteDiagnostics(1, {
       frameOrigins: ['https://player.test', 'https://ads.test'],
       rejected: { 'not-media': 2 },
@@ -375,26 +369,80 @@ describe('TabStore diagnostics', () => {
     store.noteDiagnostics(1, { rejected: { 'not-media': 1, scheme: 1 } });
     expect(store.get(1)?.diagnostics).toEqual({
       frameOrigins: ['https://player.test', 'https://ads.test'],
-      detectorOrigins: { 'https://site.test': 1, 'https://player.test': 1 },
-      detectorDocuments: ['doc-1', 'frame-doc'],
       rejected: { 'not-media': 3, scheme: 1 },
       lastScanAt: 1000,
       resourceBufferFull: true,
       startedLate: true,
     });
     store.startPage(1, page(1, 'doc-next'));
-    expect(store.get(1)?.diagnostics).toMatchObject({ rejected: {}, detectorOrigins: {} });
+    expect(store.get(1)?.diagnostics).toMatchObject({ rejected: {}, frameOrigins: [] });
+  });
+});
+
+describe('TabStore detectors', () => {
+  const automatic = (origin: string) => ({ origin, automatic: true });
+
+  it('knows the documents whose detector was accepted, for the current page only', () => {
+    const { store } = createStore();
+    store.startPage(1, page(1));
+    store.acceptDetector(1, 'doc-1', automatic('https://site.test'));
+    // The same document says hello again once it has been parsed.
+    store.acceptDetector(1, 'doc-1', automatic('https://site.test'));
+    store.acceptDetector(1, 'frame-doc', automatic('https://player.test'));
+    expect(Object.keys(store.detectors(1))).toEqual(['doc-1', 'frame-doc']);
+    store.dropDetectors(1, ['frame-doc']);
+    expect(Object.keys(store.detectors(1))).toEqual(['doc-1']);
+    store.startPage(1, page(1, 'doc-next'));
+    expect(store.detectors(1)).toEqual({});
   });
 
   it('keeps the detectors of a document across its route changes', () => {
     const { store } = createStore();
     store.startPage(1, page(1));
-    store.noteDiagnostics(1, detector('https://player.test', 'frame-doc'));
+    store.acceptDetector(1, 'frame-doc', automatic('https://player.test'));
     store.noteDiagnostics(1, { rejected: { 'not-media': 1 } });
     store.startPage(1, { ...page(1), pageUrl: 'https://site.test/lesson-2' }, { force: true });
-    expect(store.get(1)?.diagnostics).toMatchObject({
-      detectorOrigins: { 'https://player.test': 1 },
-      rejected: {},
+    expect(store.detectors(1)).toEqual({ 'frame-doc': automatic('https://player.test') });
+    expect(store.get(1)?.diagnostics).toMatchObject({ rejected: {} });
+  });
+
+  it('forgets the oldest frames of a page that keeps replacing them, never the page itself', () => {
+    const { store } = createStore();
+    store.startPage(1, page(1));
+    store.acceptDetector(1, 'doc-1', automatic('https://site.test'));
+    for (let frame = 0; frame < 300; frame++) {
+      store.acceptDetector(1, `frame-${frame}`, automatic('https://ads.test'));
+    }
+    const documents = Object.keys(store.detectors(1));
+    expect(documents).toHaveLength(200);
+    expect(documents).toContain('doc-1');
+    expect(documents).toContain('frame-299');
+    expect(documents).not.toContain('frame-0');
+  });
+
+  it("names the page of media found by an allowed player's frame once the page is known", () => {
+    const { store } = createStore();
+    store.startPage(1, {
+      documentId: null,
+      pageUrl: 'https://school.test/',
+      pageTitle: '',
+      incognito: false,
     });
+    store.acceptDetector(1, 'frame-doc', automatic('https://player.test'));
+    store.ingest(1, [classified('https://cdn.test/a.mp4')], 0);
+    store.startPage(
+      1,
+      {
+        documentId: 'doc-top',
+        pageUrl: 'https://school.test/lesson-1',
+        pageTitle: 'Lesson 1',
+        incognito: false,
+      },
+      { liveDocuments: ['doc-top', 'frame-doc'] },
+    );
+    expect(store.records(1)).toMatchObject([
+      { pageUrl: 'https://school.test/lesson-1', pageTitle: 'Lesson 1' },
+    ]);
+    expect(Object.keys(store.detectors(1))).toEqual(['frame-doc']);
   });
 });

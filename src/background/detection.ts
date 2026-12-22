@@ -1,19 +1,17 @@
 import { classifyCandidate, type ClassifiedMedia } from '../core/media/classify';
 import type { MediaCandidate } from '../core/media/candidate';
 import { rawItemToCandidate, type DetectorMessage } from '../core/messages';
+import { originOf } from '../core/media/status';
 import { candidateFromResponse, type ResponseLike } from '../core/network';
-import { isRestrictedPageUrl } from '../core/security/url';
+import { isRestrictedPageUrl, stripHash } from '../core/security/url';
 import { isAutoDetectionAllowed, isSiteExcluded, type Settings } from '../core/settings/settings';
 import type { Browser } from '../platform/browser';
 import { ext } from '../platform/browser';
 import type { TabStore } from './tab-store';
 
-function originOf(url: string): string | null {
-  try {
-    return new URL(url).origin;
-  } catch {
-    return null;
-  }
+/** Identifies the document a detector runs in. */
+function documentKey(sender: Browser.runtime.MessageSender): string {
+  return sender.documentId ?? `frame:${sender.frameId ?? 0}`;
 }
 
 /** Largest data: URL kept in a media record (larger ones are listed as unsupported). */
@@ -30,16 +28,31 @@ export interface NetworkDetails extends ResponseLike {
   initiator?: string;
 }
 
+export interface DetectionDependencies {
+  store: TabStore;
+  settings: () => Settings;
+  /** Whether the user allowed MediaGrab to read this address without a click. */
+  hasAccess: (url: string) => boolean;
+  /** `chrome-extension://<id>/`, to leave out MediaGrab's own requests. */
+  extensionOrigin: string;
+}
+
+/** Documents of a tab whose detectors may no longer watch them. */
+export interface StoppedDetectors {
+  tabId: number;
+  documentIds: string[];
+}
+
 /**
  * Turns detector reports and network observations into per-tab records,
  * applying the user's site rules, private-window policy and page boundaries.
  */
 export class DetectionService {
-  constructor(
-    private readonly store: TabStore,
-    private readonly settings: () => Settings,
-    private readonly extensionOrigin: string,
-  ) {}
+  private readonly store: TabStore;
+
+  constructor(private readonly deps: DetectionDependencies) {
+    this.store = deps.store;
+  }
 
   private classify(
     candidates: MediaCandidate[],
@@ -84,19 +97,28 @@ export class DetectionService {
     return stored ?? message.pageUrl;
   }
 
+  /**
+   * A detector asks whether it may watch its document. It may on sites the user
+   * allowed, or for a scan the user asked for, unless a rule forbids it.
+   */
   handleHello(message: Hello, sender: Browser.runtime.MessageSender): { active: boolean } {
     const tabId = sender.tab?.id;
     if (tabId == null || tabId < 0) return { active: false };
-    const settings = this.settings();
+    // Only what the user sees: not a page the browser prepares or keeps in the background.
+    if (sender.documentLifecycle && sender.documentLifecycle !== 'active') return { active: false };
+    const settings = this.deps.settings();
     const incognito = sender.tab?.incognito ?? false;
     const topPageUrl = this.topPageUrl(message, sender, tabId);
+    const documentUrl = sender.url ?? message.frameUrl ?? message.pageUrl;
     if (this.blocked(topPageUrl, incognito, settings)) return { active: false };
+    if (isSiteExcluded(documentUrl, settings)) return { active: false };
+    const automatic =
+      isAutoDetectionAllowed(topPageUrl, settings) && this.deps.hasAccess(documentUrl);
     // A forged "manual" flag can only enable passive, local detection; exclusions,
     // restricted pages and the private-window policy are enforced above regardless.
-    const active = message.manual || isAutoDetectionAllowed(topPageUrl, settings);
-    if (!active) return { active: false };
+    if (!automatic && !message.manual) return { active: false };
 
-    const detectorOrigin = originOf(message.frameUrl ?? message.pageUrl);
+    const known = this.store.get(tabId);
     if (message.isTop && sender.frameId === 0) {
       this.store.startPage(
         tabId,
@@ -106,10 +128,14 @@ export class DetectionService {
           pageTitle: message.pageTitle,
           incognito,
         },
-        { force: message.navigation },
+        {
+          // A scan the user asked for may have started the new route already.
+          force:
+            message.navigation && stripHash(known?.pageUrl ?? '') !== stripHash(message.pageUrl),
+        },
       );
       if (message.meta) this.store.updatePage(tabId, { meta: message.meta });
-    } else if (!this.store.get(tabId)) {
+    } else if (!known || originOf(known.pageUrl) !== originOf(topPageUrl)) {
       this.store.startPage(tabId, {
         documentId: null,
         pageUrl: topPageUrl,
@@ -117,25 +143,83 @@ export class DetectionService {
         incognito,
       });
     }
-    if (detectorOrigin) {
-      this.store.noteDiagnostics(tabId, {
-        detector: {
-          origin: detectorOrigin,
-          document: sender.documentId ?? `frame:${sender.frameId ?? 0}`,
-        },
-      });
-    }
+    this.store.acceptDetector(tabId, documentKey(sender), {
+      origin: originOf(documentUrl) ?? '',
+      automatic,
+    });
     return { active: true };
   }
 
-  handleReport(message: Report, sender: Browser.runtime.MessageSender): void {
+  /**
+   * The user asked to scan a tab: settles which page it shows before the
+   * detectors of its documents answer, in whatever order they do.
+   */
+  beginScan(tab: Browser.tabs.Tab, documents: { top: string | null; all: string[] }): void {
+    if (tab.id == null || !tab.url || !documents.top) return;
+    const known = this.store.get(tab.id);
+    this.store.startPage(
+      tab.id,
+      {
+        documentId: documents.top,
+        pageUrl: tab.url,
+        pageTitle: tab.title ?? '',
+        incognito: tab.incognito,
+      },
+      {
+        force:
+          known?.documentId === documents.top && stripHash(known.pageUrl) !== stripHash(tab.url),
+        liveDocuments: documents.all,
+      },
+    );
+  }
+
+  /**
+   * Applies the current site access and site rules to pages that are already
+   * open. What was found on a site that is excluded now is forgotten. Returns
+   * the documents whose detectors have to stop.
+   */
+  applyRules(): StoppedDetectors[] {
+    const settings = this.deps.settings();
+    const stopped: StoppedDetectors[] = [];
+    for (const tabId of this.store.tabIds()) {
+      const tab = this.store.get(tabId);
+      if (!tab) continue;
+      const blocked = this.blocked(tab.pageUrl, tab.incognito, settings);
+      const automatic = isAutoDetectionAllowed(tab.pageUrl, settings);
+      const documentIds = Object.entries(tab.detectors)
+        .filter(
+          ([, detector]) =>
+            blocked ||
+            isSiteExcluded(detector.origin, settings) ||
+            (detector.automatic && !(automatic && this.deps.hasAccess(detector.origin))),
+        )
+        .map(([documentId]) => documentId);
+      if (documentIds.length > 0) stopped.push({ tabId, documentIds });
+      if (blocked) {
+        this.store.removeTab(tabId);
+        continue;
+      }
+      this.store.dropDetectors(tabId, documentIds);
+      this.store.removeRecords(
+        tabId,
+        (record) => record.frameUrl != null && isSiteExcluded(record.frameUrl, settings),
+      );
+    }
+    return stopped;
+  }
+
+  /**
+   * Records what a detector found. A refused report makes the detector ask
+   * again: the list may have been cleared, or its site may no longer be allowed.
+   */
+  handleReport(message: Report, sender: Browser.runtime.MessageSender): { active: boolean } {
     const tabId = sender.tab?.id;
-    if (tabId == null || tabId < 0) return;
-    const settings = this.settings();
+    if (tabId == null || tabId < 0) return { active: false };
+    const settings = this.deps.settings();
     const incognito = sender.tab?.incognito ?? false;
     const tab = this.store.get(tabId);
-    if (!tab) return; // Reports are only accepted after an accepted hello.
-    if (this.blocked(tab.pageUrl, incognito, settings)) return;
+    if (!tab?.detectors[documentKey(sender)]) return { active: false };
+    if (this.blocked(tab.pageUrl, incognito, settings)) return { active: false };
     const frameUrl = message.isTop ? null : message.frameUrl;
     const { media, segments, rejected } = this.classify(
       message.items.map((item) => rawItemToCandidate(item, frameUrl)),
@@ -158,14 +242,16 @@ export class DetectionService {
     } else {
       this.store.updatePage(tabId, { scanned: true });
     }
+    return { active: true };
   }
 
   async handleNetwork(details: NetworkDetails): Promise<void> {
-    const settings = this.settings();
+    const settings = this.deps.settings();
     if (!settings.detection.networkDetection || details.tabId < 0) return;
     // Only the page the user sees: not prerendering, cached or unloading documents.
     if (details.documentLifecycle && details.documentLifecycle !== 'active') return;
-    if (details.initiator && `${details.initiator}/`.startsWith(this.extensionOrigin)) return;
+    if (details.initiator && `${details.initiator}/`.startsWith(this.deps.extensionOrigin)) return;
+    if (details.initiator && isSiteExcluded(details.initiator, settings)) return;
     const candidate = candidateFromResponse(details);
     if (!candidate) return;
 

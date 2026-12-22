@@ -13,23 +13,19 @@ import { extensionForMime, extensionFromUrl } from '../core/media/formats';
 import { selectAudioRendition, selectVideoRendition } from '../core/media/quality';
 import type { MediaRecord, StreamRendition } from '../core/media/types';
 import type { DownloadItemRequest } from '../core/messages';
-import { isRestrictedPageUrl } from '../core/security/url';
+import { isRestrictedPageUrl, stripHash } from '../core/security/url';
 import { isAutoDetectionAllowed, isSiteExcluded, type Settings } from '../core/settings/settings';
 import { ext, type Browser } from '../platform/browser';
 import { hasOriginAccess, hostAccessFor } from '../platform/permissions';
 import { originOf } from '../core/media/status';
 import { emptyDiagnostics, type TabState, type TabStore } from './tab-store';
 
-function stripHash(url: string): string {
-  const index = url.indexOf('#');
-  return index === -1 ? url : url.slice(0, index);
-}
-
 const MAX_REPORTED_FRAMES = 20;
 
 /** Frame origins of the page (reported frames and embedded players) and whether MediaGrab reads them. */
 async function frameAccess(state: TabState, allSites: boolean): Promise<FrameAccess[]> {
   const stored = state.diagnostics ?? emptyDiagnostics();
+  const watched = new Set(Object.values(state.detectors).map((detector) => detector.origin));
   const pageOrigin = originOf(state.pageUrl);
   const origins = new Set(stored.frameOrigins);
   for (const record of Object.values(state.records)) {
@@ -43,7 +39,7 @@ async function frameAccess(state: TabState, allSites: boolean): Promise<FrameAcc
   for (const origin of [...origins].slice(0, MAX_REPORTED_FRAMES)) {
     frames.push({
       origin,
-      detector: (stored.detectorOrigins[origin] ?? 0) > 0,
+      detector: watched.has(origin),
       access: allSites || (await hasOriginAccess(origin)),
     });
   }
@@ -72,7 +68,7 @@ async function pageDiagnostics(
     lastScanAt: stored.lastScanAt,
     resourceBufferFull: stored.resourceBufferFull,
     startedLate: stored.startedLate,
-    detectorFrames: Object.values(stored.detectorOrigins).reduce((sum, count) => sum + count, 0),
+    detectorFrames: Object.keys(state.detectors).length,
   };
 }
 

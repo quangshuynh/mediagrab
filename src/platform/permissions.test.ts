@@ -1,7 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EXPECTED_MANIFEST } from '../../scripts/lib/package-check.mjs';
 import { ext } from './browser';
-import { ALL_SITES_ORIGINS, hostAccessFor, siteAccess, siteAccessPatterns } from './permissions';
+import {
+  ALL_SITES_ORIGINS,
+  GrantedAccess,
+  hostAccessFor,
+  siteAccess,
+  siteAccessPatterns,
+} from './permissions';
 
 /**
  * Whether one match pattern contains another, as Chrome decides it for a
@@ -122,5 +128,55 @@ describe('siteAccess', () => {
   it('reports nothing allowed on a new installation', async () => {
     grant([]);
     await expect(siteAccess()).resolves.toEqual({ allSites: false, sites: [] });
+  });
+});
+
+describe('GrantedAccess', () => {
+  it('knows which pages may be read without a click', async () => {
+    grant(['https://*.example.com/*', 'http://127.0.0.1/*', 'https://exact.test/*']);
+    const access = new GrantedAccess();
+    expect(access.allows('https://www.example.com/')).toBe(false); // Nothing until it is loaded.
+    await access.refresh();
+    expect(access.allows('https://www.example.com/watch?v=1')).toBe(true);
+    expect(access.allows('https://example.com/')).toBe(true);
+    expect(access.allows('http://127.0.0.1:4173/video.html')).toBe(true);
+    expect(access.allows('https://exact.test/')).toBe(true);
+
+    expect(access.allows('http://www.example.com/')).toBe(false);
+    expect(access.allows('https://notexample.com/')).toBe(false);
+    expect(access.allows('https://example.com.evil.test/')).toBe(false);
+    expect(access.allows('https://sub.exact.test/')).toBe(false);
+    expect(access.allows('https://127.0.0.1/')).toBe(false);
+  });
+
+  it('follows access to all websites, and only to websites', async () => {
+    grant(ALL_SITES_ORIGINS);
+    const access = new GrantedAccess();
+    await access.refresh();
+    expect(access.allows('http://anything.test/')).toBe(true);
+    expect(access.allows('https://anything.test:8443/')).toBe(true);
+    expect(access.allows('file:///C:/video.mp4')).toBe(false);
+    expect(access.allows('chrome://settings/')).toBe(false);
+    expect(access.allows('not an address')).toBe(false);
+
+    grant([]);
+    await access.refresh();
+    expect(access.allows('https://anything.test/')).toBe(false);
+  });
+
+  it('understands every form in which browsers report access', async () => {
+    const allows = async (pattern: string, url: string) => {
+      grant([pattern]);
+      const access = new GrantedAccess();
+      await access.refresh();
+      return access.allows(url);
+    };
+    expect(await allows('<all_urls>', 'https://a.test/')).toBe(true);
+    expect(await allows('*://*/*', 'http://a.test/')).toBe(true);
+    expect(await allows('*://*.a.test/*', 'https://b.a.test/')).toBe(true);
+    expect(await allows('http://localhost:3000/*', 'http://localhost:3000/x')).toBe(true);
+    expect(await allows('http://localhost:3000/*', 'http://localhost:4000/x')).toBe(false);
+    expect(await allows('http://[::1]/*', 'http://[::1]:8080/')).toBe(true);
+    expect(await allows('file:///*', 'https://a.test/')).toBe(false);
   });
 });

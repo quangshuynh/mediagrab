@@ -226,12 +226,25 @@ test.describe('release package', () => {
         `${version}.1`,
       );
       await expectAccessToAllWebsites(mg);
+      const open = await mg.openPage('http://videos.test:4173/dynamic.html');
+      const openTab = await mg.tabId(open);
+      await mg.waitForRecords(openTab, (items) => items.length >= 2);
 
       // Turned off in Settings: nothing is detected by itself any more...
       const settings = await mg.extensionPage('manager.html#settings');
       await settings.getByRole('switch', ALL_WEBSITES).click();
       await expect(settings.getByRole('switch', ALL_WEBSITES)).not.toBeChecked();
       expect((await mg.worker.evaluate(() => chrome.permissions.getAll())).origins).toEqual([]);
+      // ...neither in pages that were already open...
+      await open.getByRole('button', { name: 'Insert audio' }).click();
+      await open.waitForTimeout(2500);
+      const library = await mg.send<{ records: Array<{ tabId: number; url: string }> }>({
+        type: 'library/list',
+      });
+      const found = library.records.filter((record) => record.tabId === openTab);
+      expect(found.some((record) => record.url.endsWith('sample.webm'))).toBe(true);
+      expect(found.some((record) => record.url.endsWith('tone.flac'))).toBe(false);
+      // ...nor in new ones.
       const page = await mg.openPage(SITE_PAGE);
       const tabId = await activeTabId(mg, page);
       await page.waitForTimeout(1500);

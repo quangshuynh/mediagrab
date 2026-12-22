@@ -1,6 +1,7 @@
 import type { DetectorMessageInput, RawItem } from '../core/messages';
+import { isStopDetectorMessage } from '../core/detector-protocol';
 import { MAX_REPORT_ITEMS } from '../core/limits';
-import { classifyScheme } from '../core/security/url';
+import { classifyScheme, stripHash } from '../core/security/url';
 import { ext } from '../platform/browser';
 import { extractPageMeta } from './page-meta';
 import {
@@ -91,11 +92,6 @@ function schedule(callback: () => void): void {
   else setTimeout(callback, 16);
 }
 
-function stripHash(url: string): string {
-  const index = url.indexOf('#');
-  return index === -1 ? url : url.slice(0, index);
-}
-
 /** The top page's origin as the browser reports it to this frame (frames only). */
 function topOrigin(): string | null {
   const ancestors = (location as Location & { ancestorOrigins?: DOMStringList }).ancestorOrigins;
@@ -114,6 +110,14 @@ function domReady(): Promise<void> {
   });
 }
 
+/** Browsers load likely next pages in advance: resolves once the user really opens this one. */
+function shown(): Promise<void> {
+  if (!(document as Document & { prerendering?: boolean }).prerendering) return Promise.resolve();
+  return new Promise((resolve) => {
+    document.addEventListener('prerenderingchange', () => resolve(), { once: true });
+  });
+}
+
 class Detector implements DetectorHandle {
   private readonly isTop = window === window.top;
   private readonly sent = new Map<string, string>();
@@ -127,7 +131,11 @@ class Detector implements DetectorHandle {
   private observer: MutationObserver | null = null;
   private resourceObserver: PerformanceObserver | null = null;
   private stopped = false;
+  /** Nothing is sent about a page the user has not opened yet. */
+  private visible = false;
   private currentUrl = stripHash(location.href);
+  /** When the current route of a single-page app began (0: the page's first one). */
+  private routeStartedAt = 0;
   private scanMs = 0;
   private scannedElements = 0;
   /** Started for a scan the user asked for (popup), rather than by site access. */
@@ -144,6 +152,11 @@ class Detector implements DetectorHandle {
     // Observe resource timing before anything else: the browser hands entries past
     // its buffer limit only to observers that already exist.
     this.observeResources();
+    this.listenForStop();
+    await shown();
+    if (this.stopped) return;
+    this.visible = true;
+    if (this.queue.length > 0) this.scheduleFlush();
     // The hello carries page metadata only once the document has been parsed.
     const parsedAtHello = document.readyState !== 'loading';
     const response = await this.hello(false);
@@ -168,9 +181,15 @@ class Detector implements DetectorHandle {
       this.manual = true;
       this.sent.clear();
       const url = stripHash(location.href);
-      const navigated = this.isTop && url !== this.currentUrl;
-      this.currentUrl = url;
-      void this.hello(navigated);
+      const navigated = url !== this.currentUrl;
+      if (navigated) this.enterRoute(url);
+      void this.hello(this.isTop && navigated);
+      // Players rarely request a stream twice. Requests of earlier routes are over.
+      this.noteResources(
+        performance
+          .getEntriesByType('resource')
+          .filter((entry) => entry.startTime >= this.routeStartedAt),
+      );
     }
     this.fullScan();
   }
@@ -245,6 +264,7 @@ class Detector implements DetectorHandle {
   }
 
   private scheduleFlush(): void {
+    if (!this.visible) return;
     const now = Date.now();
     if (!this.flushTimer) this.flushFirstAt = now;
     if (this.flushTimer) clearTimeout(this.flushTimer);
@@ -260,18 +280,31 @@ class Detector implements DetectorHandle {
 
   private flush(): void {
     if (this.stopped || this.queue.length === 0) return;
-    const batch = this.queue.splice(0, MAX_REPORT_ITEMS);
-    void this.send({
+    void this.report(this.queue.splice(0, MAX_REPORT_ITEMS));
+    if (this.queue.length > 0) this.scheduleFlush();
+  }
+
+  /**
+   * Sends what was found. A refusal means MediaGrab does not know this page (its
+   * list was cleared) or may no longer read it: asking again tells which.
+   */
+  private async report(items: RawItem[]): Promise<void> {
+    const message: DetectorMessageInput = {
       type: 'detector/report',
       pageUrl: location.href,
       pageTitle: document.title,
       frameUrl: location.href,
       isTop: this.isTop,
-      items: batch,
+      items,
       frameOrigins: [...this.frameOrigins],
       stats: this.stats(),
-    });
-    if (this.queue.length > 0) this.scheduleFlush();
+    };
+    const response = await this.send(message);
+    if (this.stopped || response?.active !== false) return;
+    const again = await this.hello(false);
+    if (this.stopped) return;
+    if (again?.active) await this.send(message);
+    else this.stop();
   }
 
   private stats() {
@@ -342,16 +375,7 @@ class Detector implements DetectorHandle {
 
   /** Lets the popup distinguish "scanned, nothing found" from "not scanned yet". */
   private reportEmptyScan(): void {
-    void this.send({
-      type: 'detector/report',
-      pageUrl: location.href,
-      pageTitle: document.title,
-      frameUrl: location.href,
-      isTop: true,
-      items: [],
-      frameOrigins: [...this.frameOrigins],
-      stats: this.stats(),
-    });
+    void this.report([]);
   }
 
   private observeMutations(): void {
@@ -406,40 +430,45 @@ class Detector implements DetectorHandle {
     try {
       this.resourceBufferFull =
         performance.getEntriesByType('resource').length >= DEFAULT_RESOURCE_BUFFER_SIZE;
-      this.resourceObserver = new PerformanceObserver((list) => {
-        const items: RawItem[] = [];
-        for (const entry of list.getEntries() as PerformanceResourceTiming[]) {
-          if (!RESOURCE_INITIATORS.has(entry.initiatorType) || !RESOURCE_PATTERN.test(entry.name)) {
-            continue;
-          }
-          if (classifyScheme(entry.name) !== 'http' || entry.name.length > 8192) continue;
-          items.push({
-            url: entry.name,
-            source: 'resource',
-            mime: null,
-            width: null,
-            height: null,
-            duration: null,
-            live: false,
-            title: null,
-            thumbnailUrl: null,
-            track: null,
-            variants: [],
-            ad: false,
-            thumbnailOf: null,
-            element: null,
-            player: null,
-            initiator: initiatorOf(entry.initiatorType),
-            // Chromium 109+ and Firefox expose the status; cross-origin entries report 0.
-            partial: (entry as { responseStatus?: number }).responseStatus === 206,
-          });
-        }
-        if (items.length > 0) this.enqueue(items);
-      });
+      this.resourceObserver = new PerformanceObserver((list) =>
+        this.noteResources(list.getEntries()),
+      );
       this.resourceObserver.observe({ type: 'resource', buffered: true });
     } catch {
       this.resourceObserver = null;
     }
+  }
+
+  /** Requests for media files, as the browser recorded them. */
+  private noteResources(entries: PerformanceEntryList): void {
+    const items: RawItem[] = [];
+    for (const entry of entries as PerformanceResourceTiming[]) {
+      if (!RESOURCE_INITIATORS.has(entry.initiatorType) || !RESOURCE_PATTERN.test(entry.name)) {
+        continue;
+      }
+      if (classifyScheme(entry.name) !== 'http' || entry.name.length > 8192) continue;
+      items.push({
+        url: entry.name,
+        source: 'resource',
+        mime: null,
+        width: null,
+        height: null,
+        duration: null,
+        live: false,
+        title: null,
+        thumbnailUrl: null,
+        track: null,
+        variants: [],
+        ad: false,
+        thumbnailOf: null,
+        element: null,
+        player: null,
+        initiator: initiatorOf(entry.initiatorType),
+        // Chromium 109+ and Firefox expose the status; cross-origin entries report 0.
+        partial: (entry as { responseStatus?: number }).responseStatus === 206,
+      });
+    }
+    if (items.length > 0) this.enqueue(items);
   }
 
   private readonly onMediaEvent = (event: Event) => {
@@ -450,6 +479,15 @@ class Detector implements DetectorHandle {
       this.enqueue(scanElement(target, this.base(), this.ads));
     }
   };
+
+  /** The background tells detectors to stop when their site is no longer allowed. */
+  private listenForStop(): void {
+    const onMessage = (message: unknown) => {
+      if (isStopDetectorMessage(message)) this.stop();
+    };
+    ext.runtime.onMessage.addListener(onMessage);
+    this.cleanups.push(() => ext.runtime.onMessage.removeListener(onMessage));
+  }
 
   private listenForMediaEvents(root: Document | ShadowRoot): void {
     for (const type of MEDIA_EVENTS) {
@@ -484,10 +522,15 @@ class Detector implements DetectorHandle {
     this.cleanups.push(() => window.removeEventListener('pageshow', onPageShow));
   }
 
+  private enterRoute(url: string): void {
+    this.currentUrl = url;
+    this.routeStartedAt = performance.now();
+  }
+
   private checkUrl(): void {
     const url = stripHash(location.href);
     if (url === this.currentUrl) return;
-    this.currentUrl = url;
+    this.enterRoute(url);
     if (!this.isTop) return;
     // Same-document navigation (single-page app), such as the next lesson of a
     // course: start a fresh page. A detector the user started keeps its manual

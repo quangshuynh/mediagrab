@@ -1,5 +1,6 @@
 import type { ScanResponse } from '../core/api';
 import type { DownloadJob } from '../core/download/types';
+import { stopDetectorMessage } from '../core/detector-protocol';
 import { isExtensionPageSender, parseDetectorMessage, parseUiRequest } from '../core/messages';
 import { OFFSCREEN_PATH, parseOffscreenEvent } from '../core/offscreen-protocol';
 import { applyStreamAnalysis, applyStreamFailure } from '../core/streaming/apply';
@@ -19,12 +20,12 @@ import {
   type Browser,
 } from '../platform/browser';
 import { addHistoryEntry, clearHistory, pruneHistory, putInventoryItem } from '../platform/db';
-import { hasNotificationsPermission } from '../platform/permissions';
+import { GrantedAccess, hasNotificationsPermission } from '../platform/permissions';
 import { loadSettings, SessionPersistence } from '../platform/storage';
 import { BadgeUpdater } from './badge';
-import { DetectionService, type NetworkDetails } from './detection';
+import { DetectionService, type NetworkDetails, type StoppedDetectors } from './detection';
 import { DownloadManager } from './downloads';
-import { injectDetector, syncDetectorRegistration } from './injection';
+import { DetectorRegistration, injectDetector } from './injection';
 import { PortHub } from './ports';
 import { buildJobs, buildLibrary, buildTabState } from './requests';
 import { StreamCoordinator } from './streams';
@@ -55,16 +56,23 @@ export function setupBackground(): void {
     recordInventory: putInventoryItem,
     notifyComplete,
   });
-  const detection = new DetectionService(store, () => settings, origin);
+  const access = new GrantedAccess();
+  const registration = new DetectorRegistration(() => settings);
+  const detection = new DetectionService({
+    store,
+    settings: () => settings,
+    hasAccess: (url) => access.allows(url),
+    extensionOrigin: origin,
+  });
   const badge = new BadgeUpdater(store, () => settings);
 
   const ready = (async () => {
-    settings = await loadSettings();
+    [settings] = await Promise.all([loadSettings(), access.refresh()]);
     const tabs = await ext.tabs.query({});
     await store.load(new Set(tabs.flatMap((tab) => (tab.id != null ? [tab.id] : []))));
     store.prune(settings.privacy.mediaRetentionMinutes * 60_000);
     await downloads.load();
-    await syncDetectorRegistration(settings).catch(logError('register the detector'));
+    await registration.sync().catch(logError('register the detector'));
     await applyHistoryRetention(settings).catch(logError('apply history retention'));
   })();
   ready.catch(logError('start'));
@@ -120,10 +128,13 @@ export function setupBackground(): void {
       if (!sender.tab || isExtensionPageSender(sender, ext.runtime.id, origin)) return null;
       const parsed = parseDetectorMessage(message);
       if (!parsed) return Promise.resolve({ active: false });
-      return ready.then(() => {
-        if (parsed.type === 'detector/hello') return detection.handleHello(parsed, sender);
-        detection.handleReport(parsed, sender);
-        return { ok: true };
+      return ready.then(async () => {
+        if (parsed.type === 'detector/report') return detection.handleReport(parsed, sender);
+        const answer = detection.handleHello(parsed, sender);
+        if (answer.active) return answer;
+        // Access granted a moment ago may not have been noticed yet.
+        await access.refresh();
+        return detection.handleHello(parsed, sender);
       });
     }
 
@@ -172,7 +183,7 @@ export function setupBackground(): void {
         await store.flush();
         return { ok: true };
       case 'permissions/sync':
-        await syncDetectorRegistration(settings);
+        await siteAccessChanged();
         return { ok: true };
     }
   }
@@ -201,7 +212,8 @@ export function setupBackground(): void {
         message: 'MediaGrab is turned off in private windows. You can change this in Settings.',
       };
     }
-    return injectDetector(tabId);
+    const scanned = tab;
+    return injectDetector(tabId, (documents) => detection.beginScan(scanned, documents));
   }
 
   async function analyzeStream(tabId: number, mediaId: string): Promise<unknown> {
@@ -250,23 +262,36 @@ export function setupBackground(): void {
       downloads.onBrowserDownloadChanged(delta),
     ),
   );
-  ext.permissions.onAdded.addListener(afterReady(() => syncAfterPermissionChange()));
-  ext.permissions.onRemoved.addListener(afterReady(() => syncAfterPermissionChange()));
+  ext.permissions.onAdded.addListener(afterReady(() => siteAccessChanged()));
+  ext.permissions.onRemoved.addListener(afterReady(() => siteAccessChanged()));
   ext.storage.onChanged.addListener(
     afterReady((changes: Record<string, { newValue?: unknown }>, area: string) => {
       const change = changes[SETTINGS_STORAGE_KEY];
       if (area !== 'local' || !change) return;
       settings = migrateSettings(change.newValue);
-      void syncDetectorRegistration(settings).catch(logError('register the detector'));
+      stopDetectors(detection.applyRules());
+      void registration.sync().catch(logError('register the detector'));
       void applyHistoryRetention(settings).catch(logError('apply history retention'));
       for (const tabId of store.tabIds()) badge.schedule(tabId);
       ports.allTabsChanged();
     }),
   );
 
-  async function syncAfterPermissionChange(): Promise<void> {
-    await syncDetectorRegistration(settings);
+  /** The user allowed or took back access to websites, here or in the browser's own settings. */
+  async function siteAccessChanged(): Promise<void> {
+    await access.refresh();
+    stopDetectors(detection.applyRules());
     ports.allTabsChanged();
+    await registration.sync();
+  }
+
+  /** Ends detection in pages that are already open. Their reports are refused from now on. */
+  function stopDetectors(stopped: StoppedDetectors[]): void {
+    for (const { tabId, documentIds } of stopped) {
+      for (const documentId of documentIds) {
+        ext.tabs.sendMessage(tabId, stopDetectorMessage(), { documentId }).catch(() => undefined); // The page is gone.
+      }
+    }
   }
 
   const webRequest = (ext as Partial<typeof ext>).webRequest;

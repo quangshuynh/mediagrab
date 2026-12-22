@@ -33,6 +33,12 @@ export function toAbsoluteUrl(value: string, base: string): string | null {
   }
 }
 
+/** The address without its fragment, which does not name another page. */
+export function stripHash(url: string): string {
+  const index = url.indexOf('#');
+  return index === -1 ? url : url.slice(0, index);
+}
+
 const RESTRICTED_HOST_PREFIXES: ReadonlyArray<readonly [string, string]> = [
   ['chromewebstore.google.com', '/'],
   ['chrome.google.com', '/webstore'],
