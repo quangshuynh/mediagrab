@@ -15,4 +15,6 @@ hand-written subtitle and SVG files. They are original works created for this
 project and are dedicated to the public domain under
 [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/).
 
-Regenerate them with `npm run fixtures:generate` (requires `ffmpeg`).
+Regenerate them with `npm run fixtures:generate` (requires `ffmpeg`), which
+empties `media/` first. The hand-written manifests in `manifests/` describe the
+same files in ways FFmpeg does not write.

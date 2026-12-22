@@ -6,6 +6,7 @@ const plan = (container: SegmentPlan['container'], extension: string): SegmentPl
   extension,
   init: null,
   segments: [],
+  timeOffset: 0,
   duration: null,
   estimatedSize: null,
 });

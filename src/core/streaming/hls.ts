@@ -465,6 +465,7 @@ export function planHlsMedia(
       byteRange: segment.byteRange,
       ...(segment.discontinuity ? { discontinuity: true } : {}),
     })),
+    timeOffset: 0,
     duration: playlist.totalDuration,
     estimatedSize: bitrate != null ? Math.round((bitrate * playlist.totalDuration) / 8) : null,
   };

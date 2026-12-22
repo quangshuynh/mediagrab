@@ -77,6 +77,31 @@ function editLists(file: Bytes): Array<Array<[number, number]>> {
     });
 }
 
+/** How long the samples of a track last: runs of [samples, ticks each], in track order. */
+function sampleLengths(file: Bytes, track: number): Array<[number, number]> {
+  const moov = findBox(file, ['moov']);
+  if (!moov) throw new Error('no moov');
+  const trak = readBoxes(file, moov.payload, moov.end).filter((box) => box.type === 'trak')[track];
+  const stts = trak && findBox(file, ['mdia', 'minf', 'stbl', 'stts'], trak.payload, trak.end);
+  if (!stts) throw new Error('no sample lengths');
+  return Array.from({ length: readU32(file, stts.payload + 4) }, (_, index): [number, number] => [
+    readU32(file, stts.payload + 8 + index * 8),
+    readU32(file, stts.payload + 12 + index * 8),
+  ]);
+}
+
+/** A copy of a segment that states another decode time for its fragment. */
+function moveFragment(segment: Bytes, ticks: number): Bytes {
+  const bytes = segment.slice();
+  const tfdt = findBox(bytes, ['moof', 'traf', 'tfdt']);
+  if (!tfdt) throw new Error('no decode time');
+  const view = new DataView(bytes.buffer);
+  const at = tfdt.payload + 4;
+  if (bytes[tfdt.payload] === 1) view.setBigUint64(at, view.getBigUint64(at) + BigInt(ticks));
+  else view.setUint32(at, view.getUint32(at) + ticks);
+  return bytes;
+}
+
 function hasTool(name: string): boolean {
   try {
     execFileSync(name, ['-version'], { stdio: 'ignore' });
@@ -288,6 +313,90 @@ describe('separate fragmented MP4 tracks to one MP4 file', () => {
     expect(audio?.[0]?.[1]).toBe(1024);
     expect(video).toHaveLength(1);
     expect(audio).toHaveLength(1);
+  });
+
+  it('lines tracks up by the offsets of a DASH manifest as by the edit lists of the files', async () => {
+    const names = {
+      video: ['chunk-0-00001.m4s', 'chunk-0-00002.m4s', 'chunk-0-00003.m4s'],
+      audio: ['chunk-1-00001.m4s', 'chunk-1-00002.m4s', 'chunk-1-00003.m4s', 'chunk-1-00004.m4s'],
+    };
+    const merge = (init: (name: string) => Bytes, videoOffset?: number, audioOffset?: number) =>
+      remux(
+        new FragmentedSource(
+          new Blob([init('init-0.m4s'), ...names.video.map((name) => fixture(`dash/${name}`))]),
+          { timeOffset: videoOffset },
+        ),
+        new FragmentedSource(
+          new Blob([init('init-1.m4s'), ...names.audio.map((name) => fixture(`dash/${name}`))]),
+          { timeOffset: audioOffset },
+        ),
+      );
+    const withoutEdits = (name: string) => {
+      const bytes = fixture(`dash/${name}`);
+      bytes.set(new TextEncoder().encode('free'), Buffer.from(bytes).indexOf('edts'));
+      return bytes;
+    };
+    // Both files skip 1024 ticks: two pictures that are only decoded, and the priming of the encoder.
+    const byEdits = editLists(await merge((name) => fixture(`dash/${name}`)));
+    expect(byEdits.map((entries) => entries.map(([, time]) => time))).toEqual([[1024], [1024]]);
+    expect(editLists(await merge(withoutEdits, 1024 / 12288, 1024 / 44100))).toEqual(byEdits);
+  });
+
+  it('ignores an offset beyond the end of the media, which would leave nothing to play', async () => {
+    const remuxed = (timeOffset?: number) =>
+      remux(new FragmentedSource(new Blob(hlsVideo), { timeOffset }));
+    expect(editLists(await remuxed(3600))).toEqual(editLists(await remuxed()));
+  });
+
+  const [videoInit, firstSecond, secondSecond, thirdSecond] = hlsVideo;
+  if (!videoInit || !firstSecond || !secondSecond || !thirdSecond) throw new Error('no fixture');
+
+  it('holds the last picture through a gap, so that later pictures match the sound', async () => {
+    const file = await remux(
+      new FragmentedSource(new Blob([videoInit, firstSecond, thirdSecond])),
+      new FragmentedSource(new Blob(hlsAudio)),
+    );
+    // 24 pictures a second, 512 ticks each; the last one before the gap stays for its second too.
+    expect(sampleLengths(file, 0)).toEqual([
+      [23, 512],
+      [1, 512 + 24 * 512],
+      [24, 512],
+    ]);
+    expect((await inspectMp4(new Blob([file]))).tracks[0]?.duration).toBeCloseTo(3, 5);
+  });
+
+  it('follows the decode time of each fragment when sample lengths do not add up to it', async () => {
+    const file = await remux(
+      new FragmentedSource(
+        new Blob([
+          videoInit,
+          firstSecond,
+          moveFragment(secondSecond, -100),
+          moveFragment(thirdSecond, 100),
+        ]),
+      ),
+    );
+    expect(sampleLengths(file, 0)).toEqual([
+      [23, 512],
+      [1, 412],
+      [23, 512],
+      [1, 712],
+      [24, 512],
+    ]);
+  });
+
+  it('continues across timeline breaks of fragments instead of leaving gaps', async () => {
+    const hour = 3600 * 12288;
+    const joint = videoInit.byteLength + firstSecond.byteLength;
+    for (const source of [
+      // The same second twice: its decode time goes back at the joint.
+      new FragmentedSource(new Blob([videoInit, firstSecond, firstSecond])),
+      new FragmentedSource(new Blob([videoInit, firstSecond, moveFragment(thirdSecond, hour)])),
+      // A break that the playlist announces, however small the jump is.
+      new FragmentedSource(new Blob([videoInit, firstSecond, thirdSecond]), { breaks: [joint] }),
+    ]) {
+      expect(sampleLengths(await remux(source), 0)).toEqual([[48, 512]]);
+    }
   });
 
   it.runIf(ffprobeAvailable)('produces a file that decodes with both tracks', async () => {

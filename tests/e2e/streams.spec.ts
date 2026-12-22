@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import type { Page } from '@playwright/test';
 import type { DownloadJob } from '../../src/core/download/types';
 import type { MediaRecord } from '../../src/core/media/types';
+import { findBox, readBoxes, readI32, readU32 } from '../../src/core/mp4/bytes';
 import { inspectMp4, type Mp4Summary } from '../../src/core/mp4/remux';
 import {
   expect,
@@ -71,6 +72,20 @@ async function outputPaths(mg: ExtensionSession, job: DownloadJob): Promise<stri
 
 function inspect(path: string): Promise<Mp4Summary> {
   return inspectMp4(new Blob([readFileSync(path)]));
+}
+
+/** The media time each track of a saved file starts at, in seconds. */
+function startsAt(path: string): number[] {
+  const file = new Uint8Array(readFileSync(path));
+  const moov = findBox(file, ['moov']);
+  return readBoxes(file, moov?.payload, moov?.end)
+    .filter((box) => box.type === 'trak')
+    .map((trak) => {
+      const elst = findBox(file, ['edts', 'elst'], trak.payload, trak.end);
+      const mdhd = findBox(file, ['mdia', 'mdhd'], trak.payload, trak.end);
+      if (!elst || !mdhd) throw new Error('a track has no edit list');
+      return readI32(file, elst.payload + 12) / readU32(file, mdhd.payload + 12);
+    });
 }
 
 interface Playback {
@@ -248,8 +263,34 @@ test.describe('streams', () => {
     expect(played.audioBytes).toBeGreaterThan(0);
   });
 
+  test('lines up sound and picture by the time offsets of a DASH manifest', async ({ mg }) => {
+    const stream = await analysedStream(mg, '/streams-other.html', '/manifests/dash-offset.mpd');
+    await mg.download([stream]);
+    const [path = ''] = await outputPaths(mg, await finishedStreamJob(mg));
+    const [video = 0, audio = 0] = startsAt(path);
+    // Both files skip 1024 ticks of their own; the manifest skips half a second more of the sound.
+    expect(video).toBeCloseTo(1024 / 12288, 3);
+    expect(audio).toBeCloseTo(1024 / 44100 + 0.5, 3);
+    expect((await playback(mg, path)).audioBytes).toBeGreaterThan(0);
+  });
+
+  test('continues without a pause where a playlist announces a new timeline', async ({ mg }) => {
+    const stream = await analysedStream(
+      mg,
+      '/streams-other.html',
+      '/manifests/hls-break/master.m3u8',
+    );
+    await mg.download([stream]);
+    const [path = ''] = await outputPaths(mg, await finishedStreamJob(mg));
+    const { tracks } = await inspect(path);
+    // One second is left out between the two that remain.
+    expect(tracks[0]).toMatchObject({ kind: 'video', samples: 48, duration: 2 });
+    expect(tracks[1]?.duration).toBeCloseTo(2.02, 1);
+    expect((await playback(mg, path)).duration).toBeCloseTo(2, 0);
+  });
+
   test('downloads tracks that are one file each over connections that break', async ({ mg }) => {
-    const stream = await analysedStream(mg, '/dash-files.html', '/dash/files.mpd');
+    const stream = await analysedStream(mg, '/dash-files.html', '/manifests/dash-files.mpd');
     await mg.download([stream]);
     const job = await finishedStreamJob(mg);
     expect(job.attempts).toBe(1);
@@ -262,7 +303,7 @@ test.describe('streams', () => {
   });
 
   test('shows the progress of a track that is one file, and cancels it cleanly', async ({ mg }) => {
-    const stream = await analysedStream(mg, '/dash-files.html', '/dash/files-slow.mpd');
+    const stream = await analysedStream(mg, '/dash-files.html', '/manifests/dash-files-slow.mpd');
     const manager = await mg.extensionPage('manager.html#downloads');
     const [job] = await mg.download([stream]);
     await expect(manager.getByText(/^\d+(\.\d)? KB of 1\d\d KB$/)).toBeVisible();
@@ -298,7 +339,11 @@ test.describe('streams', () => {
     try {
       const first = await ExtensionSession.launch({ path, profileDir });
       try {
-        const stream = await analysedStream(first, '/dash-files.html', '/dash/files-slow.mpd');
+        const stream = await analysedStream(
+          first,
+          '/dash-files.html',
+          '/manifests/dash-files-slow.mpd',
+        );
         await first.download([stream]);
         await until(
           async () => temporaryFiles(await first.extensionPage('manager.html#downloads')),

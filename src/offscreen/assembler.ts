@@ -350,7 +350,12 @@ export class StreamAssembler {
         : undefined;
       return track.plan.container === 'ts'
         ? new TsSource(track.file, { breaks: track.breaks, kinds })
-        : new FragmentedSource(track.file, { segmentStarts: track.segmentStarts, kinds });
+        : new FragmentedSource(track.file, {
+            segmentStarts: track.segmentStarts,
+            breaks: track.breaks,
+            timeOffset: track.plan.timeOffset,
+            kinds,
+          });
     });
     const name = `${job.prefix}-joined.mp4`;
     job.files.push(name);
