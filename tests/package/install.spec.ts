@@ -7,6 +7,7 @@ import {
   expect,
   ExtensionSession,
   fixtureFile,
+  FORGETS_EXTENSIONS,
   removeFolder,
   sha256,
   test,
@@ -181,6 +182,10 @@ test.describe('release package', () => {
   });
 
   test('keeps access to all websites through restarts and updates until it is turned off', async () => {
+    test.skip(
+      FORGETS_EXTENSIONS,
+      'This browser forgets an extension installed for testing, and its access, when it closes.',
+    );
     test.setTimeout(240_000);
     const extension = extractPackage();
     const profileDir = temporaryFolder('mediagrab-profile-');
