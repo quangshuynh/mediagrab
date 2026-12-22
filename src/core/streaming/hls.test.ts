@@ -14,6 +14,10 @@ https://cdn.example.com/1080p/index.m3u8
 #EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=90000,URI="iframes.m3u8"
 `;
 
+const UNUSABLE_PREVIEWS = `${MASTER}#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=9,URI="data:application/x-mpegurl;base64,I0VYVE0zVQ=="
+#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=9,URI="https://["
+`;
+
 const MEDIA_TS = `#EXTM3U
 #EXT-X-VERSION:3
 #EXT-X-TARGETDURATION:4
@@ -59,6 +63,14 @@ live1201.ts
 `;
 
 describe('parseHlsPlaylist', () => {
+  it('reads a stream whose seek previews have addresses that cannot be used', () => {
+    const analysis = analyzeHls(
+      parseHlsPlaylist(UNUSABLE_PREVIEWS, 'https://media.example.com/v/master.m3u8'),
+    );
+    expect(analysis.video).toHaveLength(2);
+    expect(analysis.previews).toEqual(['https://media.example.com/v/iframes.m3u8']);
+  });
+
   it('parses variants, renditions and quoted attribute lists of a master playlist', () => {
     const playlist = parseHlsPlaylist(MASTER, 'https://example.com/vod/master.m3u8');
     expect(playlist.kind).toBe('master');

@@ -164,7 +164,11 @@ function parseMaster(lines: string[], baseUrl: string): HlsMasterPlaylist {
       });
     } else if (line.startsWith('#EXT-X-I-FRAME-STREAM-INF:')) {
       const { URI: uri } = parseAttributes(afterColon(line));
-      if (uri) iframes.push(resolveUri(uri, baseUrl));
+      try {
+        if (uri) iframes.push(resolveUri(uri, baseUrl));
+      } catch {
+        // The stream plays without its previews.
+      }
     } else if (line.startsWith('#EXT-X-SESSION-KEY:')) {
       const attributes = parseAttributes(afterColon(line));
       sessionKeys.push({
