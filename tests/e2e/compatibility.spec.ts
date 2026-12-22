@@ -83,6 +83,70 @@ test.describe('streams played by script', () => {
   });
 });
 
+test.describe('streams played by the browser', () => {
+  test('lists a stream once, without the pieces the browser fetches', async ({ mg }) => {
+    const page = await mg.openPage('/empty.html');
+    const tabId = await mg.tabId(page);
+    // Recent Chromium versions play HLS without a script. This one is cut into
+    // files with the names and types of whole videos.
+    const played = await page.evaluate(async () => {
+      const video = document.createElement('video');
+      if (video.canPlayType('application/vnd.apple.mpegurl') === '') return null;
+      video.muted = true;
+      video.src = '/manifests/hls-named/master.m3u8';
+      document.body.append(video);
+      await video.play();
+      await new Promise((done) => video.addEventListener('ended', done, { once: true }));
+      return video.currentTime;
+    });
+    test.skip(played == null, 'This browser does not play HLS by itself.');
+    expect(played).toBeGreaterThan(2.9);
+
+    const records = await mg.waitForRecords(tabId, (items) =>
+      items.some((record) => record.url.endsWith('/hls-named/master.m3u8')),
+    );
+    expect(records.filter((record) => record.category !== 'stream')).toEqual([]);
+    expect((await mg.tabState(tabId)).segmentCount).toBeGreaterThanOrEqual(9);
+
+    const master = records.find((record) => record.url.endsWith('/hls-named/master.m3u8'));
+    if (!master) throw new Error('missing master playlist');
+    await mg.send({ type: 'stream/analyze', tabId, mediaId: master.id });
+    await mg.waitForRecords(tabId, (items) => items.length === 1);
+    await mg.download([master]);
+    const [job] = await mg.waitForJobs(
+      (jobs) => jobs[0]?.state === 'completed' || jobs[0]?.state === 'failed',
+      30_000,
+    );
+    expect(job).toMatchObject({ state: 'completed', error: null });
+    expect(job?.stream?.outputs.map((output) => output.role)).toEqual(['muxed']);
+  });
+});
+
+test.describe('redirected files', () => {
+  test('lists a file under the address of the page, not of the server it leads to', async ({
+    mg,
+  }) => {
+    const page = await mg.openPage('/empty.html');
+    const tabId = await mg.tabId(page);
+    await page.evaluate(async () => {
+      const video = document.createElement('video');
+      video.src = '/redirect/served/f00d?file=media/video/sample.mp4&type=video/mp4';
+      document.body.append(video);
+      await new Promise((done) => video.addEventListener('loadeddata', done, { once: true }));
+    });
+    const records = await mg.waitForRecords(tabId, (items) =>
+      items.some((record) => record.size != null && record.width != null),
+    );
+    expect(records).toHaveLength(1);
+    expect(records[0]?.url).toContain('/redirect/');
+    await mg.download(records);
+    const [job] = await mg.waitForJobs((jobs) => jobs[0]?.state === 'completed', 30_000);
+    expect(sha256(await savedFile(job?.finalPath ?? ''))).toBe(
+      sha256(fixtureFile('media/video/sample.mp4')),
+    );
+  });
+});
+
 test.describe('toolbar-only access on a busy page', () => {
   test.use({ build: 'standard' });
 

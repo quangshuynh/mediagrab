@@ -35,6 +35,13 @@ describe('sanitizeSegment', () => {
     expect(result.endsWith('.mp4')).toBe(true);
   });
 
+  it('never cuts an emoji in half', () => {
+    const name = sanitizeSegment(`${'a'.repeat(115)}${'\u{1F600}'.repeat(20)}.mp4`);
+    expect(name.isWellFormed()).toBe(true);
+    expect(name).toMatch(/\.mp4$/);
+    expect(name.length).toBeLessThanOrEqual(120);
+  });
+
   it('keeps Unicode letters and normalises them to NFC', () => {
     expect(sanitizeSegment('re\u0301sume\u0301.mp4')).toBe('r\u00e9sum\u00e9.mp4');
   });
@@ -79,8 +86,16 @@ describe('finalizeFilename', () => {
     expect(finalizeFilename('render', null)).toBe('render');
   });
 
-  it('accepts a different but genuine media extension of the name', () => {
+  it('accepts another extension of the same format', () => {
     expect(finalizeFilename('song.m4a', 'mp4')).toBe('song.m4a');
+    expect(finalizeFilename('photo.JPEG', 'jpg')).toBe('photo.JPEG');
+    expect(finalizeFilename('clip.m2ts', 'ts')).toBe('clip.m2ts');
+  });
+
+  it('appends the real extension to that of another media format', () => {
+    // Many sites serve photo.jpg.webp, which a template without {extension} calls photo.jpg.
+    expect(finalizeFilename('photo.jpg', 'webp')).toBe('photo.jpg.webp');
+    expect(finalizeFilename('clip.mp4', 'png')).toBe('clip.mp4.png');
   });
 });
 

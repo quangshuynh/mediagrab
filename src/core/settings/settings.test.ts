@@ -3,8 +3,10 @@ import {
   DEFAULT_SETTINGS,
   domainMatches,
   isAutoDetectionAllowed,
+  isSiteExcluded,
   migrateSettings,
   normalizeDomainEntry,
+  parseDomainList,
   SETTINGS_SCHEMA_VERSION,
   settingsFromImport,
 } from './settings';
@@ -91,10 +93,35 @@ describe('domain rules', () => {
     ['media.example.co.uk', 'media.example.co.uk'],
     ['*.example.com', 'example.com'],
     ['localhost', 'localhost'],
+    ['localhost:8080/page', 'localhost'],
+    // As the browser writes them in addresses.
+    ['bücher.example', 'xn--bcher-kva.example'],
+    ['https://www.BÜCHER.example/a?b#c', 'xn--bcher-kva.example'],
+    ['例え.テスト', 'xn--r8jz45g.xn--zckzah'],
+    ['my_media.example.com', 'my_media.example.com'],
+    ['example.com.', 'example.com'],
+    ['user@example.com', 'example.com'],
     ['bad domain', null],
+    ['exa(mple).com', null],
+    ['a..b', null],
+    ['https://', null],
     ['', null],
   ])('normalizeDomainEntry(%s) -> %s', (input, expected) => {
     expect(normalizeDomainEntry(input)).toBe(expected);
+  });
+
+  it('applies to sites with international names', () => {
+    const settings = migrateSettings({ detection: { blocklist: ['bücher.example'] } });
+    expect(isSiteExcluded('https://www.bücher.example/a', settings)).toBe(true);
+    expect(isSiteExcluded('https://buecher.example/a', settings)).toBe(false);
+  });
+
+  it('says which entries of a list are not sites', () => {
+    expect(parseDomainList('example.com, https://www.Example.com/a\nnot_a_site!\n\n(b)')).toEqual({
+      domains: ['example.com'],
+      invalid: ['not_a_site!', '(b)'],
+    });
+    expect(parseDomainList(' \n')).toEqual({ domains: [], invalid: [] });
   });
 
   it('matches a domain and its subdomains only', () => {

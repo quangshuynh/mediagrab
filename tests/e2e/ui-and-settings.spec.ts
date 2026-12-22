@@ -17,6 +17,8 @@ function lookOf(control: Locator): Promise<Look> {
       willReadFrequently: true,
     });
     if (!context) throw new Error('No canvas to paint on');
+    // Until the next frame, a change of colour that has just begun still shows the old one.
+    for (const animation of element.getAnimations()) animation.finish();
     // The backgrounds from the page down to the control, so see-through colours mix as on screen.
     const layers: string[] = [];
     for (let node: Element | null = element; node; node = node.parentElement) {
@@ -67,11 +69,11 @@ test.describe('popup', () => {
     const list = popup.getByRole('list', { name: 'Detected media' });
     await expect(list.getByRole('listitem')).toHaveCount(8);
 
-    await popup.getByRole('tab', { name: /Subtitles/ }).click();
+    await popup.getByRole('button', { name: /^Subtitles/ }).click();
     await expect(list.getByRole('listitem')).toHaveCount(4);
     await expect(list.getByText('English')).toBeVisible();
 
-    await popup.getByRole('tab', { name: /All/ }).click();
+    await popup.getByRole('button', { name: /^All/ }).click();
     await popup.getByRole('searchbox', { name: 'Search media' }).fill('matroska');
     await expect(list.getByRole('listitem')).toHaveCount(1);
     await expect(list.getByText('Matroska (MKV)')).toBeVisible();
@@ -154,10 +156,10 @@ test.describe('settings', () => {
 
   test('marks the control under the pointer, in the light and the dark theme', async ({ mg }) => {
     const settings = await mg.extensionPage('manager.html#settings');
-    // Colours change at once instead of fading in, so each look can be read straight away.
+    // Colours change with the next frame instead of fading in.
     await settings.emulateMedia({ reducedMotion: 'reduce' });
     // Shows a button that deletes and a quiet one beside it.
-    await settings.getByRole('button', { name: 'Clear', exact: true }).first().click();
+    await settings.getByRole('button', { name: 'Clear detected media' }).click();
     const switchThatIsOff = settings.getByRole('switch', { name: 'Show likely advertisements' });
     const controls: Array<{
       name: string;
@@ -221,7 +223,7 @@ test.describe('settings', () => {
       },
       {
         name: 'a button that deletes',
-        control: settings.getByRole('button', { name: 'Clear detected media' }),
+        control: settings.getByRole('button', { name: 'Forget detected media' }),
         clickable: true,
       },
       {
@@ -265,6 +267,32 @@ test.describe('settings', () => {
     await expect(popup.getByRole('heading', { name: 'This site is excluded' })).toBeVisible();
     const tabId = await mg.tabId(page);
     expect((await mg.tabState(tabId)).records).toEqual([]);
+  });
+
+  test('excludes sites with international names, and says which entries are no sites', async ({
+    mg,
+  }) => {
+    const settings = await mg.extensionPage('manager.html#settings');
+    const excluded = settings.getByRole('textbox', { name: 'Never scan these sites' });
+    await excluded.fill('Bücher.test\nbad!entry');
+    await excluded.blur();
+    await expect(settings.getByRole('alert')).toContainText('bad!entry');
+    await expect(excluded).toHaveValue('xn--bcher-kva.test');
+    await expect
+      .poll(() => mg.worker.evaluate(() => chrome.scripting.getRegisteredContentScripts()))
+      .toEqual([
+        expect.objectContaining({
+          excludeMatches: ['*://*.xn--bcher-kva.test/*', '*://xn--bcher-kva.test/*'],
+        }),
+      ]);
+    const page = await mg.openPage('http://bücher.test:4173/video.html');
+    await mg.triggerAction(page);
+    const popup = await mg.popupFor(page);
+    await expect(popup.getByRole('heading', { name: 'This site is excluded' })).toBeVisible();
+
+    await excluded.fill('other.test');
+    await excluded.blur();
+    await expect(settings.getByRole('alert')).toHaveCount(0);
   });
 
   test('turning automatic detection off stops background scanning', async ({ mg }) => {
@@ -337,7 +365,7 @@ test.describe('creator workflow and data controls', () => {
 
     const settings = await mg.extensionPage('manager.html#settings');
     await settings.getByRole('button', { name: 'Clear all data' }).click();
-    await settings.getByRole('button', { name: 'Clear all data' }).click();
+    await settings.getByRole('button', { name: 'Delete all data' }).click();
     await expect(settings.getByText('Done')).toBeVisible();
 
     expect((await mg.send<{ records: unknown[] }>({ type: 'library/list' })).records).toEqual([]);

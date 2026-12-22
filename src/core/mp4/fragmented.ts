@@ -1,6 +1,12 @@
 import { findBox, readBoxes, readI32, readU32, readU64, type Bytes } from './bytes';
 import type { Mp4Sample, Mp4TrackDescription, Mp4TrackKind } from './muxer';
-import { RemuxError, type ChunkSource, type SampleChunk, type SourceTrack } from './source';
+import {
+  MAX_GAP_SECONDS,
+  RemuxError,
+  type ChunkSource,
+  type SampleChunk,
+  type SourceTrack,
+} from './source';
 
 /**
  * Reads the samples of a fragmented MP4 stream (initialisation segment then
@@ -13,6 +19,12 @@ import { RemuxError, type ChunkSource, type SampleChunk, type SourceTrack } from
  * Timing follows the initialisation segment's edit list, if any: a leading
  * empty edit delays the track and the first media time skips reordering
  * delay or encoder priming, as a player would present them.
+ *
+ * Every fragment states when it starts (`tfdt`). Where that differs from the end
+ * of the fragment before, as after a missing segment, the last sample is held
+ * longer or cut short, so that separate tracks stay in step. Timeline breaks (HLS
+ * discontinuities, given as byte offsets, or implausible jumps) do not turn
+ * into gaps: the track simply continues.
  */
 
 const NON_SYNC_SAMPLE = 0x00010000;
@@ -31,8 +43,12 @@ interface TrackInfo {
   defaults: { descriptionIndex: number; duration: number; size: number; flags: number };
   index: number | null;
   first: { decode: number; compositionOffset: number } | null;
-  /** Ticks of samples read so far. */
+  /** Ticks of samples read so far, gaps between fragments included. */
   decoded: number;
+  /** Decode time that `decoded` counts from; moves when a new timeline starts. */
+  anchor: number;
+  lastDuration: number;
+  breakPending: boolean;
 }
 
 function ascii(bytes: Uint8Array, start: number): string {
@@ -46,6 +62,10 @@ function fullBoxVersion(bytes: Uint8Array, payload: number): number {
 export interface FragmentedSourceOptions {
   /** Byte offsets where each downloaded segment starts, for fragments that use absolute data offsets. */
   segmentStarts?: readonly number[];
+  /** Byte offsets where a new timeline starts (HLS discontinuities). */
+  breaks?: readonly number[];
+  /** Time on the media's own clock, in seconds, at which the presentation starts (DASH). */
+  timeOffset?: number;
   /** Kinds of track to read; others are left out (another file supplies them). */
   kinds?: readonly Mp4TrackKind[];
 }
@@ -59,6 +79,9 @@ export class FragmentedSource implements ChunkSource {
   private movieTimescale = 1000;
   private readonly queue: SampleChunk[] = [];
   private readonly segmentStarts: number[];
+  private readonly breaks: number[];
+  private nextBreak = 0;
+  private readonly timeOffset: number;
   private readonly kinds: ReadonlySet<Mp4TrackKind>;
 
   constructor(
@@ -66,6 +89,8 @@ export class FragmentedSource implements ChunkSource {
     options: FragmentedSourceOptions = {},
   ) {
     this.segmentStarts = [...(options.segmentStarts ?? [])].sort((a, b) => a - b);
+    this.breaks = [...(options.breaks ?? [])].filter((offset) => offset > 0).sort((a, b) => a - b);
+    this.timeOffset = options.timeOffset ?? 0;
     this.kinds = new Set(options.kinds ?? ['video', 'audio']);
   }
 
@@ -77,17 +102,26 @@ export class FragmentedSource implements ChunkSource {
   describe(track: number): Mp4TrackDescription {
     const info = [...(this.info?.values() ?? [])].find((entry) => entry.index === track);
     if (!info?.first) throw new Error(`Unknown track ${track}.`);
+    let zero = this.presentationStart(info);
+    // An offset beyond the end of the media is a mistake: nothing would be left to play.
+    if (zero >= info.first.decode + info.decoded) zero -= this.timeOffset * info.timescale;
     const firstPresented = Math.max(
       info.editMediaTime,
+      zero,
       info.first.decode + info.first.compositionOffset,
     );
     return {
       sampleDescription: info.sampleDescription,
       width: info.width,
       height: info.height,
-      start: info.delay + (firstPresented - info.editMediaTime) / info.timescale,
+      start: (firstPresented - zero) / info.timescale,
       mediaTime: firstPresented - info.first.decode,
     };
+  }
+
+  /** The media time that is presented at time zero of the source clock. */
+  private presentationStart(track: TrackInfo): number {
+    return track.editMediaTime + (this.timeOffset - track.delay) * track.timescale;
   }
 
   private async bytes(start: number, end: number): Promise<Bytes> {
@@ -109,6 +143,10 @@ export class FragmentedSource implements ChunkSource {
     }
     if (this.position + 8 > this.blob.size) {
       throw new RemuxError('The stream data ends in the middle of a box.', 'invalid');
+    }
+    while ((this.breaks[this.nextBreak] ?? Infinity) <= this.position) {
+      this.nextBreak += 1;
+      for (const track of this.info?.values() ?? []) track.breakPending = true;
     }
     const head = await this.bytes(this.position, Math.min(this.position + 16, this.blob.size));
     let size = readU32(head, 0);
@@ -203,6 +241,9 @@ export class FragmentedSource implements ChunkSource {
         index: null,
         first: null,
         decoded: 0,
+        anchor: 0,
+        lastDuration: 0,
+        breakPending: false,
       });
     }
     if (info.size === 0) throw new RemuxError('The stream has no audio or video track.');
@@ -248,6 +289,23 @@ export class FragmentedSource implements ChunkSource {
       throw new RemuxError('A fragment uses absolute data offsets, which cannot be resolved.');
     }
     return start;
+  }
+
+  /**
+   * Ticks between the end of a track's samples so far and a fragment that
+   * starts at `decodeTime`; none where a new timeline starts.
+   */
+  private gapBefore(track: TrackInfo, decodeTime: number): number {
+    const gap = decodeTime - (track.anchor + track.decoded);
+    if (
+      track.breakPending ||
+      gap <= -track.lastDuration ||
+      gap > MAX_GAP_SECONDS * track.timescale
+    ) {
+      track.anchor += gap;
+      return 0;
+    }
+    return gap;
   }
 
   private async fragment(moofStart: number, moof: Bytes): Promise<void> {
@@ -301,7 +359,7 @@ export class FragmentedSource implements ChunkSource {
       }
 
       const tfdt = findBox(moof, ['tfdt'], traf.payload, traf.end);
-      const decodeTime = tfdt
+      let decodeTime = tfdt
         ? fullBoxVersion(moof, tfdt.payload) === 1
           ? readU64(moof, tfdt.payload + 4)
           : readU32(moof, tfdt.payload + 4)
@@ -356,6 +414,7 @@ export class FragmentedSource implements ChunkSource {
             compositionOffset = version === 0 ? readU32(moof, position) : readI32(moof, position);
             position += 4;
           }
+          sampleDuration = Math.max(1, sampleDuration);
           samples.push({
             duration: sampleDuration,
             size,
@@ -370,25 +429,33 @@ export class FragmentedSource implements ChunkSource {
         if (dataStart < 0 || cursor > this.blob.size) {
           throw new RemuxError('A fragment points outside the stream data.', 'invalid');
         }
+        let gap = 0;
         if (!track.first) {
+          track.anchor = decodeTime ?? 0;
           track.first = {
-            decode: decodeTime ?? 0,
+            decode: track.anchor,
             compositionOffset: samples[0]?.compositionOffset ?? 0,
           };
+        } else if (decodeTime != null) {
+          gap = this.gapBefore(track, decodeTime);
+          track.decoded += gap;
         }
+        track.breakPending = false;
+        decodeTime = null; // The other runs of a fragment follow the first one.
         if (track.index == null) {
           track.index = this.tracks.length;
           this.tracks.push({ kind: track.kind, timescale: track.timescale });
         }
         const time =
-          track.delay +
-          (track.first.decode + track.decoded - track.editMediaTime) / track.timescale;
+          (track.first.decode + track.decoded - this.presentationStart(track)) / track.timescale;
         track.decoded += duration;
+        track.lastDuration = samples.at(-1)?.duration ?? 0;
         this.queue.push({
           track: track.index,
           samples,
           data: await this.bytes(dataStart, cursor),
           time,
+          gap,
         });
       }
       previousEnd = cursor;

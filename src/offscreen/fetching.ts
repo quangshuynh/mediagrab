@@ -1,14 +1,10 @@
 import { StreamError } from '../core/streaming/hls';
 import type { SegmentRef } from '../core/streaming/plan';
 
-const MAX_MANIFEST_BYTES = 16 * 1024 * 1024;
+const MAX_TEXT_BYTES = 16 * 1024 * 1024;
 const SEGMENT_ATTEMPTS = 3;
-const REQUEST_TIMEOUT_MS = 30_000;
-
-function withTimeout(signal: AbortSignal | undefined): AbortSignal {
-  const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
-  return signal ? AbortSignal.any([signal, timeout]) : timeout;
-}
+/** A server may be as slow as it is, but not silent for longer than this. */
+export const IDLE_TIMEOUT_MS = 30_000;
 
 function httpError(status: number, what: string): StreamError {
   const retryable = status >= 500 || status === 408 || status === 429;
@@ -24,9 +20,6 @@ function httpError(status: number, what: string): StreamError {
 
 function networkError(error: unknown, what: string): StreamError {
   if (error instanceof StreamError) return error;
-  if (error instanceof DOMException && error.name === 'TimeoutError') {
-    return new StreamError(`Timed out while loading ${what}.`, 'network');
-  }
   if (error instanceof DOMException && error.name === 'AbortError') {
     return new StreamError('Cancelled.', 'invalid');
   }
@@ -43,7 +36,8 @@ function networkError(error: unknown, what: string): StreamError {
  * when MediaGrab has no access to the CDN's site. Such a request fails before
  * reaching the server; it is repeated without cookies, and later requests to
  * that origin go without them straight away. This sends less, never more,
- * than the first attempt.
+ * than the first attempt. Where cookies worked before, a failure is taken for
+ * what it is: a broken connection.
  */
 const credentialsByOrigin = new Map<string, RequestCredentials>();
 
@@ -57,9 +51,12 @@ function originKey(url: string): string {
 
 export async function request(url: string, init: RequestInit = {}): Promise<Response> {
   const origin = originKey(url);
-  const credentials = credentialsByOrigin.get(origin) ?? 'include';
+  const known = credentialsByOrigin.get(origin);
+  const credentials = known ?? 'include';
   try {
-    return await fetch(url, { ...init, credentials });
+    const response = await fetch(url, { ...init, credentials });
+    credentialsByOrigin.set(origin, credentials);
+    return response;
   } catch (error) {
     // fetch rejects with a TypeError for network and CORS failures; timeouts and
     // cancellations are DOMExceptions and are not repeated.
@@ -67,9 +64,86 @@ export async function request(url: string, init: RequestInit = {}): Promise<Resp
       throw error;
     }
     const response = await fetch(url, { ...init, credentials: 'omit' });
-    credentialsByOrigin.set(origin, 'omit');
+    if (known === 'include' && !response.ok) throw error;
+    credentialsByOrigin.set(origin, known ?? 'omit');
     return response;
   }
+}
+
+/** One request. It fails when the server falls silent, however long the whole transfer takes. */
+class Connection {
+  private readonly controller = new AbortController();
+  private readonly signal: AbortSignal;
+
+  constructor(
+    private readonly what: string,
+    signal?: AbortSignal,
+  ) {
+    this.signal = signal
+      ? AbortSignal.any([signal, this.controller.signal])
+      : this.controller.signal;
+  }
+
+  async open(url: string, range: string | null = null): Promise<Response> {
+    const headers = range ? { headers: { Range: range } } : {};
+    const response = await this.answer(request(url, { signal: this.signal, ...headers }));
+    if (!response.ok) throw httpError(response.status, this.what);
+    return response;
+  }
+
+  async *read(response: Response): AsyncGenerator<Uint8Array<ArrayBuffer>, void> {
+    const reader = response.body?.getReader();
+    if (!reader) return;
+    try {
+      for (;;) {
+        const { done, value } = await this.answer(reader.read()).catch((error: unknown) => {
+          if (error instanceof StreamError) throw error;
+          throw new StreamError(`The connection broke while loading ${this.what}.`, 'network');
+        });
+        if (done) return;
+        yield value;
+      }
+    } finally {
+      void reader.cancel().catch(() => undefined);
+    }
+  }
+
+  close(): void {
+    this.controller.abort();
+  }
+
+  /** Waits for the server's next sign of life. */
+  private async answer<T>(next: Promise<T>): Promise<T> {
+    let silent = false;
+    const timer = setTimeout(() => {
+      silent = true;
+      this.controller.abort();
+    }, IDLE_TIMEOUT_MS);
+    try {
+      return await next;
+    } catch (error) {
+      if (silent) throw new StreamError(`Timed out while loading ${this.what}.`, 'network');
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+}
+
+/** Reads text of a limited length, whatever length the server announces. */
+async function readText(
+  chunks: AsyncIterable<Uint8Array<ArrayBuffer>>,
+  tooLarge: string,
+): Promise<string> {
+  const decoder = new TextDecoder();
+  let text = '';
+  let bytes = 0;
+  for await (const chunk of chunks) {
+    bytes += chunk.byteLength;
+    if (bytes > MAX_TEXT_BYTES) throw new StreamError(tooLarge);
+    text += decoder.decode(chunk, { stream: true });
+  }
+  return text + decoder.decode();
 }
 
 /** Fetches a manifest as text. Returns the final URL (after redirects) for resolving relative URIs. */
@@ -77,64 +151,103 @@ export async function fetchManifest(
   url: string,
   signal?: AbortSignal,
 ): Promise<{ text: string; url: string }> {
-  let response: Response;
+  const connection = new Connection('the manifest', signal);
   try {
-    response = await request(url, { signal: withTimeout(signal) });
+    const response = await connection.open(url);
+    const text = await readText(connection.read(response), 'The manifest is too large.');
+    return { text, url: response.url || url };
   } catch (error) {
     throw networkError(error, 'the manifest');
+  } finally {
+    connection.close();
   }
-  if (!response.ok) throw httpError(response.status, 'the manifest');
-  const length = Number(response.headers.get('content-length') ?? 0);
-  if (length > MAX_MANIFEST_BYTES) throw new StreamError('The manifest is too large.');
-  const text = await response.text();
-  if (text.length > MAX_MANIFEST_BYTES) throw new StreamError('The manifest is too large.');
-  return { text, url: response.url || url };
 }
 
 function wait(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(resolve, ms);
-    signal.addEventListener(
-      'abort',
-      () => {
-        clearTimeout(timer);
-        reject(new StreamError('Cancelled.'));
-      },
-      { once: true },
-    );
+    const stop = () => {
+      clearTimeout(timer);
+      reject(new StreamError('Cancelled.'));
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', stop);
+      resolve();
+    }, ms);
+    signal.addEventListener('abort', stop, { once: true });
   });
 }
 
-/** Fetches one segment (or byte range), retrying transient failures with backoff. */
-export async function fetchSegment(
+/** Where the body of an answer to a request for the bytes from `from` on really starts. */
+function bodyStart(response: Response, from: number): number {
+  // Without support for ranges a server sends the whole file.
+  if (response.status !== 206) return 0;
+  // Other sites' servers may not let extensions read this header.
+  const stated = /^bytes (\d+)-/.exec(response.headers.get('content-range') ?? '')?.[1];
+  return stated == null ? from : Number(stated);
+}
+
+/**
+ * Fetches a segment, or its byte range, piece by piece, so that it can be as
+ * large as a whole film. When the connection breaks or falls silent, it goes
+ * on where it stopped; it gives up only if several attempts in a row bring no
+ * data. `onSize` receives the size of a whole file if the server states it.
+ */
+export async function* segmentChunks(
   ref: SegmentRef,
   signal: AbortSignal,
-): Promise<Uint8Array<ArrayBuffer>> {
-  for (let attempt = 1; ; attempt++) {
+  onSize?: (bytes: number) => void,
+): AsyncGenerator<Uint8Array<ArrayBuffer>, void> {
+  const first = ref.byteRange?.offset ?? 0;
+  const wanted = ref.byteRange?.length ?? Infinity;
+  const last = ref.byteRange ? String(first + wanted - 1) : '';
+  let size: number | null = null;
+  let version: string | null = null;
+  let received = 0;
+  let failures = 0;
+  while (received < wanted) {
+    const before = received;
+    const from = first + received;
+    const connection = new Connection('a segment', signal);
     try {
-      const range = ref.byteRange;
-      const response = await request(ref.url, {
-        signal: withTimeout(signal),
-        ...(range
-          ? { headers: { Range: `bytes=${range.offset}-${range.offset + range.length - 1}` } }
-          : {}),
-      });
-      if (!response.ok) throw httpError(response.status, 'a segment');
-      let bytes = new Uint8Array(await response.arrayBuffer());
-      if (range && response.status === 200) {
-        // The server ignored the Range header and sent the whole resource.
-        bytes = bytes.slice(range.offset, range.offset + range.length);
+      const response = await connection.open(
+        ref.url,
+        from > 0 || ref.byteRange ? `bytes=${from}-${last}` : null,
+      );
+      const current = response.headers.get('last-modified') ?? response.headers.get('etag');
+      if (received > 0 && version && current && current !== version) {
+        throw new StreamError('The file changed on the server during the download.', 'network');
       }
-      return bytes;
+      version ??= current;
+      if (from === 0 && !ref.byteRange) {
+        size = Number(response.headers.get('content-length')) || null;
+        if (size != null) onSize?.(size);
+      }
+      let skip = from - bodyStart(response, from);
+      if (skip < 0) throw new StreamError('The server sent the wrong part of a file.');
+      for await (const chunk of connection.read(response)) {
+        const start = Math.min(skip, chunk.byteLength);
+        skip -= start;
+        const part = chunk.subarray(start, start + Math.min(chunk.byteLength, wanted - received));
+        if (part.byteLength === 0) continue;
+        received += part.byteLength;
+        yield part;
+        if (received >= wanted) return;
+      }
+      return;
     } catch (error) {
+      if (signal.aborted) throw new StreamError('Cancelled.');
+      if (received === size) return; // It broke after the last byte.
       const failure = networkError(error, 'a segment');
-      if (signal.aborted || failure.code !== 'network' || attempt >= SEGMENT_ATTEMPTS)
-        throw failure;
-      await wait(500 * 2 ** (attempt - 1), signal);
+      failures = received > before ? 1 : failures + 1;
+      if (failure.code !== 'network' || failures >= SEGMENT_ATTEMPTS) throw failure;
+      await wait(500 * 2 ** (failures - 1), signal);
+    } finally {
+      connection.close();
     }
   }
 }
 
-export async function fetchSegmentText(ref: SegmentRef, signal: AbortSignal): Promise<string> {
-  return new TextDecoder().decode(await fetchSegment(ref, signal));
+/** Fetches a short segment of text, such as subtitles. */
+export function fetchSegmentText(ref: SegmentRef, signal: AbortSignal): Promise<string> {
+  return readText(segmentChunks(ref, signal), 'A subtitle segment is too large.');
 }

@@ -1,7 +1,8 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { createJob, transition } from '../core/download/state';
-import { JobStatus } from './media';
+import type { StreamJobInfo } from '../core/download/types';
+import { jobPercent, JobStatus } from './media';
 
 const queued = createJob({
   id: 'job-1',
@@ -29,5 +30,69 @@ describe('JobStatus', () => {
     expect(html).toContain('Starting');
     expect(html).not.toContain('aria-valuenow');
     expect(html).toContain('animate-pulse');
+  });
+});
+
+const MB = 1024 * 1024;
+
+describe('progress of a stream', () => {
+  const downloading = transition(
+    transition(queued, { type: 'start' }, 10),
+    { type: 'started' },
+    20,
+  );
+  const streaming = (
+    stream: Partial<StreamJobInfo>,
+    [bytesReceived, totalBytes]: [number, number | null],
+  ) => ({
+    ...downloading,
+    kind: 'stream' as const,
+    bytesReceived,
+    totalBytes,
+    stream: {
+      protocol: 'dash' as const,
+      manifestUrl: 'https://cdn.example.com/manifest.mpd',
+      videoUri: 'v',
+      audioUri: 'a',
+      subtitleUri: null,
+      segmentsDone: 0,
+      segmentsTotal: 2,
+      phase: 'fetching' as const,
+      outputs: [],
+      ...stream,
+    },
+  });
+
+  it('follows the bytes when a track is one large file', () => {
+    const job = streaming({ segmentsDone: 0, segmentsTotal: 2 }, [30 * MB, 100 * MB]);
+    expect(jobPercent(job)).toBe(30);
+    expect(renderToStaticMarkup(<JobStatus job={job} />)).toContain('30 MB of 100 MB');
+  });
+
+  it('counts segments when there are many, whose total size is only estimated', () => {
+    const job = streaming({ segmentsDone: 50, segmentsTotal: 200 }, [30_000_000, 100_000_000]);
+    expect(jobPercent(job)).toBe(25);
+    expect(renderToStaticMarkup(<JobStatus job={job} />)).toContain('Segment 50 of 200');
+  });
+
+  it('counts segments while no size is known', () => {
+    expect(jobPercent(streaming({ segmentsDone: 1, segmentsTotal: 4 }, [1000, null]))).toBe(25);
+  });
+
+  it('shows how far the MP4 file is, not that all segments are there', () => {
+    const job = streaming(
+      { segmentsDone: 200, segmentsTotal: 200, phase: 'converting' },
+      [40_000_000, 100_000_000],
+    );
+    expect(jobPercent(job)).toBe(40);
+  });
+
+  it('shows no number while the browser copies the finished file', () => {
+    const job = streaming(
+      { segmentsDone: 2, segmentsTotal: 2, phase: 'saving' },
+      [100_000_000, 90_000_000],
+    );
+    expect(jobPercent(job)).toBeNull();
+    expect(renderToStaticMarkup(<JobStatus job={job} />)).toContain('Saving file');
   });
 });

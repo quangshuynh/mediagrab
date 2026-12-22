@@ -34,6 +34,47 @@ export async function grantedOrigins(): Promise<string[]> {
   return all.origins ?? [];
 }
 
+/** Scheme, host and port of a match pattern for websites. */
+const WEBSITE_PATTERN = /^(\*|https?):\/\/(\*|\[[0-9a-f:.]+\]|(?:\*\.)?[^/*:]+)(?::(\*|\d+))?\//i;
+
+function patternCovers(pattern: string, url: URL): boolean {
+  if (pattern === '<all_urls>') return true;
+  const [, scheme, host, port] = WEBSITE_PATTERN.exec(pattern) ?? [];
+  if (!scheme || !host) return false;
+  if (scheme !== '*' && `${scheme}:` !== url.protocol) return false;
+  if (port && port !== '*' && port !== (url.port || (url.protocol === 'https:' ? '443' : '80'))) {
+    return false;
+  }
+  if (host === '*') return true;
+  if (!host.startsWith('*.')) return url.hostname === host;
+  const domain = host.slice(2);
+  return url.hostname === domain || url.hostname.endsWith(`.${domain}`);
+}
+
+/**
+ * The website access the user has granted, as last read from the browser. Lets
+ * the background decide at once about each detector that asks to watch a page.
+ */
+export class GrantedAccess {
+  private patterns: string[] = [];
+
+  async refresh(): Promise<void> {
+    this.patterns = await grantedOrigins();
+  }
+
+  /** The user allowed MediaGrab to read this page without a click. */
+  allows(address: string): boolean {
+    let url: URL;
+    try {
+      url = new URL(address);
+    } catch {
+      return false;
+    }
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
+    return this.patterns.some((pattern) => patternCovers(pattern, url));
+  }
+}
+
 export async function hasAllSitesAccess(): Promise<boolean> {
   return ext.permissions.contains({ origins: ALL_SITES_ORIGINS });
 }

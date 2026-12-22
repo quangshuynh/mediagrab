@@ -68,6 +68,8 @@ export interface ClassifiedMedia {
   player: PlayerDetails | null;
   /** The media element this came from, within its document. */
   elementKey: string | null;
+  /** Audio or video that a script of the page fetched, not a media element or a link. */
+  scripted: boolean;
 }
 
 export type ClassificationResult =
@@ -144,6 +146,11 @@ function isOfficialOnlyMedia(url: string): boolean {
  */
 export function playerKey(frameUrl: string | null, elementKey: string): string {
   return `player:${frameUrl ? canonicalKey(frameUrl) : 'top'}#${elementKey}`;
+}
+
+/** Identity of the player that a page embeds from this address. */
+export function embedKey(url: string): string {
+  return `player:embed:${canonicalKey(url)}`;
 }
 
 export function unsupported(code: UnsupportedInfo['code']): UnsupportedInfo {
@@ -250,7 +257,7 @@ function classifyPlayer(
   return {
     ...base,
     key: embed
-      ? `player:embed:${canonicalKey(candidate.url)}`
+      ? embedKey(candidate.url)
       : playerKey(candidate.frameUrl, candidate.elementKey ?? ''),
     category,
     capability: 'none',
@@ -331,6 +338,10 @@ function classifyHttp(candidate: MediaCandidate): ClassificationResult {
       category = 'video';
       container = extension;
     }
+    // Fragments are often served with the type of a whole file.
+    if (extensionInfo?.category === 'segment' && !extensionInfo.needsMimeConfirmation) {
+      category = 'segment';
+    }
     if (category === 'stream' && !protocol) supportedFormat = false;
   } else if (extensionInfo && extension) {
     if (extensionInfo.needsMimeConfirmation)
@@ -408,6 +419,7 @@ function classifyHttp(candidate: MediaCandidate): ClassificationResult {
     stream,
     live,
     confidence,
+    scripted: scriptFetched && (category === 'video' || category === 'audio'),
   };
 }
 
@@ -455,6 +467,7 @@ function baseResult(candidate: MediaCandidate, url: string): ClassifiedMedia {
     provider: providerFromMediaUrl(url),
     player: null,
     elementKey: candidate.elementKey,
+    scripted: false,
   };
 }
 
@@ -468,6 +481,15 @@ function safeMediaUrl(url: string | null): string | null {
   return scheme === 'http' || scheme === 'data-media' ? url : null;
 }
 
+/** A part of an address in plain characters. Malformed escapes leave it as it is. */
+function decodeSegment(segment: string): string {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+}
+
 function deriveFilename(
   dispositionName: string | null,
   url: string,
@@ -477,15 +499,12 @@ function deriveFilename(
   let name = cleanText(dispositionName, 180);
   if (!name) {
     try {
-      const path = new URL(url).pathname.split(';')[0] ?? '';
-      const segment = path.slice(path.lastIndexOf('/') + 1);
-      let decoded = segment;
-      try {
-        decoded = decodeURIComponent(segment);
-      } catch {
-        // Malformed escapes: keep the raw segment.
-      }
-      name = cleanText(decoded, 180);
+      const segments = (new URL(url).pathname.split(';')[0] ?? '').split('/').map(decodeSegment);
+      // An encoded path ("videos%2Flesson.mp4") names folders before the file.
+      const file = segments.at(-1)?.split(/[\\/]/).findLast(Boolean) ?? '';
+      // "lesson.ism/.m3u8" names only the folder.
+      const nameless = /^\.[^.]+$/.test(file);
+      name = cleanText(nameless ? `${segments.at(-2) || category}${file}` : file, 180);
     } catch {
       name = null;
     }

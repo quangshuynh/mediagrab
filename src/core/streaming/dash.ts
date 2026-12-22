@@ -40,6 +40,8 @@ interface DashRepresentation {
   baseUrl: string;
   protection: string[];
   segmentInfo: SegmentInfo;
+  /** Media time, in seconds, at which the presentation starts. */
+  timeOffset: number;
 }
 
 interface DashAdaptationSet {
@@ -175,6 +177,20 @@ function templateInfo(elements: Array<Element | null>): SegmentInfo | null {
   };
 }
 
+/** Media time, in seconds, at which the presentation starts, from outer to inner levels (inner wins). */
+function timeOffsetOf(elements: Element[]): number {
+  let offset = 0;
+  let timescale = 1;
+  for (const element of elements) {
+    for (const name of ['SegmentBase', 'SegmentList', 'SegmentTemplate']) {
+      const info = child(element, name);
+      offset = numberAttribute(info, 'presentationTimeOffset') ?? offset;
+      timescale = numberAttribute(info, 'timescale') ?? timescale;
+    }
+  }
+  return timescale > 0 ? offset / timescale : 0;
+}
+
 function listInfo(element: Element, base: string): SegmentInfo | null {
   const list = child(element, 'SegmentList');
   if (!list) return null;
@@ -185,14 +201,12 @@ function listInfo(element: Element, base: string): SegmentInfo | null {
       ? { offset: Number(match[1]), length: Number(match[2]) - Number(match[1]) + 1 }
       : null;
   };
+  const initUrl = initialization?.getAttribute('sourceURL') ?? '';
+  const initRange = range(initialization?.getAttribute('range') ?? null);
   return {
     kind: 'list',
-    init: initialization?.getAttribute('sourceURL')
-      ? {
-          url: resolve(initialization.getAttribute('sourceURL') ?? '', base),
-          byteRange: range(initialization.getAttribute('range')),
-        }
-      : null,
+    // Without a URL of its own, a range refers to the media file (the base URL).
+    init: initUrl || initRange ? { url: resolve(initUrl, base), byteRange: initRange } : null,
     segments: children(list, 'SegmentURL').map((segment) => ({
       url: resolve(segment.getAttribute('media') ?? '', base),
       byteRange: range(segment.getAttribute('mediaRange')),
@@ -268,6 +282,7 @@ export function parseDashManifest(xml: string, url: string): DashManifest {
                 baseUrl: representationBase,
                 protection: protectionOf(representation),
                 segmentInfo,
+                timeOffset: timeOffsetOf([periodElement, setElement, representation]),
               };
             },
           ),
@@ -415,7 +430,7 @@ export function planDashRepresentation(manifest: DashManifest, locator: string):
   const duration = period.duration ?? manifest.duration;
   const { container, extension } = containerFor(representation.mimeType, set.contentType);
   const info = representation.segmentInfo;
-  const base = representation.baseUrl;
+  const { baseUrl: base, timeOffset } = representation;
   const estimatedSize =
     representation.bandwidth != null && duration != null
       ? Math.round((representation.bandwidth * duration) / 8)
@@ -427,6 +442,7 @@ export function planDashRepresentation(manifest: DashManifest, locator: string):
       extension,
       init: null,
       segments: [{ url: base, byteRange: null }],
+      timeOffset,
       duration,
       estimatedSize,
     };
@@ -438,6 +454,7 @@ export function planDashRepresentation(manifest: DashManifest, locator: string):
       extension,
       init: info.init,
       segments: info.segments,
+      timeOffset,
       duration,
       estimatedSize,
     };
@@ -498,6 +515,7 @@ export function planDashRepresentation(manifest: DashManifest, locator: string):
       ? { url: resolve(fillTemplate(info.initialization, values), base), byteRange: null }
       : null,
     segments,
+    timeOffset,
     duration,
     estimatedSize,
   };

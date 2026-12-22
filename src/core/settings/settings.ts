@@ -107,19 +107,37 @@ export const DEFAULT_SETTINGS: Settings = {
   },
 };
 
-const DOMAIN_PATTERN =
-  /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
+/** A host name as it stands in an address, which may contain underscores. */
+const HOST_PATTERN = /^(?=.{1,253}$)[a-z0-9_-]{1,63}(?:\.[a-z0-9_-]{1,63})*$/;
 
 /** Normalises user input like "https://www.Example.com/path" to "example.com". */
 export function normalizeDomainEntry(value: string): string | null {
-  let domain = value.trim().toLowerCase();
-  if (!domain) return null;
-  domain = domain.replace(/^[a-z][a-z0-9+.-]*:\/\//, '').replace(/^\*\./, '');
-  domain = (domain.split(/[/?#]/)[0] ?? '')
-    .replace(/:\d+$/, '')
-    .replace(/^www\./, '')
-    .replace(/\.$/, '');
-  return DOMAIN_PATTERN.test(domain) ? domain : null;
+  const address = value
+    .trim()
+    .replace(/^[a-z][a-z0-9+.-]*:\/\//i, '')
+    .replace(/^\*\./, '');
+  let host: string;
+  try {
+    // Writes international names as addresses do: "xn--bcher-kva.example" for "bücher.example".
+    host = new URL(`http://${address}`).hostname;
+  } catch {
+    return null;
+  }
+  host = host.replace(/^www\./, '').replace(/\.$/, '');
+  return HOST_PATTERN.test(host) ? host : null;
+}
+
+/** Reads a list of sites as typed by the user, and says which entries are not sites. */
+export function parseDomainList(text: string): { domains: string[]; invalid: string[] } {
+  const domains = new Set<string>();
+  const invalid: string[] = [];
+  for (const entry of text.split(/[\s,;]+/)) {
+    if (!entry) continue;
+    const domain = normalizeDomainEntry(entry);
+    if (domain) domains.add(domain);
+    else invalid.push(entry);
+  }
+  return { domains: [...domains], invalid };
 }
 
 export function domainMatches(host: string, entry: string): boolean {

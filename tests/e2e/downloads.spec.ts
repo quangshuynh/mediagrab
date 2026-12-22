@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { Page } from '@playwright/test';
 import type { HistoryEntry } from '../../src/core/download/history';
+import type { DownloadJob } from '../../src/core/download/types';
 import type { InventoryItem } from '../../src/core/inventory/types';
 import {
   expect,
@@ -178,6 +179,39 @@ test.describe('downloads', () => {
     expect(listFiles(mg.downloadsDir).filter((file) => file.endsWith('.mkv'))).toEqual([]);
   });
 
+  test('says so when a server sends a web page instead of the video', async ({ mg }) => {
+    const page = await mg.openPage('/downloads.html');
+    const tabId = await mg.tabId(page);
+    // As a site does for a link that has expired, or after the user was signed out.
+    await page.evaluate(() => {
+      const link = document.createElement('a');
+      link.href = '/served/expired-lesson.mp4?file=index.html&type=text%2Fhtml';
+      link.textContent = 'Lesson 4';
+      document.body.append(link);
+    });
+    const records = await mg.waitForRecords(tabId, (items) =>
+      items.some((record) => record.title === 'Lesson 4'),
+    );
+    await mg.download(records.filter((record) => record.title === 'Lesson 4'));
+    const [job] = await mg.waitForJobs((jobs) => jobs[0]?.state === 'failed');
+    expect(job?.error).toContain('web page');
+    expect(job?.attempts).toBe(1);
+    expect(listFiles(mg.downloadsDir)).toEqual([]);
+  });
+
+  test('keeps a short sound although the server calls it a web page', async ({ mg }) => {
+    const page = await mg.openPage('/downloads.html');
+    const address = '/served/bell.mp3?file=media/audio/tone.mp3&type=text%2Fhtml';
+    await addLink(page, address, 'Bell');
+    const records = await mg.waitForRecords(await mg.tabId(page), (items) =>
+      items.some((record) => record.title === 'Bell'),
+    );
+    await mg.download(records.filter((record) => record.title === 'Bell'));
+    const [job] = await mg.waitForJobs((jobs) => jobs[0]?.state === 'completed');
+    const saved = await savedFile(job?.finalPath ?? '');
+    expect(sha256(saved)).toBe(sha256(fixtureFile('media/audio/tone.mp3')));
+  });
+
   test('downloads a batch while respecting the concurrency limit', async ({ mg }) => {
     await mg.updateSettings({ downloads: { maxConcurrent: 1 } });
     const page = await mg.openPage('/downloads.html');
@@ -267,6 +301,62 @@ test.describe('downloads', () => {
     expect(listFiles(mg.downloadsDir).some((file) => file.includes('cancel-'))).toBe(false);
   });
 
+  test('keeps a slow server from holding up others, and cancels it cleanly', async ({ mg }) => {
+    const page = await mg.openPage('/downloads.html');
+    const stamp = Date.now();
+    // Both links show the file's name, which must not end up twice in the saved name.
+    const [slowName, quickName] = [`slow-${stamp}.mp4`, `quick-${stamp}.mp4`];
+    await addLink(page, `/generated/${slowName}?bytes=4194304&rate=1048576&wait=6000`, slowName);
+    await addLink(page, `/generated/${quickName}?bytes=65536`, quickName);
+    const records = await mg.waitForRecords(
+      await mg.tabId(page),
+      (items) => items.filter((record) => record.url.includes(`-${stamp}.mp4`)).length === 2,
+    );
+    const slow = records.find((record) => record.url.includes('slow-'));
+    const quick = records.find((record) => record.url.includes('quick-'));
+    if (!slow || !quick) throw new Error('missing generated links');
+    const [slowJob] = await mg.download([slow]);
+    const [quickJob] = await mg.download([quick]);
+    const stateOf = (jobs: DownloadJob[], job: DownloadJob | undefined) =>
+      jobs.find((entry) => entry.id === job?.id)?.state;
+    const jobs = await mg.waitForJobs((all) => stateOf(all, quickJob) === 'completed');
+    expect(stateOf(jobs, slowJob)).toBe('starting');
+    const saved = jobs.find((job) => job.id === quickJob?.id)?.finalPath ?? '';
+    expect(sha256(await savedFile(saved))).toBe(sha256(generatedBytes(65536)));
+    expect(saved.endsWith(join('127.0.0.1', quickName))).toBe(true);
+
+    await mg.send({ type: 'download/action', jobId: slowJob?.id, action: 'cancel' });
+    expect(stateOf(await mg.jobs(), slowJob)).toBe('cancelled');
+    // The server answers only now; the browser must not go on with the download.
+    await page.waitForTimeout(7000);
+    const known = await mg.worker.evaluate(() => chrome.downloads.search({}));
+    expect(known.filter((item) => item.url.includes(slowName))).toEqual([]);
+    expect(listFiles(mg.downloadsDir).filter((file) => file.includes('slow-'))).toEqual([]);
+  });
+
+  test('leaves no partial file when cancelled between two attempts', async ({ mg }) => {
+    const page = await mg.openPage('/downloads.html');
+    const name = `broken-${Date.now()}.mp4`;
+    // Every connection breaks off early: the browser gives up, and MediaGrab tries again.
+    await addLink(page, `/generated/${name}?bytes=8388608&cut=131072`, 'Broken');
+    const records = await mg.waitForRecords(await mg.tabId(page), (items) =>
+      items.some((record) => record.url.includes(name)),
+    );
+    const [job] = await mg.download(records.filter((record) => record.url.includes(name)));
+    await mg.waitForJobs(([current]) => current?.state === 'queued' && current.error != null);
+    const partial = () => listFiles(mg.downloadsDir).filter((file) => !file.endsWith('.txt'));
+    expect(partial()).toHaveLength(1);
+    await mg.send({ type: 'download/action', jobId: job?.id, action: 'cancel' });
+    await until(
+      () => Promise.resolve(partial()),
+      (files) => files.length === 0,
+      {
+        what: 'the partial file to be deleted',
+      },
+    );
+    expect((await mg.jobs())[0]?.state).toBe('cancelled');
+  });
+
   test('keeps both files when the same name is downloaded twice', async ({ mg }) => {
     const page = await mg.openPage('/audio.html');
     const tabId = await mg.tabId(page);
@@ -303,17 +393,15 @@ test.describe('downloads', () => {
     const tabId = await mg.tabId(page);
     await mg.waitForRecords(tabId, (items) => items.length >= 7);
     const manager = await mg.extensionPage('manager.html#library');
-    for (const name of ['WAV', 'FLAC', 'Opus']) {
+    // The links only say "WAV", "FLAC" and "Opus": the files are listed by their names.
+    const names = ['tone.flac', 'tone.opus', 'tone.wav'];
+    for (const name of names) {
       await manager.getByRole('checkbox', { name: `Select ${name}` }).check();
     }
     await manager.getByRole('button', { name: 'Download selected' }).click();
     const jobs = await mg.waitForJobs(
       (all) => all.length === 3 && all.every((job) => job.state === 'completed'),
     );
-    expect(jobs.map((job) => job.finalPath?.split(/[\\/]/).pop()).sort()).toEqual([
-      'FLAC.flac',
-      'Opus.opus',
-      'WAV.wav',
-    ]);
+    expect(jobs.map((job) => job.finalPath?.split(/[\\/]/).pop()).sort()).toEqual(names);
   });
 });

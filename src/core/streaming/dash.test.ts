@@ -163,6 +163,45 @@ describe('planDashRepresentation', () => {
     expect(plan.segments).toEqual([{ url: 'https://cdn.example.com/full.webm', byteRange: null }]);
   });
 
+  it('takes the parts of a segment list that names only byte ranges from the media file', () => {
+    const list = `<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT8S">
+  <Period><AdaptationSet mimeType="video/mp4"><Representation id="v" bandwidth="1000"><BaseURL>v.mp4</BaseURL>
+    <SegmentList timescale="1000" duration="4000">
+      <Initialization range="0-862"/><SegmentURL mediaRange="863-7113"/><SegmentURL mediaRange="7114-9000"/>
+    </SegmentList>
+  </Representation></AdaptationSet></Period>
+</MPD>`;
+    const plan = planDashRepresentation(parseDashManifest(list, 'https://a.test/m.mpd'), '0/0/v');
+    const url = 'https://a.test/v.mp4';
+    expect(plan.init).toEqual({ url, byteRange: { offset: 0, length: 863 } });
+    expect(plan.segments).toEqual([
+      { url, byteRange: { offset: 863, length: 6251 } },
+      { url, byteRange: { offset: 7114, length: 1887 } },
+    ]);
+  });
+
+  it('reads where the presentation starts on the timeline of the media', () => {
+    const offsetOf = (xml: string) => {
+      const manifest = parseDashManifest(xml, 'https://example.com/s/m.mpd');
+      return planDashRepresentation(manifest, analyzeDash(manifest).video[0]?.uri ?? '').timeOffset;
+    };
+    expect(offsetOf(NUMBER_TEMPLATE)).toBe(0);
+    expect(
+      offsetOf(
+        NUMBER_TEMPLATE.replace('startNumber="1"', 'startNumber="1" presentationTimeOffset="83"'),
+      ),
+    ).toBe(0.083);
+    expect(offsetOf(SINGLE_FILE)).toBe(0);
+    expect(
+      offsetOf(
+        SINGLE_FILE.replace(
+          'indexRange',
+          'timescale="48000" presentationTimeOffset="1200" indexRange',
+        ),
+      ),
+    ).toBe(0.025);
+  });
+
   it('refuses protected representations', () => {
     const manifest = parseDashManifest(PROTECTED, 'https://example.com/p.mpd');
     expect(() => planDashRepresentation(manifest, '0/0/v')).toThrow(StreamError);

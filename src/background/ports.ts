@@ -25,6 +25,8 @@ export interface PortHubDependencies {
   store: TabStore;
   downloads: DownloadManager;
   settings: () => Settings;
+  /** Resolves when the worker has restored its state and can answer. */
+  ready: Promise<unknown>;
   extensionId: string;
   extensionOrigin: string;
 }
@@ -38,6 +40,11 @@ export class PortHub {
 
   constructor(private readonly deps: PortHubDependencies) {}
 
+  /**
+   * Accepts a page's connection. Must run in the same turn as the browser's
+   * event: a page subscribes right after connecting, and a message that arrives
+   * before its listener exists is lost. It is answered once the worker is ready.
+   */
   connect(port: Browser.runtime.Port): void {
     if (
       port.name !== UI_PORT_NAME ||
@@ -59,10 +66,9 @@ export class PortHub {
       subscription.tabId = parsed.data.tabId;
       subscription.downloads = parsed.data.downloads;
       subscription.library = parsed.data.library;
-      if (subscription.downloads && !subscription.release) {
-        subscription.release = this.deps.downloads.watch();
-      }
-      void this.pushInitial(port, subscription);
+      this.deps.ready
+        .then(() => this.pushInitial(port, subscription))
+        .catch((error: unknown) => console.warn('MediaGrab: could not update a page', error));
     });
     port.onDisconnect.addListener(() => {
       subscription.release?.();
@@ -126,6 +132,10 @@ export class PortHub {
   }
 
   private async pushInitial(port: Browser.runtime.Port, subscription: Subscription): Promise<void> {
+    if (!this.ports.has(port)) return; // Closed in the meantime.
+    if (subscription.downloads && !subscription.release) {
+      subscription.release = this.deps.downloads.watch();
+    }
     if (subscription.tabId != null) {
       const state = await buildTabState(subscription.tabId, this.deps.store, this.deps.settings());
       this.post(port, { type: 'tab-state', state });

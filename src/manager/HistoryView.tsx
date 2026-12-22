@@ -8,8 +8,7 @@ import { formatBytes } from '../core/util/format';
 import { ext } from '../platform/browser';
 import { clearHistory, deleteHistoryEntries, listHistory } from '../platform/db';
 import { CATEGORY_META } from '../ui/categories';
-import { Button, cx, EmptyState, IconButton, Select } from '../ui/components';
-import { openManager } from '../ui/hooks';
+import { Button, buttonClass, cx, EmptyState, IconButton, Select } from '../ui/components';
 import { PageHeader } from './App';
 
 type StatusFilter = 'all' | HistoryEntry['state'];
@@ -51,7 +50,9 @@ export function HistoryView({ jobs, settings }: { jobs: DownloadJob[]; settings:
         description={retention}
         actions={
           <>
-            <Button onClick={() => openManager('settings')}>Change retention</Button>
+            <a href="#settings" className={buttonClass()}>
+              Change retention
+            </a>
             {confirmClear ? (
               <>
                 <Button
@@ -120,7 +121,7 @@ export function HistoryView({ jobs, settings }: { jobs: DownloadJob[]; settings:
         </EmptyState>
       ) : (
         <div className="px-6 py-5">
-          <div className="overflow-x-auto rounded-lg border border-line bg-surface">
+          <div className="relative overflow-x-auto rounded-lg border border-line bg-surface">
             <table className="w-full min-w-[720px] text-left text-[13px]">
               <thead className="border-b border-line bg-raised text-[12px] text-muted">
                 <tr>
@@ -191,8 +192,10 @@ function HistoryRow({ entry, onDelete }: { entry: HistoryEntry; onDelete: () => 
               : 'Cancelled'}
         </span>
       </td>
-      <td className="px-3 py-2.5 text-right text-muted tabular">{formatBytes(entry.size)}</td>
-      <td className="px-3 py-2.5 text-muted tabular">
+      <td className="px-3 py-2.5 text-right whitespace-nowrap text-muted tabular">
+        {formatBytes(entry.size)}
+      </td>
+      <td className="px-3 py-2.5 whitespace-nowrap text-muted tabular">
         {new Date(entry.finishedAt).toLocaleString()}
       </td>
       <td className="px-3 py-2.5">

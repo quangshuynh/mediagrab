@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Crowded page · MediaGrab</title><link rel="stylesheet" href="/assets/site.css"></head>
+<body>
+<header><h1>Crowded page</h1><p>Hundreds of files, one of them with a very long name.</p></header>
+<main>
+<section><h2>A long name</h2>
+<video src="/media/video/sample.mp4" title="A very long lesson title that goes on and on, with AnExtremelyLongWordWithoutAnySpacesThatCannotBeBrokenAcrossLinesEasily, part two of the complete course" controls width="240"></video></section>
+<section><h2>Many files</h2><p id="files"></p></section>
+</main>
+<script>
+  const files = document.getElementById('files');
+  for (let number = 1; number <= 260; number += 1) {
+    const link = document.createElement('a');
+    link.href = `/generated/clip-${number}.mp4?bytes=1000`;
+    link.textContent = `Clip ${number}`;
+    files.append(link, ' ');
+  }
+</script>
+</body>
+</html>

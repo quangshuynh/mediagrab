@@ -1,4 +1,5 @@
-// Prints the CHANGELOG.md section for a version, for the GitHub release body.
+// Prints the CHANGELOG.md section for a version, with how to install and update, for the
+// GitHub release body.
 // Usage: node scripts/release-notes.mjs 1.0.0
 import { readFileSync } from 'node:fs';
 
@@ -20,6 +21,17 @@ const body = lines
   .join('\n')
   .trim();
 
-process.stdout.write(
-  `${body}\n\n## Install\n\nDownload the ZIP for your browser, extract it, open the extensions page, turn on Developer mode, choose Load unpacked and select the extracted folder. Step by step: https://github.com/quangshuynh/mediagrab/blob/main/docs/installation.md\n\nVerify downloads against SHA256SUMS.txt.\n`,
-);
+const guide = 'https://github.com/quangshuynh/mediagrab/blob/main/docs/installation.md';
+
+process.stdout.write(`${body}
+
+## Install
+
+Download the ZIP for your browser below: \`chrome\` for Chrome and Brave, \`edge\` for Edge. Extract it into a folder you will keep, open the extensions page, turn on _Developer mode_, choose _Load unpacked_ and select that folder. [Step by step](${guide})
+
+## Update
+
+Your settings and history belong to the folder MediaGrab was loaded from. Copy the new files over the old ones in that folder, then click the reload arrow on MediaGrab's card on the extensions page. Do not click _Remove_: that deletes everything MediaGrab stored. [More about updating](${guide}#updating)
+
+\`SHA256SUMS.txt\` holds the checksums of the ZIP files.
+`);

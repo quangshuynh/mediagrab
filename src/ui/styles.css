@@ -32,6 +32,7 @@
   --color-warning: var(--mg-warning);
 }
 
+/* Every text colour reaches a contrast of 4.5:1 on each surface it is used on (WCAG AA). */
 :root {
   color-scheme: light;
   --mg-canvas: #f2f3f5;
@@ -40,7 +41,7 @@
   --mg-sunken: #eceef1;
   --mg-ink: #16191d;
   --mg-muted: #5d6673;
-  --mg-faint: #8a929d;
+  --mg-faint: #66707c;
   --mg-line: #e1e4e8;
   --mg-line-strong: #c9ced5;
   --mg-action: #1f2329;
@@ -52,8 +53,8 @@
   --mg-subtitle: #7c4ddb;
   --mg-stream: #0b8a96;
   --mg-danger: #c0362c;
-  --mg-success: #1b8f60;
-  --mg-warning: #a66d00;
+  --mg-success: #147a50;
+  --mg-warning: #925f00;
 }
 
 :root[data-theme='dark'] {
@@ -64,7 +65,7 @@
   --mg-sunken: #16191c;
   --mg-ink: #e7e9ec;
   --mg-muted: #a1a9b4;
-  --mg-faint: #77808b;
+  --mg-faint: #8a939e;
   --mg-line: #2b3036;
   --mg-line-strong: #3a4047;
   --mg-action: #e7e9ec;
@@ -105,6 +106,10 @@ body {
   input:is([type='checkbox'], [type='radio']):not(:disabled),
   label:has(> input:is([type='checkbox'], [type='radio']):not(:disabled)) {
     cursor: pointer;
+  }
+
+  ::placeholder {
+    color: var(--mg-faint);
   }
 }
 

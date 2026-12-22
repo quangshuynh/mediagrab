@@ -1,8 +1,8 @@
 import { fakeBrowser } from 'wxt/testing/fake-browser';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { DEFAULT_SETTINGS, migrateSettings } from '../core/settings/settings';
+import { DEFAULT_SETTINGS, migrateSettings, type Settings } from '../core/settings/settings';
 import { ext } from '../platform/browser';
-import { syncDetectorRegistration } from './injection';
+import { DetectorRegistration, injectDetector, syncDetectorRegistration } from './injection';
 
 /**
  * Automatic detection follows the site access the user grants and revokes:
@@ -125,5 +125,97 @@ describe('syncDetectorRegistration', () => {
     expect(register).toHaveBeenCalledWith([
       expect.objectContaining({ excludeMatches: ['*://bank.test/*', '*://*.bank.test/*'] }),
     ]);
+  });
+});
+
+describe('DetectorRegistration', () => {
+  beforeEach(() => fakeBrowser.reset());
+
+  /** Script registration as the browser does it: asynchronous, refusing duplicates and unknown ids. */
+  function registrationInBrowser(origins: string[]) {
+    let scripts: Registered = [];
+    const pause = () => new Promise((done) => setTimeout(done, 1));
+    vi.spyOn(ext.permissions, 'getAll').mockImplementation(async () => {
+      await pause();
+      return { origins, permissions: [] };
+    });
+    vi.spyOn(ext.scripting, 'getRegisteredContentScripts').mockImplementation(async () => {
+      await pause();
+      return scripts;
+    });
+    vi.spyOn(ext.scripting, 'registerContentScripts').mockImplementation(
+      async (added: Registered) => {
+        await pause();
+        if (added.some((script) => scripts.some((known) => known.id === script.id))) {
+          throw new Error("Duplicate script ID 'mediagrab-detector'");
+        }
+        scripts = [...scripts, ...added];
+      },
+    );
+    vi.spyOn(ext.scripting, 'unregisterContentScripts').mockImplementation((async ({
+      ids,
+    }: {
+      ids: string[];
+    }) => {
+      await pause();
+      if (!ids.every((id) => scripts.some((script) => script.id === id))) {
+        throw new Error("Nonexistent script ID 'mediagrab-detector'");
+      }
+      scripts = scripts.filter((script) => !ids.includes(script.id));
+    }) as never);
+    return { registered: () => scripts };
+  }
+
+  it('ends with the latest rules when they change in quick succession', async () => {
+    const { registered } = registrationInBrowser(['http://*/*', 'https://*/*']);
+    let settings: Settings = DEFAULT_SETTINGS;
+    const registration = new DetectorRegistration(() => settings);
+    const excluding = (...blocklist: string[]) => {
+      settings = migrateSettings({ detection: { blocklist } });
+      return registration.sync();
+    };
+    await registration.sync();
+    await Promise.all([
+      excluding('a.test'),
+      excluding('a.test', 'b.test'),
+      excluding('bank.test'),
+      registration.sync(),
+    ]);
+    expect(registered()).toEqual([
+      expect.objectContaining({ excludeMatches: ['*://bank.test/*', '*://*.bank.test/*'] }),
+    ]);
+  });
+
+  it('tries again after a failed attempt', async () => {
+    const { registered } = registrationInBrowser(['https://*/*']);
+    const registration = new DetectorRegistration(() => DEFAULT_SETTINGS);
+    vi.spyOn(ext.permissions, 'getAll').mockImplementationOnce(() =>
+      Promise.reject(new Error('Try later')),
+    );
+    await expect(registration.sync()).rejects.toThrow('Try later');
+    await registration.sync();
+    expect(registered()).toHaveLength(1);
+  });
+});
+
+describe('injectDetector', () => {
+  beforeEach(() => fakeBrowser.reset());
+
+  it('tells which documents the tab holds before their detectors start', async () => {
+    const steps: string[] = [];
+    vi.spyOn(ext.scripting, 'executeScript').mockImplementation(
+      (injection: { files?: string[] }) => {
+        steps.push(injection.files ? 'detector' : 'mark');
+        return Promise.resolve([
+          { frameId: 4, documentId: 'doc-frame', result: undefined },
+          { frameId: 0, documentId: 'doc-top', result: undefined },
+        ]);
+      },
+    );
+    const response = await injectDetector(7, (documents) => {
+      steps.push(`documents ${documents.top} of ${documents.all.length}`);
+    });
+    expect(response).toEqual({ ok: true });
+    expect(steps).toEqual(['mark', 'documents doc-top of 2', 'detector']);
   });
 });

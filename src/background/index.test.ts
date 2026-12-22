@@ -1,0 +1,199 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { fakeBrowser } from 'wxt/testing/fake-browser';
+import type { LibraryEntry } from '../core/api';
+import { createJob } from '../core/download/state';
+import { emptyCandidate } from '../core/media/candidate';
+import { classifyCandidate } from '../core/media/classify';
+import { DEFAULT_SETTINGS, SETTINGS_STORAGE_KEY } from '../core/settings/settings';
+import { ext } from '../platform/browser';
+import { setupBackground } from './index';
+import { MemoryPersistence, TabStore } from './tab-store';
+
+const ORIGIN = 'chrome-extension://self/';
+
+vi.mock('../platform/browser', async (load) => ({
+  ...(await load<object>()),
+  // Node does not know the origin of extension addresses.
+  extensionOrigin: () => ORIGIN,
+  extensionUrl: (path: string) => new URL(path, ORIGIN).href,
+}));
+
+type Listener = (...args: never[]) => unknown;
+
+/** The browser's side of an event: tests make it happen. */
+function fakeEvent() {
+  const listeners: Listener[] = [];
+  return {
+    addListener: (listener: Listener) => listeners.push(listener),
+    hasListener: (listener: Listener) => listeners.includes(listener),
+    happens: (...args: unknown[]) =>
+      listeners.forEach((listener) => listener(...(args as never[]))),
+  };
+}
+
+function fakeNotifications() {
+  return { onClicked: fakeEvent(), create: vi.fn(), clear: vi.fn(() => Promise.resolve(true)) };
+}
+
+/** The parts of the browser that the background uses and `fakeBrowser` leaves out. */
+function fakeApis() {
+  const permissions = {
+    onAdded: fakeEvent(),
+    onRemoved: fakeEvent(),
+    getAll: () => Promise.resolve({ origins: ['https://*/*'], permissions: [] }),
+    contains: () => Promise.resolve(true),
+  };
+  const scripting = {
+    getRegisteredContentScripts: () => Promise.resolve([]),
+    registerContentScripts: () => Promise.resolve(),
+    unregisterContentScripts: () => Promise.resolve(),
+  };
+  const downloads = { onChanged: fakeEvent(), show: vi.fn(), search: () => Promise.resolve([]) };
+  const action = {
+    setBadgeText: () => Promise.resolve(),
+    setBadgeBackgroundColor: () => Promise.resolve(),
+    setTitle: () => Promise.resolve(),
+  };
+  const webRequest = { onHeadersReceived: fakeEvent() };
+  Object.assign(ext, { permissions, scripting, downloads, action, webRequest });
+  Object.assign(ext.runtime, { onConnect: fakeEvent(), getContexts: () => Promise.resolve([]) });
+  Object.assign(ext.tabs, { onReplaced: fakeEvent() });
+  return { permissions, downloads };
+}
+
+const settle = () => vi.advanceTimersByTimeAsync(300);
+
+/** Sends a request as one of MediaGrab's own pages does. */
+async function ask<T>(message: unknown): Promise<T> {
+  const sender = { id: ext.runtime.id, url: `${ORIGIN}manager.html` };
+  const answer = new Promise<T>((resolve) => {
+    void fakeBrowser.runtime.onMessage.trigger(message, sender, resolve as never);
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  return answer;
+}
+
+const media = async () =>
+  (await ask<{ records: LibraryEntry[] }>({ type: 'library/list' })).records;
+
+/** Leaves a video in the session storage, as an earlier run of the worker does. */
+async function rememberVideo(lastSeenAt: number): Promise<void> {
+  const { id: tabId = 0 } = await fakeBrowser.tabs.create({ url: 'https://example.com/watch' });
+  const stored = new MemoryPersistence();
+  const store = new TabStore(stored, {
+    maxRecordsPerTab: 5,
+    maxTabs: 5,
+    now: () => lastSeenAt,
+    flushDelayMs: 0,
+  });
+  store.startPage(tabId, {
+    documentId: 'doc',
+    pageUrl: 'https://example.com/watch',
+    pageTitle: 'A video',
+    incognito: false,
+  });
+  const video = classifyCandidate(emptyCandidate('https://example.com/clip.mp4', 'dom'));
+  if (video.kind !== 'media') throw new Error('expected media');
+  store.ingest(tabId, [video], 0);
+  await store.flush();
+  await fakeBrowser.storage.session.set(await stored.getAll());
+}
+
+describe('background', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    vi.stubGlobal('indexedDB', undefined);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    fakeBrowser.reset();
+  });
+
+  it('shows the file when a notice is clicked, also right after notices were allowed', async () => {
+    const { permissions, downloads } = fakeApis();
+    Object.assign(ext, { notifications: undefined });
+    setupBackground();
+    await settle();
+    // The browser adds the interface as soon as the user agrees.
+    const notifications = fakeNotifications();
+    Object.assign(ext, { notifications });
+    permissions.onAdded.happens({ permissions: ['notifications'] });
+    await settle();
+    permissions.onAdded.happens({ origins: ['https://example.com/*'] });
+    await settle();
+    notifications.onClicked.happens('mediagrab:7');
+    expect(downloads.show.mock.calls).toEqual([[7]]);
+    expect(notifications.clear).toHaveBeenCalledWith('mediagrab:7');
+  });
+
+  it('forgets media after the chosen time while it keeps running', async () => {
+    fakeApis();
+    await rememberVideo(Date.now());
+    setupBackground();
+    await settle();
+    expect(await media()).toHaveLength(1);
+    const minutes = DEFAULT_SETTINGS.privacy.mediaRetentionMinutes;
+    await vi.advanceTimersByTimeAsync((minutes - 1) * 60_000);
+    expect(await media()).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(3 * 60_000);
+    expect(await media()).toEqual([]);
+  });
+
+  it('forgets media at once when a shorter time is chosen', async () => {
+    fakeApis();
+    await rememberVideo(Date.now() - 20 * 60_000);
+    setupBackground();
+    await settle();
+    await fakeBrowser.storage.local.set({
+      [SETTINGS_STORAGE_KEY]: {
+        ...DEFAULT_SETTINGS,
+        privacy: { ...DEFAULT_SETTINGS.privacy, mediaRetentionMinutes: 15 },
+      },
+    });
+    await settle();
+    expect(await media()).toEqual([]);
+  });
+
+  it('forgets private downloads when the last private window is closed', async () => {
+    fakeApis();
+    const job = createJob({
+      id: 'job-1',
+      kind: 'direct',
+      url: 'https://example.com/clip.mp4',
+      filename: 'clip.mp4',
+      saveAs: false,
+      maxAttempts: 1,
+      media: null,
+      incognito: true,
+      now: 0,
+    });
+    const windows = [{ incognito: false }, { incognito: true }];
+    vi.spyOn(fakeBrowser.windows, 'getAll').mockImplementation(() =>
+      Promise.resolve([...windows] as never),
+    );
+    await fakeBrowser.storage.session.set({ 'downloads:jobs': [{ ...job, state: 'completed' }] });
+    setupBackground();
+    await settle();
+    await fakeBrowser.windows.onRemoved.trigger(1);
+    await settle();
+    expect(await ask<{ jobs: unknown[] }>({ type: 'downloads/list' })).toMatchObject({
+      jobs: [{ id: 'job-1' }],
+    });
+    windows.pop();
+    await fakeBrowser.windows.onRemoved.trigger(2);
+    await settle();
+    expect(await ask({ type: 'downloads/list' })).toEqual({ jobs: [] });
+  });
+
+  it('answers when what it stored earlier cannot be read', async () => {
+    fakeApis();
+    vi.spyOn(fakeBrowser.storage.session, 'get').mockRejectedValue(new Error('corrupt'));
+    setupBackground();
+    await settle();
+    expect(await media()).toEqual([]);
+    expect(await ask({ type: 'downloads/list' })).toEqual({ jobs: [] });
+  });
+});

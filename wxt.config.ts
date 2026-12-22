@@ -1,7 +1,9 @@
+import { readFileSync } from 'node:fs';
 import tailwindcss from '@tailwindcss/vite';
 import { defineConfig } from 'wxt';
 
 const TEST_BUILD = process.env.MEDIAGRAB_E2E === '1';
+const { version } = JSON.parse(readFileSync('package.json', 'utf8')) as { version: string };
 
 /**
  * MediaGrab build configuration.
@@ -31,6 +33,17 @@ export default defineConfig({
       chunkSizeWarningLimit: 900,
     },
   }),
+  hooks: {
+    // Browsers keep an unpacked extension's background script in a cache. After its files were
+    // replaced and only the browser was started again, Chromium goes on running the old script,
+    // even with a new version number, unless the manifest names another one.
+    'entrypoints:resolved': (wxt, entrypoints) => {
+      if (wxt.config.command !== 'build') return;
+      for (const entrypoint of entrypoints) {
+        if (entrypoint.type === 'background') entrypoint.name = `background-${version}`;
+      }
+    },
+  },
   manifest: () => ({
     name: 'MediaGrab',
     short_name: 'MediaGrab',

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { canonicalKey } from './canonical';
+import { canonicalKey, playlistKey, playlistKeys, playlistPath } from './canonical';
 
 describe('canonicalKey', () => {
   it('ignores fragments, default ports and host case', () => {
@@ -44,5 +44,77 @@ describe('canonicalKey', () => {
 
   it('keeps blob URLs as they are, since each one is unique', () => {
     expect(canonicalKey('blob:https://x.test/1234')).toBe('blob:https://x.test/1234');
+  });
+});
+
+describe('playlistKey', () => {
+  const id = 'OFkryqc401g53WhKij62sPNwodVhVASUVOH5uPZzFjx3oeudd9AEoC2IgrZ02bkMe9';
+  const address = (host: string, path: string, query: string) =>
+    `https://${host}/${path}/rendition.m3u8?${query}`;
+
+  it('recognises a playlist by its identifier when host and signature change', () => {
+    const first = address('a.fastly.test', id, 'cdn=fastly&expires=17&skid=1&signature=NmIzM2J');
+    const second = address('b.edge.test', id, 'cdn=edge&expires=18&skid=1&signature=ZDkxOWM');
+    expect(playlistKey(first)).toBe(playlistKey(second));
+  });
+
+  it('keeps every other parameter, which may name another video', () => {
+    expect(playlistKey(address('a.test', id, 'video=1&token=x'))).not.toBe(
+      playlistKey(address('a.test', id, 'video=2&token=x')),
+    );
+  });
+
+  it('keeps the whole address when its path has no identifier', () => {
+    const plain = (host: string, token: string) => address(host, 'hls/720p', `token=${token}`);
+    expect(playlistKey(plain('a.test', 'x'))).toBe(canonicalKey(plain('a.test', 'x')));
+    expect(playlistKey(plain('a.test', 'x'))).not.toBe(playlistKey(plain('b.test', 'x')));
+    expect(playlistKey(plain('a.test', 'x'))).not.toBe(playlistKey(plain('a.test', 'y')));
+  });
+
+  it('does not take long words for an identifier', () => {
+    const words = (host: string) => address(host, 'introduction-to-photography', 'v=1');
+    expect(playlistKey(words('a.test'))).not.toBe(playlistKey(words('b.test')));
+  });
+});
+
+describe('playlistKeys', () => {
+  const id = 'OFkryqc401g53WhKij62sPNwodVhVASUVOH5uPZzFjx3oeudd9AEoC2IgrZ02bkMe9';
+
+  it('goes by the path alone where that tells the playlists of a stream apart', () => {
+    const answer = (host: string, route: string) =>
+      playlistKeys([
+        `https://${host}/${id}low/rendition.m3u8?route=${route}`,
+        `https://${host}/${id}high/rendition.m3u8?route=${route}`,
+      ]);
+    expect(new Set(answer('a.test', 'north'))).toHaveLength(2);
+    expect(answer('a.test', 'north')).toEqual(answer('b.test', 'south'));
+    expect(answer('a.test', 'north')[0]).toBe(
+      playlistPath(`https://c.test/${id}low/rendition.m3u8?route=west`),
+    );
+  });
+
+  it('counts the parameters where several playlists of a stream share a path', () => {
+    const quality = (value: number) => `https://a.test/${id}/media.m3u8?quality=${value}`;
+    const keys = playlistKeys([quality(720), quality(1080)]);
+    expect(keys).toEqual([playlistKey(quality(720)), playlistKey(quality(1080))]);
+    expect(new Set(keys)).toHaveLength(2);
+  });
+
+  it('counts the parameters of a playlist that stands alone', () => {
+    // Nothing shows that the path, and not a parameter, names the video.
+    const video = (value: number) => `https://a.test/${id}/media.m3u8?video=${value}`;
+    expect(playlistKeys([video(1)])).toEqual([playlistKey(video(1))]);
+    expect(playlistKeys([video(1)])).not.toEqual(playlistKeys([video(2)]));
+  });
+
+  it('knows a playlist that is offered from several networks', () => {
+    const copy = (cdn: string) => `https://${cdn}.test/${id}/rendition.m3u8?cdn=${cdn}&skid=${cdn}`;
+    expect(new Set(playlistKeys([copy('one'), copy('two')]))).toHaveLength(1);
+  });
+
+  it('keeps whole addresses whose path has no identifier', () => {
+    const plain = 'https://a.test/hls/720p.m3u8?route=north';
+    expect(playlistPath(plain)).toBeNull();
+    expect(playlistKeys([plain])).toEqual([canonicalKey(plain)]);
   });
 });

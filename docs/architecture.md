@@ -88,12 +88,25 @@ can be tested without a browser and later reused for Firefox.
 
 `src/content/detector.ts` runs in the page's isolated world, injected either by
 the user's click (`scripting.executeScript` under `activeTab`) or by a
-dynamically registered content script for allowed sites (`document_idle`, all
-frames). On start it says hello to the service worker, which decides whether
-the page may be scanned (restricted pages, blocked sites, private windows) and
-whether this is a new page.
+dynamically registered content script for allowed sites (all frames, from
+`document_start`, so that requests made while the page loads are seen too).
 
-It then:
+The detector and the service worker agree on who may report:
+
+1. **Hello.** The detector asks whether it may watch its document. The worker
+   looks at the site rules, private windows, restricted pages and the access the
+   user has granted, and accepts the document by its browser-given id, either
+   for automatic detection or for one scan the user asked for. A page the browser
+   loads in advance is not accepted until the user really opens it, and the
+   detector sends nothing about it before that.
+2. **Report.** Only accepted documents may report. When a report is refused (the
+   list was cleared, or access ended) the detector says hello once more, and
+   stops if the answer is no.
+3. **Stop.** When the user takes access away, excludes a site or changes a rule,
+   the worker applies it to the pages that are already open and tells their
+   detectors to stop. What was found on a site that is now excluded is forgotten.
+
+Once the page is parsed, the detector:
 
 - collects media elements and links in slices of at most 8 ms scheduled with
   `requestIdleCallback` (500 ms timeout), so it never blocks the page;
@@ -101,12 +114,12 @@ It then:
   most 1.5 s), and rescans only the changed subtrees;
 - listens for `loadedmetadata` and `load` events to fill in resolution and
   duration, and reads resource timing entries for media loaded by scripts;
-- follows single-page-app navigation (`navigatesuccess`, `popstate`) and
-  back/forward-cache restores (`pageshow`);
+- follows single-page-app navigation (`navigatesuccess`, `popstate`),
+  back/forward-cache restores (`pageshow`) and titles that pages set late;
 - reports in batches of at most 400 items, debounced by 300 ms, and stops
   after 3,000 distinct items per page.
 
-The detector bundle is kept small (about 20 KB) by keeping Zod and other
+The detector bundle is kept small (about 29 KB) by keeping Zod and other
 background-only code out of it; limits shared with the background live in
 `src/core/limits.ts`.
 
@@ -119,19 +132,26 @@ worker starts, then loads its state (`ready` promise) before handling events.
   are told apart by the sender. Each message is parsed with a Zod schema;
   anything malformed is dropped. Requests such as starting a download or
   clearing data are only accepted from MediaGrab's own pages.
+- **Access.** `GrantedAccess` keeps a copy of the origins the user granted, so
+  that each hello and each response can be checked at once. It is refreshed when
+  permissions change. `DetectorRegistration` keeps the registered content script
+  in step with access and settings, one change at a time.
 - **DetectionService** turns raw observations into candidates, classifies them
   (`src/core/media/classify.ts`) and hands them to the **TabStore**. Network
   observations come from `webRequest.onHeadersReceived` for the resource types
   media, XHR/fetch, object and other, reading four response headers; requests
   made by MediaGrab itself and requests of documents that are not active
-  (prerendering, back/forward cache, unloading) are ignored.
+  (prerendering, back/forward cache, unloading) are ignored. A request that is
+  redirected is listed once, under the address the page used.
 - **TabStore** keeps the media of each tab, keyed by tab, page epoch and a
   canonical media key, bounded to 400 items per tab and 40 tabs, and persisted
   to `storage.session` (debounced). It is restored when the worker restarts and
   pruned of tabs that no longer exist.
 - **DownloadManager** owns the queue (see [Downloads](#downloads)).
 - **StreamCoordinator** creates the offscreen document when a stream needs to
-  be read or assembled, and closes it when idle.
+  be read or assembled, and closes it when nothing in it is still running. When
+  the worker starts it deletes stream files left behind by a browser that was
+  closed.
 - **PortHub** pushes live updates to open popups and manager pages over a
   long-lived port, throttled (120 ms for tab updates, 200 ms for downloads) so
   busy pages stay cheap. Download progress is polled from the browser (every
@@ -143,10 +163,15 @@ Service workers cannot create blob URLs for large files or parse XML with
 `DOMParser`. The offscreen document (reason `BLOBS`) analyses DASH manifests
 and assembles HLS and DASH downloads: it fetches segments with up to four
 requests in flight, writes them in order into a file in the origin private
-file system (OPFS) with back-pressure, checks the container, and hands a blob
-URL of that file (with the right MIME type) to `chrome.downloads`. Memory use
-stays bounded by the number of segments in flight, not the file size.
-Leftover temporary files are deleted when the document starts.
+file system (OPFS), checks the container, and hands a blob URL of that file (with
+the right MIME type) to `chrome.downloads`. The segment whose turn it is goes
+straight to the disk; at most 8 MB of each of the next three wait in memory. So
+memory use depends neither on the length of the film nor on the size of its
+segments.
+
+Each attempt writes files under names of its own, so a cancelled attempt that is
+still ending cannot disturb the next one. Releasing a stream means: abort its
+requests, wait until they have ended, take back the blob URL, delete the files.
 
 ### Popup and manager
 
@@ -170,8 +195,9 @@ worker cannot even read tab addresses; `activeTab` grants temporary access to
 one tab after a click. When the user allows a site, the detector is registered
 for the granted origins with `scripting.registerContentScripts`, excluding
 blocked sites; the registration is rebuilt whenever permissions or settings
-change. Browser-internal pages, extension stores and local files are never
-scanned.
+change. Access that ends, whether in MediaGrab's settings or on the browser's own
+extension page, ends in open pages too. Browser-internal pages, extension stores
+and local files are never scanned.
 
 ## State and service-worker restarts
 
@@ -198,9 +224,20 @@ extension (1), the element kind (0). Generic types such as
 a canonical key (the URL without its fragment, with parameters sorted and
 tracking, cache-busting and byte-range parameters removed), keeping the
 strongest evidence and filling in missing facts. Downloads always use the
-original URL. Stream segments (`.ts`,
-`.m4s`) are counted, not listed; when a page plays fragments without any
-visible manifest, one explanatory "segmented playback" item is shown instead.
+original URL.
+
+Stream segments (`.ts`, `.m4s`) are counted, not listed; when a page plays
+fragments without any visible manifest, one explanatory "segmented playback"
+item is shown instead. Servers name pieces in many ways, so two more rules apply
+on pages that have a stream and a player for it: files whose address contains
+the stream's own identifier belong to that stream, and so do its playlists for
+single qualities and for still pictures. A link to a page _about_ a file is not
+listed as the file, whatever its address ends in.
+
+A title is taken from the element, its link or its caption, unless that text says
+nothing about the file ("Download", "HD", "12 MB", a codec). Then the file's own
+name is used. One card stands for each embedded player, whether the page, the
+player's frame or both report it.
 
 Advertising is detected from known ad-serving hosts and ad containers in the
 page, and hidden by default. Tracking pixels are dropped, and images smaller
@@ -216,10 +253,39 @@ completed, failed or cancelled. The queue starts jobs up to the concurrency
 limit (3 by default). Network failures are retried with exponential backoff
 (1 s, 2 s, 4 s … up to 30 s) and resume partial files when the server allows
 it; refused (4xx) downloads are not retried. If the browser does not start a
-download within 30 seconds, the attempt fails and can be retried. File names
-come from a template, are sanitised, and conflicts are resolved by the
-browser (`uniquify`). Finished jobs are written to history and, if enabled,
-to the media inventory (not for private windows).
+download within 30 seconds, the attempt fails and can be retried.
+
+Jobs start side by side, and each attempt has an identity of its own. A job can be
+cancelled while the browser is still starting it: when the answer arrives and the
+attempt is no longer the current one, the browser's download is cancelled and
+removed. A server that answers with a web page (a sign-in or error page) in place
+of the file does not produce a "video" either: the download is deleted and the
+job fails with an explanation. This concerns video and audio below 1 MB that the
+server calls HTML or JSON. As some servers use such a type for real files, the
+beginning of the answer is requested once more, and a file that is not text is
+kept. Where MediaGrab may not read the address, the stated type decides.
+
+File names come from a template, are sanitised, and conflicts are resolved by the
+browser (`uniquify`). The extension is the one of the real format. Finished jobs
+are written to history and, if enabled, to the media inventory. Downloads from
+private windows are not: they are removed from the browser's list too, and from
+MediaGrab's when the last private window closes.
+
+## Updates
+
+An unpacked extension is updated by replacing its files. Two things about
+Chromium make that less simple than it sounds:
+
+- It keeps the background script in a cache, by the name of the file. After a
+  restart it goes on running the old script, even though the manifest states a
+  new version. The script is therefore named after the version
+  (`background-<version>.js`), and the package check insists on it.
+- When pages of the extension are reopened with the last session, the new
+  service worker waits for the old one to end, and nothing answers those pages.
+  The worker therefore calls `skipWaiting()` when it is installed.
+
+Both are covered by the release package tests, which update the last published
+release.
 
 ## Streaming
 
@@ -250,12 +316,15 @@ check against invisible control characters.
   way to join segments into a large file without holding it in memory.
 - **Remuxing, not re-encoding, in the extension.** Streams become MP4 files
   through a small purpose-built MP4 writer and readers for MPEG-TS (H.264,
-  AAC) and fragmented MP4 (`src/core/mp4`, about 2,500 lines with tests). They
+  AAC) and fragmented MP4 (`src/core/mp4`, about 2,300 lines and their tests). They
   copy compressed samples, so they need neither a codec nor a WebAssembly
   build of FFmpeg (tens of megabytes in every install). Anything that would
   need decoding (other codecs into MP4, trimming at arbitrary frames,
   re-encoding) is left to the optional companion design in
   [companion.md](companion.md); when the writer cannot produce a valid file,
   the stream is saved in its own format instead.
+- **The background script carries the version in its name** (see
+  [Updates](#updates)). Otherwise people who replace the files and restart the
+  browser would go on using the old version without knowing it.
 - **The test build equals the shipped build** except for host access to the
   local fixture servers, verified file by file in the end-to-end tests.

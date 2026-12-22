@@ -33,7 +33,7 @@ body:
     attributes:
       label: MediaGrab version
       description: Shown on the browser's extensions page.
-      placeholder: 1.0.0
+      placeholder: 1.0.1
     validations:
       required: true
   - type: dropdown
@@ -47,7 +47,7 @@ body:
     id: browser-version
     attributes:
       label: Browser version
-      placeholder: '158.0.8127.37'
+      placeholder: '159.0.8154.113'
     validations:
       required: true
   - type: dropdown
@@ -58,6 +58,12 @@ body:
         - Clicked the toolbar button (no site access)
         - Automatic detection on an allowed site
         - Not sure
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics report
+      description: On the page with the problem, click MediaGrab's button, open Diagnostics, choose Copy report and paste it here. It contains statuses, counts and the names of the websites involved, but no page addresses, titles, file names or links.
+      render: json
   - type: textarea
     id: details
     attributes:

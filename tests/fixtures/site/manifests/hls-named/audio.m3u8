@@ -1,0 +1,15 @@
+#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-TARGETDURATION:1
+#EXT-X-MEDIA-SEQUENCE:0
+#EXT-X-PLAYLIST-TYPE:VOD
+#EXT-X-MAP:URI="/served/named/header_2.mp4?file=media/hls/fmp4/stream_audio/init_1.mp4&type=audio/mp4"
+#EXTINF:1.021678,
+/served/named/sound_1.mp4?file=media/hls/fmp4/stream_audio/seg000.m4s&type=audio/mp4
+#EXTINF:0.998458,
+/served/named/sound_2.mp4?file=media/hls/fmp4/stream_audio/seg001.m4s&type=audio/mp4
+#EXTINF:0.998458,
+/served/named/sound_3.mp4?file=media/hls/fmp4/stream_audio/seg002.m4s&type=audio/mp4
+#EXTINF:0.023220,
+/served/named/sound_4.mp4?file=media/hls/fmp4/stream_audio/seg003.m4s&type=audio/mp4
+#EXT-X-ENDLIST

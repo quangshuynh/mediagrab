@@ -24,6 +24,11 @@ export interface SampleChunk {
   data: Uint8Array<ArrayBuffer>;
   /** Decode time of the first sample on the source clock, in seconds. Orders chunks of different sources. */
   time: number;
+  /**
+   * Ticks between the end of the track's previous chunk and this one. Its last
+   * sample is held longer for them, or cut short when they are negative.
+   */
+  gap?: number;
 }
 
 /** Reads the samples of a downloaded stream in decode order, one chunk at a time. */

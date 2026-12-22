@@ -63,7 +63,7 @@ export async function remuxToMp4(
     if (size !== chunk.data.byteLength) {
       throw new RemuxError('A chunk does not match its sample sizes.', 'invalid');
     }
-    muxer.addChunk(trackIndex, chunk.samples);
+    muxer.addChunk(trackIndex, chunk.samples, chunk.gap);
     await sink.write(chunk.data);
     progress();
     pending[pick] = await source.next();

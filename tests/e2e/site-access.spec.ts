@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { expect, test, type ExtensionSession } from './harness';
+import { CDN, expect, test, until, type ExtensionSession } from './harness';
 
 /** A page on an ordinary domain name (the fixture site under another name). */
 const DOMAIN_PAGE = 'http://videos.test:4173/video.html';
@@ -118,5 +118,104 @@ test.describe('site access and the detection list', () => {
     const popup = await mg.popupFor(page);
     await expect(popup.getByText('Not on your list of sites to detect on')).toBeVisible();
     await expect(popup.getByRole('button', { name: 'Detect automatically here' })).toHaveCount(0);
+  });
+});
+
+test.describe('access taken back on the extensions page of the browser', () => {
+  test('stops detection at once, also in pages that are open', async ({ mg }) => {
+    const page = await mg.openPage('/dynamic.html');
+    const tabId = await mg.tabId(page);
+    await mg.waitForRecords(tabId, (items) => items.length >= 2);
+
+    await mg.setInBrowser({ hostAccess: 'ON_CLICK' });
+    await expect
+      .poll(() => mg.worker.evaluate(() => chrome.scripting.getRegisteredContentScripts()))
+      .toEqual([]);
+    await page.bringToFront();
+    await page.getByRole('button', { name: 'Insert audio' }).click();
+    await page.waitForTimeout(2500);
+    expect((await mg.tabState(tabId)).records).toHaveLength(2);
+
+    const popup = await mg.extensionPage(`popup.html?tab=${tabId}`, POPUP_SIZE);
+    await expect(popup.getByRole('button', { name: 'Detect automatically here' })).toBeVisible();
+  });
+});
+
+test.describe('excluded sites', () => {
+  /** The excluded site's name is the fixture site's own address. */
+  const EXCLUDED = { detection: { blocklist: ['127.0.0.1'] } };
+
+  test('excluding a site stops detection in its open pages and forgets what was found', async ({
+    mg,
+  }) => {
+    const page = await mg.openPage('/dynamic.html');
+    const tabId = await mg.tabId(page);
+    await mg.waitForRecords(tabId, (items) => items.length >= 2);
+    const badge = () =>
+      mg.worker.evaluate((id) => chrome.action.getBadgeText({ tabId: id }), tabId);
+    await until(badge, (text) => text === '2', { what: 'the badge to show two items' });
+
+    await mg.updateSettings(EXCLUDED);
+    const library = await mg.extensionPage('manager.html#library');
+    await expect(library.getByText('Nothing detected yet')).toBeVisible();
+    await until(badge, (text) => text === '', { what: 'the badge to be cleared' });
+
+    await page.getByRole('button', { name: 'Insert audio' }).click();
+    await page.waitForTimeout(2500);
+    expect((await mg.tabState(tabId)).records).toEqual([]);
+    expect(await badge()).toBe('');
+
+    // Allowed again: the page is scanned once more when the user opens MediaGrab on it.
+    await mg.updateSettings({ detection: { blocklist: [] } });
+    await mg.popupFor(page);
+    await mg.waitForRecords(tabId, (items) => items.some((r) => r.url.endsWith('tone.flac')));
+  });
+
+  test('a player from an excluded site is not scanned inside another page', async ({ mg }) => {
+    await mg.updateSettings({ detection: { blocklist: ['localhost'] } });
+    const page = await mg.openPage('/players/embedded.html');
+    const tabId = await mg.tabId(page);
+    const popup = await mg.popupFor(page);
+    await until(
+      () => mg.tabState(tabId),
+      (state) => state.scanned,
+      { what: 'the page scan' },
+    );
+    await popup.waitForTimeout(2500);
+    const state = await mg.tabState(tabId);
+    // The page itself says there is a player; what it plays stays unknown.
+    expect(state.records.map((record) => [record.category, record.url])).toEqual([
+      ['video', `${CDN}/players/frame-stream.html`],
+    ]);
+    expect(state.diagnostics.detectorFrames).toBe(1);
+  });
+});
+
+test.describe('an allowed player inside a page that is not allowed', () => {
+  test('keeps the stream it found when the user opens MediaGrab on the page', async ({ mg }) => {
+    const page = await mg.context.newPage();
+    await page.goto('http://videos.test:4173/players/embedded.html');
+    const stream = `${CDN}/media/hls/fmp4/master.m3u8`;
+    const library = () =>
+      mg.send<{ records: Array<{ tabId: number; url: string; pageUrl: string }> }>({
+        type: 'library/list',
+      });
+    const before = await until(
+      library,
+      ({ records }) => records.some((record) => record.url === stream),
+      { what: "the player's stream" },
+    );
+    const found = before.records.find((record) => record.url === stream);
+
+    await mg.triggerAction(page);
+    const tabId = found?.tabId ?? 0;
+    // The page's own detector lists the embedded player: the page has been scanned.
+    const records = await mg.waitForRecords(tabId, (items) =>
+      items.some((record) => record.url === `${CDN}/players/frame-stream.html`),
+    );
+    expect(records.find((record) => record.url === stream)).toMatchObject({
+      category: 'stream',
+      pageUrl: 'http://videos.test:4173/players/embedded.html',
+    });
   });
 });

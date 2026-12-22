@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- As dash-files.mpd, but so many connections break that the download takes about a minute. -->
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" profiles="urn:mpeg:dash:profile:isoff-on-demand:2011" type="static" mediaPresentationDuration="PT3.0S" minBufferTime="PT2.0S">
+	<Period>
+		<AdaptationSet contentType="video" mimeType="video/mp4">
+			<Representation id="video" codecs="avc1.640015" bandwidth="350000" width="480" height="270">
+				<BaseURL>/joined/video.mp4?parts=media/dash/init-0.m4s,media/dash/chunk-0-00001.m4s,media/dash/chunk-0-00002.m4s,media/dash/chunk-0-00003.m4s&amp;cut=1000</BaseURL>
+				<SegmentBase indexRange="834-900"/>
+			</Representation>
+		</AdaptationSet>
+		<AdaptationSet contentType="audio" mimeType="audio/mp4">
+			<Representation id="audio" codecs="mp4a.40.2" bandwidth="64000" audioSamplingRate="44100">
+				<BaseURL>/joined/audio.m4a?parts=media/dash/init-1.m4s,media/dash/chunk-1-00001.m4s,media/dash/chunk-1-00002.m4s,media/dash/chunk-1-00003.m4s,media/dash/chunk-1-00004.m4s</BaseURL>
+				<SegmentBase indexRange="765-800"/>
+			</Representation>
+		</AdaptationSet>
+	</Period>
+</MPD>

@@ -7,7 +7,6 @@ import { StreamAssembler } from './assembler';
 /** Offscreen document: accepts work only from MediaGrab's own service worker. */
 export function startOffscreen(): void {
   const assembler = new StreamAssembler();
-  const cleanup = assembler.cleanUpLeftovers().catch(() => undefined);
 
   ext.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
     const request = message as OffscreenRequest | null;
@@ -24,14 +23,14 @@ export function startOffscreen(): void {
           .then(sendResponse);
         return true;
       case 'start':
-        void cleanup.then(() => assembler.start(request));
+        assembler.start(request);
         sendResponse({ ok: true });
         return false;
-      case 'cancel':
-        void assembler.cancel(request.jobId).then(() => sendResponse({ ok: true }));
-        return true;
       case 'release':
-        void assembler.release(request.jobId).then(() => sendResponse({ ok: true }));
+        void assembler
+          .release(request.jobId)
+          .catch(() => undefined)
+          .then(() => sendResponse({ ok: true }));
         return true;
       case 'status':
         sendResponse(assembler.status());

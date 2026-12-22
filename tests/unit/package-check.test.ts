@@ -58,7 +58,7 @@ const MANIFEST = {
   icons: { 16: 'icon/16.png', 128: 'icon/128.png' },
   ...EXPECTED_MANIFEST,
   action: { default_title: 'MediaGrab', default_popup: 'popup.html' },
-  background: { service_worker: 'background.js' },
+  background: { service_worker: `background-${VERSION}.js` },
   options_ui: { open_in_tab: true, page: 'options.html' },
 };
 
@@ -70,7 +70,7 @@ function packageFiles(
     'manifest.json': JSON.stringify({ ...MANIFEST, ...changes.manifest }),
     'icon/16.png': 'png',
     'icon/128.png': 'png',
-    'background.js': 'import{a as s}from"./chunks/shared.js";s();',
+    [`background-${VERSION}.js`]: 'import{a as s}from"./chunks/shared.js";s();',
     'detector.js': '(()=>{})();',
     'chunks/shared.js': 'export const a=()=>{};',
     'chunks/popup.js': 'import{a}from"./shared.js";import"./shared.js";a();',
@@ -150,6 +150,19 @@ describe('checkPackage', () => {
     ]);
   });
 
+  it('rejects a background script that has the same name in every version', () => {
+    const problems = checkPackage(
+      packageFiles({
+        manifest: { background: { service_worker: 'background.js' } },
+        files: { 'background.js': 'console.info("MediaGrab")' },
+      }),
+      { version: VERSION },
+    );
+    expect(problems).toEqual([
+      'the background script is background.js, expected background-1.0.0.js: with the same name in every version, browsers go on running the old one after an update',
+    ]);
+  });
+
   it('finds files the manifest, the service worker, pages and scripts need', () => {
     const problems = checkPackage(
       packageFiles({
@@ -167,7 +180,7 @@ describe('checkPackage', () => {
         'detector.js is required by the manifest or service worker but missing',
         'icon/16.png is required by the manifest or service worker but missing',
         'assets/styles.css: /assets/font.woff2 is missing',
-        'background.js: ./chunks/shared.js is missing',
+        'background-1.0.0.js: ./chunks/shared.js is missing',
         'chunks/popup.js: ./shared.js is missing',
         'offscreen.html: /chunks/shared.js is missing',
       ].sort(),

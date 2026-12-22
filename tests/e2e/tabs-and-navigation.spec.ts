@@ -44,6 +44,23 @@ test.describe('per-tab state', () => {
     expect(records.every((record) => record.pageUrl.includes('view=two'))).toBe(true);
   });
 
+  test('files media under the title a page sets after its address', async ({ mg }) => {
+    const page = await mg.openPage('/empty.html');
+    const tabId = await mg.tabId(page);
+    await page.evaluate(() => {
+      document.title = 'Lesson 1';
+      history.pushState({}, '', '?lesson=2');
+      document.body.innerHTML = '<video src="/media/video/sample.mp4" controls></video>';
+      // Like many course pages: the title follows when the lesson has loaded.
+      setTimeout(() => (document.title = 'Lesson 2'), 1500);
+    });
+    const early = await mg.waitForRecords(tabId, (items) => items.length > 0);
+    expect(early[0]).toMatchObject({ pageTitle: 'Lesson 1' });
+    const records = await mg.waitForRecords(tabId, (items) => items[0]?.pageTitle === 'Lesson 2');
+    expect(records).toHaveLength(1);
+    expect(records[0]?.pageUrl).toContain('lesson=2');
+  });
+
   test('forgets a tab when it closes', async ({ mg }) => {
     const page = await mg.openPage('/video.html');
     const tabId = await mg.tabId(page);

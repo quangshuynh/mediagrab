@@ -1,0 +1,11 @@
+#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-TARGETDURATION:1
+#EXT-X-PLAYLIST-TYPE:VOD
+#EXT-X-MAP:URI="/media/hls/fmp4/stream_audio/init_1.mp4"
+#EXTINF:1.021678,
+/media/hls/fmp4/stream_audio/seg000.m4s
+#EXT-X-DISCONTINUITY
+#EXTINF:0.998458,
+/media/hls/fmp4/stream_audio/seg002.m4s
+#EXT-X-ENDLIST

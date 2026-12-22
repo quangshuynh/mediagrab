@@ -6,7 +6,7 @@ import {
   type HistoryEntry,
 } from '../core/download/history';
 import { jobsToStart } from '../core/download/queue';
-import { isTerminal, transition } from '../core/download/state';
+import { isActive, isTerminal, transition } from '../core/download/state';
 import type { DownloadEvent, DownloadJob, StreamJobOutput } from '../core/download/types';
 import type { InventoryItem } from '../core/inventory/types';
 import type { DownloadAction } from '../core/messages';
@@ -40,12 +40,58 @@ export interface DownloadDependencies {
   recordHistory: (entry: HistoryEntry) => Promise<void>;
   recordInventory: (item: InventoryItem) => Promise<void>;
   notifyComplete: (job: DownloadJob) => Promise<void>;
+  privateWindowOpen: () => Promise<boolean>;
 }
+
+type StreamOutputs = Extract<OffscreenEvent, { type: 'stream/ready' }>['outputs'];
 
 type DownloadDelta = Pick<
   Browser.downloads.DownloadDelta,
   'id' | 'state' | 'paused' | 'error' | 'filename'
 >;
+
+/** Types of what servers send in place of a file: a page to sign in, an error message. */
+const MESSAGE_TYPE = /^(?:text\/html|application\/(?:xhtml\+xml|json))\b/i;
+/** Badly set up servers state such a type for real files too. Only small ones need a closer look. */
+const MAX_MESSAGE_BYTES = 1024 * 1024;
+
+/** Enough of a file to tell text from sound or pictures. */
+const SAMPLE_BYTES = 512;
+const SAMPLE_TIMEOUT_MS = 10_000;
+/** Characters that no text has, but every video or sound file. */
+// eslint-disable-next-line no-control-regex
+const BINARY = /[\x00-\x08\x0e-\x1a\x1c-\x1f]/;
+
+/** Whether the server's answer begins like a media file. Null where MediaGrab may not read it. */
+async function isBinary(url: string): Promise<boolean | null> {
+  try {
+    const signal = AbortSignal.timeout(SAMPLE_TIMEOUT_MS);
+    const response = await fetch(url, { credentials: 'include', signal });
+    const reader = response.body?.getReader();
+    if (!response.ok || !reader) return null;
+    const decoder = new TextDecoder('latin1');
+    let sample = '';
+    while (sample.length < SAMPLE_BYTES) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      sample += decoder.decode(value.subarray(0, SAMPLE_BYTES));
+    }
+    void reader.cancel().catch(() => undefined);
+    return BINARY.test(sample);
+  } catch {
+    return null;
+  }
+}
+
+/** The browser saves whatever arrives under the name of the video or sound that was asked for. */
+function seemsMessage(job: DownloadJob, item: Browser.downloads.DownloadItem): boolean {
+  const category = job.media?.category;
+  return (
+    (category === 'video' || category === 'audio') &&
+    MESSAGE_TYPE.test(item.mime) &&
+    item.bytesReceived < MAX_MESSAGE_BYTES
+  );
+}
 
 export class DownloadManager {
   private readonly jobs = new Map<string, DownloadJob>();
@@ -54,8 +100,8 @@ export class DownloadManager {
   private readonly cooldown = new Map<string, number>();
   private readonly finalized = new Set<string>();
   private readonly completedOutputs = new Map<string, Set<number>>();
-  private pumping = false;
-  private repump = false;
+  /** The latest start of each job: answers to earlier ones are not wanted any more. */
+  private readonly starts = new Map<string, symbol>();
   private watchers = 0;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private persistTimer: ReturnType<typeof setTimeout> | null = null;
@@ -71,7 +117,7 @@ export class DownloadManager {
       if (isTerminal(job.state)) this.finalized.add(job.id);
     }
     await this.reconcile();
-    void this.pump();
+    this.pump();
   }
 
   subscribe(listener: () => void): () => void {
@@ -87,7 +133,7 @@ export class DownloadManager {
     for (const job of jobs) this.jobs.set(job.id, job);
     this.trim();
     this.changed();
-    void this.pump();
+    this.pump();
   }
 
   /** Keeps progress polling alive while a MediaGrab page is watching. */
@@ -121,23 +167,23 @@ export class DownloadManager {
         }
         break;
       case 'cancel':
-        await this.cancel(job);
+        await this.cancel(jobId);
         break;
       case 'retry':
         this.finalized.delete(jobId);
         this.completedOutputs.delete(jobId);
+        this.cooldown.delete(jobId);
         if (job.kind === 'stream' && job.stream) {
           this.patch(jobId, {
             stream: { ...job.stream, outputs: [], phase: 'planning', segmentsDone: 0 },
           });
         }
         this.apply(jobId, { type: 'retry' });
-        void this.pump();
+        this.pump();
         break;
       case 'remove':
-        if (!isTerminal(job.state)) await this.cancel(job);
-        this.jobs.delete(jobId);
-        for (const id of job.browserDownloadIds) this.browserIndex.delete(id);
+        await this.cancel(jobId);
+        this.forget(jobId);
         this.changed();
         break;
     }
@@ -145,9 +191,17 @@ export class DownloadManager {
 
   clearFinished(): void {
     for (const job of [...this.jobs.values()]) {
-      if (!isTerminal(job.state)) continue;
-      this.jobs.delete(job.id);
-      for (const id of job.browserDownloadIds) this.browserIndex.delete(id);
+      if (isTerminal(job.state)) this.forget(job.id);
+    }
+    this.changed();
+  }
+
+  /** Drops what private windows downloaded once the last of them is closed. */
+  async forgetPrivate(): Promise<void> {
+    if (![...this.jobs.values()].some((job) => job.incognito)) return;
+    if (await this.deps.privateWindowOpen()) return;
+    for (const job of [...this.jobs.values()]) {
+      if (job.incognito && isTerminal(job.state)) this.forget(job.id);
     }
     this.changed();
   }
@@ -168,13 +222,23 @@ export class DownloadManager {
       this.apply(jobId, { type: 'resume' });
     }
     if (state === 'complete') {
+      const start = this.starts.get(jobId);
       const [item] = await ext.downloads.search({ id: delta.id });
+      if (item && seemsMessage(job, item) && !(await isBinary(job.url))) {
+        await this.discard(delta.id);
+        const error =
+          'The server sent a web page instead of the file, so nothing was saved. ' +
+          'Reload the page, sign in again if needed, and try once more.';
+        if (this.isCurrent(jobId, start)) {
+          this.apply(jobId, { type: 'fail', error, retryable: false });
+        }
+        return;
+      }
       this.apply(jobId, {
         type: 'complete',
         finalPath: item?.filename ?? null,
         totalBytes: item ? (item.totalBytes > 0 ? item.totalBytes : item.bytesReceived) : null,
       });
-      void this.pump();
     } else if (state === 'interrupted') {
       const current = this.jobs.get(jobId);
       if (!current || isTerminal(current.state)) return;
@@ -192,7 +256,6 @@ export class DownloadManager {
               retryable: description.retryable && this.deps.settings().downloads.maxRetries > 0,
             },
       );
-      void this.pump();
     }
   }
 
@@ -228,144 +291,146 @@ export class DownloadManager {
           error: event.error,
           retryable: event.code === 'network' && this.deps.settings().downloads.maxRetries > 0,
         });
-        void this.pump();
         break;
     }
   }
 
-  async pump(): Promise<void> {
-    if (this.pumping) {
-      this.repump = true;
-      return;
-    }
-    this.pumping = true;
-    try {
-      do {
-        this.repump = false;
-        const now = this.deps.now();
-        const eligible = [...this.jobs.values()].filter(
-          (job) => job.state !== 'queued' || (this.cooldown.get(job.id) ?? 0) <= now,
-        );
-        for (const id of jobsToStart(eligible, this.deps.settings().downloads.maxConcurrent)) {
-          await this.startJob(id);
-        }
-      } while (this.repump);
-    } finally {
-      this.pumping = false;
+  /** Starts queued downloads, side by side, while there are free slots. */
+  private pump(): void {
+    const now = this.deps.now();
+    const eligible = [...this.jobs.values()].filter(
+      (job) => job.state !== 'queued' || (this.cooldown.get(job.id) ?? 0) <= now,
+    );
+    for (const id of jobsToStart(eligible, this.deps.settings().downloads.maxConcurrent)) {
+      void this.startJob(id);
     }
   }
 
   private async startJob(jobId: string): Promise<void> {
     const job = this.apply(jobId, { type: 'start' });
     if (job?.state !== 'starting') return;
-    if (job.kind === 'stream') {
-      try {
-        await this.deps.streams.start(job);
-        this.apply(jobId, { type: 'started' });
-      } catch (error) {
-        this.apply(jobId, { type: 'fail', error: lastErrorMessage(error), retryable: false });
-      }
+    const start = Symbol(jobId);
+    this.starts.set(jobId, start);
+    if (job.kind === 'direct') {
+      if (await this.resumePartial(job, start)) return;
+      if (this.isCurrent(jobId, start)) await this.startBrowserDownload(job, start);
       return;
     }
-
-    const lastId = job.browserDownloadIds.at(-1);
-    if (lastId != null) {
-      const [previous] = await ext.downloads.search({ id: lastId });
-      if (previous?.state === 'interrupted' && previous.canResume) {
-        try {
-          await ext.downloads.resume(lastId);
-          this.apply(jobId, { type: 'started' });
-          return;
-        } catch {
-          // Fall back to a fresh download.
-        }
-      }
-    }
-
+    let event: DownloadEvent = { type: 'started' };
     try {
-      const browserId = await this.startBrowserDownload(job);
-      if (browserId === 'timeout') {
-        this.apply(jobId, {
-          type: 'fail',
-          error: 'The browser did not start the download.',
-          retryable: true,
-        });
-        return;
-      }
-      this.browserIndex.set(browserId, jobId);
-      this.apply(jobId, { type: 'started', browserDownloadId: browserId });
-      await this.syncBrowserItem(browserId);
+      await this.deps.streams.start(job);
     } catch (error) {
-      this.apply(jobId, {
-        type: 'fail',
-        error: `The browser refused the download: ${lastErrorMessage(error)}`,
-        retryable: false,
-      });
+      event = { type: 'fail', error: lastErrorMessage(error), retryable: false };
     }
+    if (this.isCurrent(jobId, start)) this.apply(jobId, event);
+  }
+
+  /** Whether a job still works on a start. The user may have cancelled it, or it began anew. */
+  private isCurrent(jobId: string, start: symbol | undefined): boolean {
+    const job = this.jobs.get(jobId);
+    return job != null && isActive(job.state) && this.starts.get(jobId) === start;
+  }
+
+  /** Continues the partial file of an interrupted attempt if the browser can. */
+  private async resumePartial(job: DownloadJob, start: symbol): Promise<boolean> {
+    const browserId = job.browserDownloadIds.at(-1);
+    if (browserId == null) return false;
+    const [previous] = await ext.downloads.search({ id: browserId });
+    if (previous?.state !== 'interrupted' || !previous.canResume) return false;
+    try {
+      await ext.downloads.resume(browserId);
+    } catch {
+      return false; // A fresh download is started instead.
+    }
+    if (this.isCurrent(job.id, start)) this.apply(job.id, { type: 'started' });
+    else await this.discard(browserId);
+    return true;
   }
 
   /**
-   * Asks the browser to start a download. If the browser has not started it
-   * after START_TIMEOUT_MS the attempt is abandoned (and retried by the queue);
-   * should the browser start it later anyway, that orphan is cancelled so it
-   * cannot duplicate the retry. "Download as" is exempt: the browser waits for
-   * the user's save dialog for as long as they take.
+   * Asks the browser to download the job's file. It answers once the server
+   * does: an attempt without an answer after START_TIMEOUT_MS is given up and
+   * repeated by the queue ("Download as" is exempt). A download that starts
+   * after that, or after the user cancelled it, is taken back.
    */
-  private async startBrowserDownload(job: DownloadJob): Promise<number | 'timeout'> {
-    const request = ext.downloads.download({
-      url: job.url,
-      filename: job.filename,
-      conflictAction: 'uniquify',
-      saveAs: job.saveAs,
-    });
-    if (job.saveAs) return request;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<'timeout'>((resolve) => {
-      timer = setTimeout(() => resolve('timeout'), START_TIMEOUT_MS);
-    });
-    const outcome = await Promise.race([request, timeout]);
-    clearTimeout(timer);
-    if (outcome === 'timeout') {
-      request.then(
-        (lateId) => {
-          void ext.downloads.cancel(lateId).catch(() => undefined);
-          void ext.downloads.erase({ id: lateId }).catch(() => undefined);
-        },
-        () => undefined,
-      );
+  private async startBrowserDownload(job: DownloadJob, start: symbol): Promise<void> {
+    const fail = (error: string, retryable: boolean) => {
+      if (this.isCurrent(job.id, start)) this.apply(job.id, { type: 'fail', error, retryable });
+    };
+    const timer = job.saveAs
+      ? undefined
+      : setTimeout(() => fail('The browser did not start the download.', true), START_TIMEOUT_MS);
+    let browserId: number;
+    try {
+      browserId = await ext.downloads.download({
+        url: job.url,
+        filename: job.filename,
+        conflictAction: 'uniquify',
+        saveAs: job.saveAs,
+      });
+    } catch (error) {
+      fail(`The browser refused the download: ${lastErrorMessage(error)}`, false);
+      return;
+    } finally {
+      clearTimeout(timer);
     }
-    return outcome;
+    if (!this.isCurrent(job.id, start)) {
+      await this.discard(browserId);
+      return;
+    }
+    this.browserIndex.set(browserId, job.id);
+    this.apply(job.id, { type: 'started', browserDownloadId: browserId });
+    await this.syncBrowserItem(browserId);
   }
 
-  private async saveStreamOutputs(
-    job: DownloadJob,
-    outputs: Extract<OffscreenEvent, { type: 'stream/ready' }>['outputs'],
-  ): Promise<void> {
+  /** Takes back a browser download: nothing stays on disk or in the browser's list. */
+  private async discard(browserId: number): Promise<void> {
+    this.browserIndex.delete(browserId);
+    await ext.downloads.cancel(browserId).catch(() => undefined);
+    const [item] = await ext.downloads.search({ id: browserId }).catch(() => []);
+    // It was complete before it could be stopped.
+    if (item?.state === 'complete') {
+      await ext.downloads.removeFile(browserId).catch(() => undefined);
+    }
+    await ext.downloads.erase({ id: browserId }).catch(() => undefined);
+  }
+
+  private async saveStreamOutputs(job: DownloadJob, outputs: StreamOutputs): Promise<void> {
+    if (!job.stream) return;
+    const start = this.starts.get(job.id);
     const base = job.filename.replace(/\.[a-z0-9]{1,5}$/i, '');
-    const saved: StreamJobOutput[] = [];
-    for (const [index, output] of outputs.entries()) {
+    const files = outputs.map((output): StreamJobOutput => {
       const suffix =
         output.role === 'audio' && outputs.length > 1
           ? ' (audio)'
           : output.role === 'subtitle'
             ? ' (subtitles)'
             : '';
-      const filename = sanitizePath(`${base}${suffix}.${output.extension}`);
+      return {
+        role: output.role,
+        filename: sanitizePath(`${base}${suffix}.${output.extension}`),
+        browserDownloadId: null,
+        bytes: output.bytes,
+      };
+    });
+    // All files are listed from the start: the job is complete when each of them is saved.
+    this.patch(job.id, {
+      stream: { ...job.stream, phase: 'saving', outputs: files },
+      totalBytes: files.reduce((sum, file) => sum + file.bytes, 0),
+    });
+    for (const [index, file] of files.entries()) {
+      const url = outputs[index]?.blobUrl;
+      if (!url || !this.isCurrent(job.id, start)) return;
+      let browserId: number;
       try {
-        const browserId = await ext.downloads.download({
-          url: output.blobUrl,
-          filename,
+        browserId = await ext.downloads.download({
+          url,
+          filename: file.filename,
           conflictAction: 'uniquify',
           saveAs: job.saveAs && index === 0,
         });
-        this.browserIndex.set(browserId, job.id);
-        saved.push({
-          role: output.role,
-          filename,
-          browserDownloadId: browserId,
-          bytes: output.bytes,
-        });
       } catch (error) {
+        if (!this.isCurrent(job.id, start)) return;
         this.apply(job.id, {
           type: 'fail',
           error: `Could not save the assembled file: ${lastErrorMessage(error)}`,
@@ -373,31 +438,31 @@ export class DownloadManager {
         });
         return;
       }
-    }
-    const current = this.jobs.get(job.id);
-    if (!current?.stream) return;
-    this.patch(job.id, {
-      browserDownloadIds: [
-        ...current.browserDownloadIds,
-        ...saved.flatMap((output) =>
-          output.browserDownloadId != null ? [output.browserDownloadId] : [],
-        ),
-      ],
-      stream: { ...current.stream, phase: 'saving', outputs: saved },
-      totalBytes: saved.reduce((sum, output) => sum + output.bytes, 0),
-    });
-    for (const output of saved) {
-      if (output.browserDownloadId != null) await this.syncBrowserItem(output.browserDownloadId);
+      const current = this.jobs.get(job.id);
+      if (!current?.stream || !this.isCurrent(job.id, start)) {
+        await this.discard(browserId);
+        return;
+      }
+      this.browserIndex.set(browserId, job.id);
+      this.patch(job.id, {
+        browserDownloadIds: [...current.browserDownloadIds, browserId],
+        stream: {
+          ...current.stream,
+          outputs: current.stream.outputs.with(index, { ...file, browserDownloadId: browserId }),
+        },
+      });
+      await this.syncBrowserItem(browserId);
     }
   }
 
   private async onStreamOutputChanged(job: DownloadJob, delta: DownloadDelta): Promise<void> {
+    if (isTerminal(job.state)) return;
+    const outputs = job.stream?.outputs ?? [];
     const state = delta.state?.current;
     if (state === 'complete') {
       const done = this.completedOutputs.get(job.id) ?? new Set<number>();
       done.add(delta.id);
       this.completedOutputs.set(job.id, done);
-      const outputs = job.stream?.outputs ?? [];
       const allDone =
         outputs.length > 0 &&
         outputs.every(
@@ -411,22 +476,42 @@ export class DownloadManager {
         finalPath: first?.filename ?? null,
         totalBytes: outputs.reduce((sum, output) => sum + output.bytes, 0),
       });
-      void this.pump();
     } else if (state === 'interrupted') {
       const description = describeInterruptReason(delta.error?.current ?? 'FAILED');
-      if (description.cancelled) await this.cancel(job);
-      else this.apply(job.id, { type: 'fail', error: description.message, retryable: false });
+      this.apply(
+        job.id,
+        description.cancelled
+          ? { type: 'cancel' }
+          : { type: 'fail', error: description.message, retryable: false },
+      );
+      // Files that are complete stay; the browser ignores cancelling those.
+      for (const { browserDownloadId } of outputs) {
+        if (browserDownloadId != null) {
+          await ext.downloads.cancel(browserDownloadId).catch(() => undefined);
+        }
+      }
     }
   }
 
-  private async cancel(job: DownloadJob): Promise<void> {
-    this.apply(job.id, { type: 'cancel' });
-    if (job.kind === 'stream') await this.deps.streams.cancel(job.id).catch(() => undefined);
+  /** Stops a job for the user. Nothing of an unfinished download stays on disk. */
+  private async cancel(jobId: string): Promise<void> {
+    const job = this.jobs.get(jobId);
+    if (!job || isTerminal(job.state)) return;
+    this.apply(jobId, { type: 'cancel' });
+    if (job.kind === 'stream') {
+      await this.deps.streams.release(jobId).catch(() => undefined);
+      // The files of a stream belong together: some of them alone are not what was asked for.
+      for (const { browserDownloadId } of job.stream?.outputs ?? []) {
+        if (browserDownloadId != null) await this.discard(browserDownloadId);
+      }
+      return;
+    }
     for (const id of job.browserDownloadIds) {
       const [item] = await ext.downloads.search({ id }).catch(() => []);
       if (item?.state === 'in_progress') await ext.downloads.cancel(id).catch(() => undefined);
+      // An attempt that waits to go on: the browser deletes its partial file with the entry.
+      if (item?.state === 'interrupted') await ext.downloads.erase({ id }).catch(() => undefined);
     }
-    void this.pump();
   }
 
   private async reconcile(): Promise<void> {
@@ -434,12 +519,11 @@ export class DownloadManager {
       if (isTerminal(job.state) || job.state === 'queued') continue;
       if (job.kind === 'stream') {
         const outputs = job.stream?.outputs ?? [];
-        if (outputs.length > 0) {
-          for (const output of outputs) {
-            if (output.browserDownloadId != null)
-              await this.syncBrowserItem(output.browserDownloadId);
-          }
+        const saved = outputs.flatMap((output) => output.browserDownloadId ?? []);
+        if (outputs.length > 0 && saved.length === outputs.length) {
+          for (const id of saved) await this.syncBrowserItem(id);
         } else if (!(await this.deps.streams.isActive(job.id).catch(() => false))) {
+          for (const id of saved) await this.discard(id);
           this.apply(job.id, {
             type: 'fail',
             error: 'The stream download was interrupted.',
@@ -463,13 +547,27 @@ export class DownloadManager {
 
   private async syncBrowserItem(browserId: number): Promise<void> {
     const [item] = await ext.downloads.search({ id: browserId });
-    if (!item) return;
+    if (!item) {
+      this.lost(browserId);
+      return;
+    }
     await this.onBrowserDownloadChanged({
       id: browserId,
       state: { current: item.state },
       paused: { current: item.paused },
       ...(item.error ? { error: { current: item.error } } : {}),
       ...(item.filename ? { filename: { current: item.filename } } : {}),
+    });
+  }
+
+  /** The browser's record of a download is gone, for example because its list was cleared. */
+  private lost(browserId: number): void {
+    const jobId = this.browserIndex.get(browserId);
+    if (!jobId) return;
+    this.apply(jobId, {
+      type: 'fail',
+      error: 'The browser no longer lists this download, so its result is unknown.',
+      retryable: false,
     });
   }
 
@@ -482,6 +580,7 @@ export class DownloadManager {
     this.changed();
     if (isTerminal(next.state)) void this.finalize(next);
     if (event.type === 'fail' && next.state === 'queued') this.scheduleRetry(next);
+    if (isActive(job.state) && !isActive(next.state)) this.pump();
     return next;
   }
 
@@ -497,7 +596,7 @@ export class DownloadManager {
     this.cooldown.set(job.id, this.deps.now() + delay);
     setTimeout(() => {
       this.cooldown.delete(job.id);
-      void this.pump();
+      this.pump();
     }, delay);
   }
 
@@ -513,12 +612,39 @@ export class DownloadManager {
         if (!job.incognito && settings.creator.addToInventory) {
           await this.deps.recordInventory(inventoryItemFromJob(job, settings));
         }
-        if (settings.downloads.notifyOnComplete) await this.deps.notifyComplete(job);
+        // The system may keep a list of notifications.
+        if (!job.incognito && settings.downloads.notifyOnComplete) {
+          await this.deps.notifyComplete(job);
+        }
       }
     } catch (error) {
       console.warn('MediaGrab: could not record a finished download', error);
     }
+    // The user may have started it again while the lines above were at work.
+    if (!isTerminal(this.jobs.get(job.id)?.state ?? job.state)) return;
     if (job.kind === 'stream') await this.deps.streams.release(job.id).catch(() => undefined);
+    if (job.incognito) await this.unlist(job);
+  }
+
+  /**
+   * The browser saves files from private windows as those of ordinary ones and
+   * would keep them in its list of downloads: takes them off it. The files stay.
+   */
+  private async unlist(job: DownloadJob): Promise<void> {
+    for (const id of job.browserDownloadIds) {
+      this.browserIndex.delete(id);
+      await ext.downloads.erase({ id }).catch(() => undefined);
+    }
+    this.patch(job.id, { browserDownloadIds: [] });
+    await this.forgetPrivate();
+  }
+
+  private forget(jobId: string): void {
+    for (const id of this.jobs.get(jobId)?.browserDownloadIds ?? []) this.browserIndex.delete(id);
+    this.jobs.delete(jobId);
+    this.starts.delete(jobId);
+    this.finalized.delete(jobId);
+    this.completedOutputs.delete(jobId);
   }
 
   private trim(): void {
@@ -528,7 +654,7 @@ export class DownloadManager {
       .sort((a, b) => a.createdAt - b.createdAt);
     while (this.jobs.size > MAX_KEPT_JOBS && finished.length > 0) {
       const oldest = finished.shift();
-      if (oldest) this.jobs.delete(oldest.id);
+      if (oldest) this.forget(oldest.id);
     }
   }
 
@@ -565,7 +691,8 @@ export class DownloadManager {
       const browserId = job.browserDownloadIds.at(-1);
       if (browserId == null) continue;
       const [item] = await ext.downloads.search({ id: browserId });
-      if (!item || item.state !== 'in_progress') continue;
+      if (!item) this.lost(browserId);
+      if (item?.state !== 'in_progress') continue;
       this.apply(job.id, {
         type: 'progress',
         bytesReceived: item.bytesReceived,

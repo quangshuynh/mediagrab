@@ -13,6 +13,8 @@ export interface SegmentPlan {
   extension: string;
   init: SegmentRef | null;
   segments: SegmentRef[];
+  /** Time on the media's own clock, in seconds, at which the presentation starts. */
+  timeOffset: number;
   duration: number | null;
   estimatedSize: number | null;
 }

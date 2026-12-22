@@ -142,6 +142,25 @@ describe('classifyCandidate: direct files', () => {
     expect(result.mime).toBe('video/x-matroska');
   });
 
+  it.each([
+    // Firebase Storage puts the whole path of a file in one encoded segment.
+    ['https://storage.test/v0/b/course/o/videos%2FLesson%201.mp4?alt=media', 'Lesson 1.mp4'],
+    ['https://x.test/get/videos%5Clesson.mp4', 'lesson.mp4'],
+    ['https://x.test/get/videos%2F?type=mp4', 'videos.mp4'],
+  ])('leaves folders out of the file name of %s', (url, filename) => {
+    const result = media(classifyCandidate(candidate(url, { mimeHint: 'video/mp4' })));
+    expect(result.filename).toBe(filename);
+  });
+
+  it.each([
+    // Unified Streaming names the folder, not the playlist.
+    ['https://x.test/video/tears-of-steel.ism/.m3u8', 'tears-of-steel.ism.m3u8'],
+    ['https://x.test/video/tears%20of%20steel/.mpd?t=1', 'tears of steel.mpd'],
+    ['https://x.test/.mp4', 'video.mp4'],
+  ])('names %s, whose own name is only an extension', (url, filename) => {
+    expect(media(classifyCandidate(candidate(url))).filename).toBe(filename);
+  });
+
   it('uses the Content-Disposition filename', () => {
     const result = media(
       classifyCandidate(
@@ -335,6 +354,21 @@ describe('classifyCandidate: streams and segments', () => {
         }),
       ).kind,
     ).toBe('segment');
+  });
+
+  it('recognises fragments by their extension when the server calls them video files', () => {
+    for (const name of ['0.m4s', 'v-12.cmfv', 'a-12.cmfa']) {
+      expect(
+        classifyCandidate(
+          candidate(`https://chunk.x.test/v1/chunk/abc/${name}?signature=s`, {
+            method: 'network',
+            mimeHint: 'video/mp4',
+            mimeFromHeader: true,
+            requestType: 'xmlhttprequest',
+          }),
+        ).kind,
+      ).toBe('segment');
+    }
   });
 
   it('classifies partial MP4 responses fetched by scripts as player segments', () => {

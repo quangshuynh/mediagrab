@@ -1,6 +1,7 @@
 import { hashString } from '../util/text';
-import type { ClassifiedMedia } from './classify';
-import type { MediaRecord, QualityVariant } from './types';
+import { unsupported, type ClassifiedMedia } from './classify';
+import { extensionOfFilename, lookupExtension } from './formats';
+import type { MediaRecord, PlayerDetails, QualityVariant } from './types';
 
 export interface PageContext {
   tabId: number;
@@ -55,6 +56,7 @@ export function createRecord(classified: ClassifiedMedia, context: PageContext):
     confidence: classified.confidence,
     provider: classified.provider,
     player: classified.player,
+    scripted: classified.scripted,
   };
 }
 
@@ -64,7 +66,8 @@ export function createRecord(classified: ClassifiedMedia, context: PageContext):
  * - Known values are never replaced by unknown ones.
  * - Format fields (category, MIME, capability) follow the strongest evidence.
  * - Measurements that change as media loads (dimensions, duration) take the
- *   latest known observation.
+ *   latest known observation, and so does the title of a player, which may play
+ *   the next video.
  * - User state (hidden) and stream analysis results are preserved.
  */
 export function mergeRecord(
@@ -75,7 +78,10 @@ export function mergeRecord(
   const stronger = incoming.confidence > existing.confidence;
   const analysisLocked = existing.stream != null && existing.stream.state !== 'pending';
   const takeFormat = stronger && !analysisLocked;
-  const preferIncomingUrl = RANGE_QUERY.test(existing.url) && !RANGE_QUERY.test(incoming.url);
+  // A player is known by its element: its address changes with what it plays.
+  const preferIncomingUrl =
+    incoming.player?.kind === 'element' ||
+    (RANGE_QUERY.test(existing.url) && !RANGE_QUERY.test(incoming.url));
 
   return {
     ...existing,
@@ -101,7 +107,9 @@ export function mergeRecord(
       : existing.domSources,
     lastSeenAt: Math.max(existing.lastSeenAt, now),
     thumbnailUrl: existing.thumbnailUrl ?? incoming.thumbnailUrl,
-    title: existing.title ?? incoming.title,
+    title: takesTitle(existing.player, incoming.player)
+      ? (incoming.title ?? existing.title)
+      : (existing.title ?? incoming.title),
     variants: mergeVariants(existing.variants, incoming.variants),
     likelyAd: existing.likelyAd || incoming.likelyAd,
     thumbnailOf: existing.thumbnailOf ?? incoming.thumbnailOf,
@@ -110,8 +118,94 @@ export function mergeRecord(
     frameUrl: existing.frameUrl ?? incoming.frameUrl,
     confidence: Math.max(existing.confidence, incoming.confidence),
     provider: existing.provider ?? incoming.provider,
-    // A player's state (started, Media Source, protection) follows the latest report.
-    player: incoming.player ?? existing.player,
+    player: mergePlayer(existing.player, incoming.player),
+    scripted: existing.scripted === true && incoming.scripted,
+  };
+}
+
+/** Whether a player is to be renamed: titles of the page replace general ones and older ones. */
+function takesTitle(existing: PlayerDetails | null, incoming: PlayerDetails | null): boolean {
+  if (!incoming?.titleFromPage) return false;
+  return incoming.kind === 'element' || !existing?.titleFromPage;
+}
+
+/** A player's state (started, Media Source, protection) follows the latest report. */
+function mergePlayer(
+  existing: PlayerDetails | null,
+  incoming: PlayerDetails | null,
+): PlayerDetails | null {
+  if (!existing || !incoming) return incoming ?? existing;
+  const titleFromPage = existing.titleFromPage || incoming.titleFromPage;
+  if (incoming.kind === 'element') return { ...incoming, titleFromPage };
+  // The page around an embedded player does not know what the player's frame reported.
+  return {
+    ...incoming,
+    started: incoming.started ?? existing.started,
+    encrypted: incoming.encrypted || existing.encrypted,
+    mediaSource: incoming.mediaSource || existing.mediaSource,
+    titleFromPage,
+  };
+}
+
+/**
+ * Joins the two records of an embedded player: the page around it knows its
+ * address, the player's own frame what it plays. The title of a known video
+ * site names the video; otherwise the page says best what the player is for.
+ */
+export function joinEmbed(embed: MediaRecord, inner: MediaRecord): MediaRecord {
+  if (!embed.player || !inner.player) return embed;
+  const outer = embed.player;
+  const own = inner.player;
+  const named = own.titleFromPage && (embed.provider != null || !outer.titleFromPage);
+  const encrypted = outer.encrypted || own.encrypted;
+  return {
+    ...embed,
+    title: named ? inner.title : embed.title,
+    width: inner.width ?? embed.width,
+    height: inner.height ?? embed.height,
+    duration: inner.duration ?? embed.duration,
+    live: inner.live ?? embed.live,
+    thumbnailUrl: embed.thumbnailUrl ?? inner.thumbnailUrl,
+    methods: union(embed.methods, inner.methods),
+    domSources: union(embed.domSources, inner.domSources),
+    lastSeenAt: Math.max(embed.lastSeenAt, inner.lastSeenAt),
+    unsupported: encrypted ? unsupported('encrypted') : embed.unsupported,
+    player: {
+      ...outer,
+      started: outer.started === true || own.started === true,
+      encrypted,
+      mediaSource: outer.mediaSource || own.mediaSource,
+      titleFromPage: outer.titleFromPage || own.titleFromPage,
+    },
+  };
+}
+
+/**
+ * Joins two records of one file: the address a page names, and the one a
+ * server sent the request on to. The page's address stays, as the other one
+ * is often valid only for a while; what the response said about the file is added.
+ */
+export function absorbRecord(requested: MediaRecord, final: MediaRecord): MediaRecord {
+  let joined = requested;
+  for (const method of final.methods) {
+    joined = mergeRecord(
+      joined,
+      {
+        ...final,
+        kind: 'media',
+        method,
+        domSource: null,
+        elementKey: null,
+        scripted: final.scripted ?? false,
+      },
+      final.lastSeenAt,
+    );
+  }
+  const named = lookupExtension(extensionOfFilename(requested.filename) ?? '') != null;
+  return {
+    ...joined,
+    url: requested.url,
+    filename: named ? requested.filename : joined.filename,
   };
 }
 

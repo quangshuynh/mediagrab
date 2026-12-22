@@ -205,6 +205,13 @@ export function checkPackage(files, { version }) {
   if (manifest.version !== version) {
     problems.push(`manifest version ${manifest.version} does not match package.json ${version}`);
   }
+  const worker = manifest.background?.service_worker;
+  const expectedWorker = `background-${manifest.version}.js`;
+  if (worker !== expectedWorker) {
+    problems.push(
+      `the background script is ${worker}, expected ${expectedWorker}: with the same name in every version, browsers go on running the old one after an update`,
+    );
+  }
   for (const [key, expected] of Object.entries(EXPECTED_MANIFEST)) {
     if (!sameList(manifest[key], expected)) {
       problems.push(

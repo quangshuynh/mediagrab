@@ -67,15 +67,19 @@ function baseLanguage(language: string | null | undefined): string | null {
 }
 
 /**
- * Chooses an audio rendition: the requested language first (falling back to
- * the manifest default), then the preferred format, then the default flag and
- * the highest bitrate.
+ * Chooses an audio rendition for a video quality: one of the group the quality
+ * names, if any (`groupId`), in the requested language (falling back to the
+ * manifest default), then the preferred format, then the default flag and the
+ * highest bitrate.
  */
 export function selectAudioRendition(
-  renditions: StreamRendition[],
+  all: StreamRendition[],
   preference: AudioFormatPreference,
   language: string | null,
+  groupId: string | null = null,
 ): StreamRendition | null {
+  const group = groupId ? all.filter((rendition) => rendition.audioGroupId === groupId) : [];
+  const renditions = group.length > 0 ? group : all;
   if (renditions.length === 0) return null;
   const wanted = baseLanguage(language);
   let pool = wanted ? renditions.filter((r) => baseLanguage(r.language) === wanted) : [];

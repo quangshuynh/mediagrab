@@ -2,12 +2,14 @@
 <html lang="en">
 <head><meta charset="utf-8"><title>More streaming fixtures · MediaGrab</title><link rel="stylesheet" href="/assets/site.css"></head>
 <body>
-<header><h1>More streaming fixtures</h1><p>Streams whose codecs an MP4 file cannot hold without converting them.</p></header>
+<header><h1>More streaming fixtures</h1><p>Streams that need special care when they are joined into one file.</p></header>
 <main>
 <section><h2>Manifests</h2><ul>
 <li><a href="/media/hls/ts-mp3/index.m3u8">HLS (MPEG-TS with MP3 audio)</a></li>
+<li><a href="/manifests/hls-break/master.m3u8">HLS with a break in its timeline</a></li>
+<li><a href="/manifests/dash-offset.mpd">DASH with a time offset</a></li>
 </ul>
-<p class="note">MediaGrab saves these as the original transport stream instead of an MP4 file.</p></section>
+<p class="note">An MP4 file cannot hold MP3 audio from a transport stream without converting it, so MediaGrab saves the first one as it is.</p></section>
 </main>
 </body>
 </html>

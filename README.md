@@ -11,83 +11,125 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/quangshuynh/mediagrab/releases/latest"><b>Download the latest release</b></a>
+  for Chrome, Brave or Edge<br>
+  <a href="#install">Install</a> &middot;
+  <a href="#update">Update</a> &middot;
+  <a href="#known-limitations">Known limitations</a> &middot;
+  <a href="#troubleshooting">Troubleshooting</a>
+</p>
+
+<p align="center">
   <img src="docs/screenshots/popup-video.png" width="360" alt="The MediaGrab popup listing the videos and subtitles found on a page">
   &nbsp;
   <img src="docs/screenshots/popup-stream-quality.png" width="360" alt="Choosing the quality and audio track of HLS and DASH streams in the popup">
 </p>
 
-MediaGrab is a Manifest V3 browser extension for Chrome, Edge and Brave. It
-reads the current page, lists the media it finds with what is actually known
-about each item (format, resolution, duration, size), and downloads what you
-pick through the browser's own download manager. Everything happens on your
-device: MediaGrab has no server, sends nothing anywhere and asks for website
-access only when you want automatic detection on a site.
+MediaGrab is a browser extension. It reads the current page, lists the media
+it finds with what is actually known about each item (format, resolution,
+duration, size), and downloads what you pick through the browser's own
+download manager. Everything happens on your device: MediaGrab has no server,
+sends nothing anywhere, and asks for website access only when you want media
+to be detected without a click.
 
 It does not bypass DRM, paywalls, logins or any other access restriction.
 Encrypted and DRM-protected media is recognised and explained, never
-downloaded. It does not work on every website either: what it does with
-YouTube, Skool classrooms, embedded players and streams, and how far each has
-been checked, is in the [compatibility matrix](docs/compatibility.md#sites-and-players).
+downloaded. It does not work on every website either: see
+[Known limitations](#known-limitations).
 
 ## Contents
 
 - [Features](#features)
-- [Install](#install)
+- [Supported browsers](#supported-browsers)
+- [Install](#install) and [update](#update)
 - [Using MediaGrab](#using-mediagrab)
+- [Permissions and privacy](#permissions-and-privacy)
+- [Known limitations](#known-limitations)
+- [Troubleshooting](#troubleshooting)
 - [Supported media](#supported-media)
-- [Privacy](#privacy)
 - [Performance](#performance)
-- [Building and testing](#building-and-testing)
-- [Architecture](#architecture)
+- [Source code, building and testing](#source-code-building-and-testing)
 - [Documentation](#documentation)
 - [Contributing](#contributing) and [licence](#licence)
 
 ## Features
 
-| Area                     | What MediaGrab does                                                                                                                                       | Status                                              |
-| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
-| Detection on request     | Clicking the toolbar button scans the current page once (`activeTab`), with no standing website access                                                    | Supported                                           |
-| Automatic detection      | On sites you allow, watches pages as they change: lazy-loaded images, players added later, single-page-app navigation, frames                             | Supported                                           |
-| Network detection        | Notices media and stream manifests that players request in the background, reading only response type, size and suggested file name                       | Supported                                           |
-| Page content             | `<video>`, `<audio>`, `<source>`, `<img>`, `srcset`, `<picture>`, lazy-loading attributes, `<track>`, media links, `<embed>`/`<object>`, Open Graph media | Supported                                           |
-| Classification           | Deterministic: content type, `type` attribute, file extension, element; duplicates merged; ad and thumbnail detection; "Unknown" instead of guesses       | Supported                                           |
-| Direct downloads         | Browser download manager, queue with a concurrency limit, pause, resume, cancel, automatic retries, duplicate-name handling, safe file names              | Supported                                           |
-| Players and embeds       | Video players on the page, in shadow DOM and in frames (YouTube, Vimeo, Loom, Wistia and others), with title, thumbnail, duration and a link to the video | Supported (recognition)                             |
-| Page and player status   | One status per page and per player, from "Stream detected" to "Official download required", with what to do next                                          | Supported                                           |
-| Diagnostics              | Why media was or was not found, with a report to share that contains no page addresses, titles or other page content                                      | Supported                                           |
-| HLS and DASH             | Quality, audio track and subtitle selection; segments assembled into one MP4 file on disk without re-encoding or holding it in memory                     | Supported (VOD, unencrypted)                        |
-| Separate audio and video | Joined into one MP4 file without re-encoding when both are fragmented MP4, or MPEG-TS with H.264 and AAC                                                  | Supported ([details](docs/streaming.md#mp4-output)) |
-| Encrypted, DRM, live     | Recognised, labelled and explained                                                                                                                        | Never downloaded / live: not in this version        |
-| Official download tools  | Platforms that allow downloads only through their own tools are named, with a link to them (YouTube Studio for your own uploads)                          | Supported                                           |
-| Popup                    | Search, category filters, sorting, preview, details, copy links, hide items, light and dark themes                                                        | Supported                                           |
-| Manager page             | Library of detected media with grouping, multi-select and batch download; download queue; history; settings                                               | Supported                                           |
-| Creator tools            | Source tracking, attribution (creator and licence only when the page states them), tags, projects, file name templates, CSV / JSON / Markdown export      | Supported                                           |
-| Settings                 | Import, export and reset; per-site allow and block lists; retention controls; one-click data clearing                                                     | Supported                                           |
-| Firefox                  | Same code base, built for Firefox's Manifest V3                                                                                                           | Planned ([roadmap](docs/roadmap.md))                |
+- **Finds media where pages keep it:** players, links, lazy-loaded images,
+  frames, web components, and the files and streams a player requests in the
+  background.
+- **Saves streams as one MP4 file:** HLS and DASH video on demand, with a
+  choice of quality, audio track and subtitles. Separate sound and picture are
+  joined without re-encoding. No other program is needed.
+- **A download queue:** pause, resume, cancel, automatic retries, safe file
+  names, and long videos that are written to disk instead of filling memory.
+- **Says what is possible:** each item shows whether it can be downloaded and,
+  if not, why. Unknown values are shown as unknown, never guessed.
+- **Recognises players:** YouTube, Vimeo, Loom, Wistia and others, with title
+  and length, and a link to the platform's own download tool where there is
+  one.
+- **Keeps an overview:** a manager page with search, batch download, history,
+  and an inventory of sources, creators and licences to export.
+- **Explains itself:** _Diagnostics_ shows why something was or was not found,
+  in a report that contains no page addresses or titles.
+
+Every feature with its status: [docs/features.md](docs/features.md).
 
 <p align="center">
   <img src="docs/screenshots/manager-library.png" width="820" alt="The manager page with detected media grouped by type, and a preview with details">
 </p>
 
+## Supported browsers
+
+| Browser                                    | Package  | Status                                                                                  |
+| ------------------------------------------ | -------- | --------------------------------------------------------------------------------------- |
+| Brave                                      | `chrome` | Fully tested                                                                            |
+| Chromium                                   | `chrome` | Fully tested, on every change                                                           |
+| Google Chrome                              | `chrome` | Partially tested: everything except one test that Chrome does not let testing tools run |
+| Microsoft Edge                             | `edge`   | Partially tested: the automated tests pass, but no website was tried in Edge itself     |
+| Opera, Vivaldi and other Chromium browsers | `chrome` | Not tested                                                                              |
+| Firefox, Safari                            |          | Not supported                                                                           |
+
+MediaGrab needs version 116 of these browsers or later. The tests ran in version
+159, the current one, on Windows and Linux; macOS was not tried. What each status
+means and which websites were checked:
+[docs/compatibility.md](docs/compatibility.md).
+
 ## Install
 
-MediaGrab is not in an extension store yet. Install it from a release package:
+You need nothing but the browser: no Node.js, no Git, no FFmpeg, no account.
+MediaGrab is not in an extension store yet, so you install it from a ZIP file:
 
-1. Download `mediagrab-<version>-chrome.zip` (Chrome, Brave) or
-   `mediagrab-<version>-edge.zip` (Edge) from the
-   [latest release](../../releases/latest).
-2. Extract the ZIP into a folder you will keep (the browser loads the extension
-   from that folder every time it starts).
-3. Open `chrome://extensions` (Brave: `brave://extensions`, Edge:
-   `edge://extensions`).
-4. Turn on **Developer mode** (top right in Chrome and Brave, left sidebar in Edge).
-5. Click **Load unpacked**.
-6. Select the extracted folder. MediaGrab appears in the extensions menu; pin
-   it to the toolbar for one-click access.
+1. Download the ZIP file for your browser from the
+   [latest release](https://github.com/quangshuynh/mediagrab/releases/latest):
+   `mediagrab-<version>-chrome.zip` for Chrome and Brave,
+   `mediagrab-<version>-edge.zip` for Edge.
+2. Extract it into a folder you will keep. The browser loads MediaGrab from
+   that folder every time it starts, so do not move or delete it.
+3. Open the extensions page: type `chrome://extensions` in the address bar
+   (Brave: `brave://extensions`, Edge: `edge://extensions`).
+4. Turn on **Developer mode** (top right in Chrome and Brave, left sidebar in
+   Edge).
+5. Click **Load unpacked** and select the extracted folder, the one that
+   contains `manifest.json`.
+6. Click the puzzle-piece icon in the toolbar and pin MediaGrab.
 
-The only install warning is "Manage your downloads". See
-[docs/installation.md](docs/installation.md) for updating, removing and
-building the package yourself.
+The only warning at installation is "Manage your downloads". More detail,
+checksums and removing: [docs/installation.md](docs/installation.md).
+
+## Update
+
+Your settings, allowed sites, history and inventory belong to the folder you
+installed from, so keep that folder:
+
+1. Download and extract the new ZIP file.
+2. Copy the new files into the folder you installed MediaGrab from, and
+   replace the old ones.
+3. On the extensions page, click the reload arrow on MediaGrab's card.
+
+**Do not click _Remove_:** that deletes everything MediaGrab stored. Loading
+the new version from another folder installs a second copy that starts empty.
+To be on the safe side, _Settings → Settings file → Export settings_ saves
+your settings to a file first.
 
 ## Using MediaGrab
 
@@ -109,7 +151,8 @@ building the package yourself.
   and the browser asks you to allow that one site. To detect media on every
   website without allowing sites one by one, turn on _Allow access to all
   websites_ under _Settings → Site access_. It is off until you turn it on,
-  and you can turn it off or remove single sites there at any time.
+  and you can turn it off or remove single sites there at any time. Pages that
+  are already open need a reload.
 - **Manage**: the manager page (layout icon in the popup) has the full library,
   the download queue, history, the media inventory and settings.
 
@@ -138,6 +181,65 @@ More screenshots, all taken from the real extension by
 [empty page](docs/screenshots/popup-empty.png) and
 [dark theme](docs/screenshots/popup-dark.png).
 
+## Permissions and privacy
+
+MediaGrab has no account, telemetry, analytics, ads or remote code, and it
+installs without access to any website.
+
+| What the browser asks                       | When                                                          | What it is for                                                                  |
+| ------------------------------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| "Manage your downloads"                     | At installation                                               | Saving files through the browser's download manager                             |
+| Nothing                                     | When you click MediaGrab's button                             | The click lets MediaGrab read that one tab until it goes to another page        |
+| "Read and change your data on" one site     | When you choose _Detect automatically here_                   | Detecting media on that site without a click                                    |
+| "Read and change your data on all websites" | When you turn on _Allow access to all websites_ in _Settings_ | The same on every website, except those you list under _Never scan these sites_ |
+| Notifications                               | When you turn on _Notify me when a download finishes_         | That message                                                                    |
+
+"Read and change" is the browser's wording for any access to a site. MediaGrab
+reads media and never changes a page. You can take access back at any time
+under _Settings → Site access_; it ends at once, also in pages that are open.
+
+- It only requests addresses the page itself uses: the media you download or
+  preview, the manifest of a stream it shows you, and preview images if you
+  leave thumbnails on.
+- It reads four response headers (type, length, range, suggested file name).
+  Never cookies, passwords, request bodies or what you type.
+- History stores links without credentials and signed parameters. Private
+  windows are off by default. Everything can be cleared in one step.
+
+Everything it reads, stores and requests: [PRIVACY.md](PRIVACY.md). Reporting a
+vulnerability: [SECURITY.md](SECURITY.md).
+
+## Known limitations
+
+- **Protected media is never downloaded:** encrypted streams, DRM, and
+  anything behind a login or paywall you have no access to.
+- **YouTube videos are recognised, not downloaded.** YouTube allows downloads
+  only through its own tools; MediaGrab links to them.
+- **Not every website works.** Some players hide their stream so that only
+  they can play it. MediaGrab then says so.
+- **Skool classrooms** are covered by tests on pages built like them. The live
+  site is not part of those tests: see the
+  [list of sites and players](docs/compatibility.md#sites-and-players).
+- **Live streams** are recognised, not recorded.
+- **No automatic updates**, because MediaGrab is not in a store yet.
+
+The full list, with reasons: [docs/limitations.md](docs/limitations.md).
+
+## Troubleshooting
+
+| Problem                                            | Try this                                                                                                                              |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| Nothing is found                                   | Start playback, then click _Scan again_. After allowing access to a site, reload its pages that were already open                     |
+| A player asks for another site's permission        | Click _Allow_ next to it. Embedded players run on their own site, which the browser protects separately                               |
+| The server refuses the file or sends a web page    | The link has expired or needs a sign-in. Reload the page, play the video, and download again                                          |
+| "Manifest file is missing" when loading the folder | Select the folder that contains `manifest.json`. Some programs extract into a folder inside a folder                                  |
+| MediaGrab is gone after a restart                  | The folder it was loaded from was moved or deleted. Put it back, or load it again                                                     |
+| Settings are gone after an update                  | The new version was loaded from another folder, as a second copy. Remove that copy, and replace the files in the first folder instead |
+
+More: [docs/troubleshooting.md](docs/troubleshooting.md). Still stuck? Open an
+[issue](https://github.com/quangshuynh/mediagrab/issues) and attach the
+report from _Diagnostics → Copy report_.
+
 ## Supported media
 
 | Category  | Formats                                                                                                                                                                                                                    |
@@ -157,38 +259,23 @@ apart from _downloadable_ and never presents a manifest as if it were the video.
 Details: [docs/formats.md](docs/formats.md) and
 [docs/streaming.md](docs/streaming.md).
 
-## Privacy
-
-- No account, telemetry, analytics, ads or remote code. MediaGrab only
-  requests addresses the page itself uses: the media you download or preview,
-  the manifest of a stream it shows you (to list its qualities), and, if you
-  leave thumbnails on, the page's own preview images.
-- Installs with access to no website. Reading a page needs your click
-  (`activeTab`) or a site you allowed; you can revoke access at any time.
-- Reads four response headers for network detection (type, length, range,
-  suggested file name). Never cookies, credentials or request bodies.
-- History stores links with credentials and signed parameters removed, and file
-  locations relative to your download folder. Private windows are off by
-  default. Everything can be cleared in one step.
-
-Full details: [PRIVACY.md](PRIVACY.md). Security reports: [SECURITY.md](SECURITY.md).
-
 ## Performance
 
 Measured in real Chromium with `npm run perf` on a page with 600 images, 40
 videos and 2,000 links (medians of ten runs; method and all numbers in
 [docs/performance.md](docs/performance.md)):
 
-- Installed without site access, MediaGrab runs no code in pages and has no
-  measurable effect on load time.
-- With automatic detection, it used about 41 ms of the page's main thread in
-  total, in slices of at most 8 ms, and added 0.8 MB to the page's memory.
-- The popup shows its first results about 130 ms after opening; a scan on
-  click finds the page's media in about a third of a second.
+- Installed without site access, MediaGrab runs no code in pages.
+- With automatic detection, it used about 53 ms of the page's main thread in
+  total, in slices of at most 8 ms, and added about 1 MB to the page's memory.
+- The popup shows its first results about 190 ms after opening; a scan on
+  click finds the page's media in about half a second.
 
-## Building and testing
+## Source code, building and testing
 
-Requires Node.js 20.19 or later (the project pins 24 in `.nvmrc`).
+The code is in this repository, under the [MIT licence](LICENSE). Building it
+needs Node.js 20.19 or later (the project pins 24 in `.nvmrc`); using it does
+not.
 
 ```sh
 npm ci                  # install dependencies
@@ -199,7 +286,7 @@ npm run package         # release ZIPs for Chrome and Edge in .output/, then ver
 npm run verify:package  # checks the release ZIPs and SHA256SUMS.txt again
 npm run check           # typecheck, lint, formatting and unit tests
 npm run test:e2e        # end-to-end tests in real Chromium (builds first)
-npm run test:package    # installs the release ZIP in a clean profile and updates it
+npm run test:package    # installs the release ZIP in a clean profile and updates to it
 ```
 
 The end-to-end tests load the real extension into the Chromium build that
@@ -208,7 +295,7 @@ download real files from a local fixture site and verify them byte for byte.
 See [docs/development.md](docs/development.md) and
 [docs/testing.md](docs/testing.md).
 
-## Architecture
+### Architecture
 
 ```
 web page                 service worker                    extension pages
@@ -232,10 +319,10 @@ restarts and the reasons behind each choice.
 
 ## Documentation
 
-- [Installation](docs/installation.md) and [troubleshooting](docs/troubleshooting.md)
+- [Installation](docs/installation.md), [troubleshooting](docs/troubleshooting.md) and [all features](docs/features.md)
+- [Browsers and websites tested](docs/compatibility.md) and [known limitations](docs/limitations.md)
 - [Supported formats](docs/formats.md) and [streaming](docs/streaming.md)
-- [Architecture](docs/architecture.md), [development](docs/development.md) and [testing](docs/testing.md)
-- [Browser compatibility](docs/compatibility.md) and [known limitations](docs/limitations.md)
+- [Architecture](docs/architecture.md), [development](docs/development.md), [testing](docs/testing.md) and [releasing](docs/releasing.md)
 - [Performance](docs/performance.md)
 - [Companion app design (FFmpeg)](docs/companion.md)
 - [Roadmap](docs/roadmap.md) and [progress checklist](docs/progress.md)

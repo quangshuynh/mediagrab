@@ -3,10 +3,16 @@
  * Local fixture web server for development and end-to-end tests.
  *
  * Serves tests/fixtures/site with Range support, plus test routes:
- *   /generated/<name>?bytes=N[&rate=B]   deterministic bytes (see generatedByte), optional bytes/s limit
+ *   /generated/<name>?bytes=N[&rate=B][&wait=MS][&cut=C]
+ *                                        deterministic bytes (see generatedByte), optionally limited to B
+ *                                        bytes/s, answered after MS, or with every response cut off after
+ *                                        C bytes
  *   /flaky/<path>[?key=K][&resumable=0][&mode=error]
  *                                        first request is cut off mid-transfer (optionally without range
  *                                        support) or, with mode=error, answered with 503; later ones succeed
+ *   /joined/<name>?parts=<path>,<path>[&cut=C]
+ *                                        fixture files joined into one, with every response optionally cut
+ *                                        off after C bytes
  *   /forbidden/<path>                    always 403
  *   /redirect/<path>                     302 to /<path>
  *   /served/<any>?file=<path>[&type=T][&disposition=N]
@@ -16,7 +22,7 @@
  *
  * Usage: node tests/server/serve.mjs [--port 4173] [--cdn-port 4174]
  */
-import { createReadStream, existsSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { dirname, extname, join, normalize, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -98,6 +104,7 @@ export function createFixtureServer({ name = 'site' } = {}) {
       Math.min(Number(url.searchParams.get('bytes') ?? 1048576), 512 * 1024 * 1024),
     );
     const rate = Number(url.searchParams.get('rate') ?? 0);
+    const cut = Number(url.searchParams.get('cut') ?? 0);
     const extension = extname(url.pathname);
     const range = parseRange(request.headers.range, size);
     if (range === 'invalid') {
@@ -107,6 +114,8 @@ export function createFixtureServer({ name = 'site' } = {}) {
     }
     const start = range ? range.start : 0;
     const end = range ? range.end : size - 1;
+    const delay = Number(url.searchParams.get('wait') ?? 0);
+    if (delay > 0) await wait(delay);
     response.writeHead(range ? 206 : 200, {
       'Content-Type': MIME[extension] ?? 'application/octet-stream',
       'Content-Length': String(end - start + 1),
@@ -127,9 +136,46 @@ export function createFixtureServer({ name = 'site' } = {}) {
       const chunk = Buffer.allocUnsafe(length);
       for (let i = 0; i < length; i++) chunk[i] = generatedByte(offset + i);
       if (!response.write(chunk)) await new Promise((done) => response.once('drain', done));
+      if (cut > 0 && offset + length - start >= cut) {
+        await wait(50);
+        response.destroy();
+        return;
+      }
       if (rate > 0) await wait((length / rate) * 1000);
     }
     response.end();
+  }
+
+  async function sendJoined(request, response, url) {
+    const paths = (url.searchParams.get('parts') ?? '')
+      .split(',')
+      .map((path) => safePath(`/${path}`));
+    if (paths.some((path) => !path || !existsSync(path))) {
+      response.writeHead(404).end();
+      return;
+    }
+    const file = Buffer.concat(paths.map((path) => readFileSync(path)));
+    const cut = Number(url.searchParams.get('cut') ?? 0);
+    const range = parseRange(request.headers.range, file.length);
+    if (range === 'invalid') {
+      response.writeHead(416, { 'Content-Range': `bytes */${file.length}` }).end();
+      return;
+    }
+    const { start, end } = range ?? { start: 0, end: file.length - 1 };
+    response.writeHead(range ? 206 : 200, {
+      'Content-Type': MIME[extname(url.pathname)] ?? 'application/octet-stream',
+      'Content-Length': String(end - start + 1),
+      'Accept-Ranges': 'bytes',
+      'Access-Control-Allow-Origin': '*',
+      ...(range ? { 'Content-Range': `bytes ${start}-${end}/${file.length}` } : {}),
+    });
+    if (request.method === 'HEAD' || cut === 0 || end - start + 1 <= cut) {
+      response.end(request.method === 'HEAD' ? undefined : file.subarray(start, end + 1));
+      return;
+    }
+    response.write(file.subarray(start, start + cut));
+    await wait(50);
+    response.destroy();
   }
 
   function sendFile(
@@ -209,6 +255,10 @@ export function createFixtureServer({ name = 'site' } = {}) {
     }
     if (url.pathname.startsWith('/generated/')) {
       void sendGenerated(request, response, url);
+      return;
+    }
+    if (url.pathname.startsWith('/joined/')) {
+      void sendJoined(request, response, url);
       return;
     }
     if (url.pathname.startsWith('/forbidden/')) {

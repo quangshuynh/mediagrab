@@ -162,8 +162,28 @@ export function parseSrcset(srcset: string, base: string): Variant[] {
   return candidates;
 }
 
+/** Pages of a wiki; two of them only lead to the file itself. */
+const WIKI_PAGE = /^\/wiki\/(?!Special:(?:Redirect|FilePath)\/)[^/:]+:/i;
+/** "File:Bird.webm", but not "Interview: Part 1.mp4" or "lesson:intro.mp4": wikis use capitals. */
+const WIKI_NAME = /^(?!\p{Ll})[\p{L}\p{M}_ ]+:(?![\s_\p{Ll}])/u;
+
+/** Pages about a file whose address ends like the file's: in a wiki, on GitHub or GitLab. */
+function isPageAboutFile(url: string): boolean {
+  const { host, pathname, searchParams } = new URL(url);
+  let path = pathname;
+  try {
+    path = decodeURIComponent(pathname);
+  } catch {
+    // Malformed escapes: keep the path as it is.
+  }
+  if (WIKI_PAGE.test(path) || WIKI_NAME.test(path.slice(path.lastIndexOf('/') + 1))) return true;
+  const shown = host === 'github.com' ? /^\/[^/]+\/[^/]+\/blob\// : /\/-\/blob\//;
+  return shown.test(path) && !searchParams.has('raw');
+}
+
 function isMediaLink(url: string, type: string | null): boolean {
   if (type && MEDIA_TYPE.test(type.trim())) return true;
+  if (isPageAboutFile(url)) return false;
   const extension = extensionFromUrl(url);
   const info = extension ? lookupExtension(extension) : null;
   return info != null && info.category !== 'segment' && !info.needsMimeConfirmation;
@@ -425,6 +445,30 @@ function scanTrack(element: Element, base: string, ads: AdContainerCache): RawIt
   ];
 }
 
+/** Words of link texts that say what the link does or its format, not what the file is. */
+const LINK_WORDS = new Set(
+  (
+    'a an as at the this to for here click tap press link download downloads save open view play ' +
+    'watch listen show get direct free now file files original full large size version quality hd sd ' +
+    'uhd fhd video videos audio sound image picture photo subtitles format in or and ' +
+    'avc hevc av1 vp8 vp9 theora vorbis divx xvid cinepak cinepack mpeg mpeg1 mpeg2 mpeg4 vbr cbr'
+  ).split(' '),
+);
+/** Sizes, bitrates, resolutions and codecs: "1 file", "12.5 MB", "64Kbps", "720p", "H.264". */
+const LINK_FIGURES =
+  /\d+ files?\b|\d+(?:[.,]\d+)?\s?[kmg](?:i?b(?:ps)?|bit\/s)?\b|\b\d{3,4}p\d*\b|\bh\.?26[456]\b/g;
+
+/** What a link says, unless it could stand on any link ("Download MP4 (12 MB)", "here"). */
+function linkTitle(value: string | null): string | null {
+  const text = cleanText(value, 300);
+  const words = (text ?? '')
+    .toLowerCase()
+    .replace(LINK_FIGURES, ' ')
+    .match(/[\p{L}\p{M}\p{N}]+/gu);
+  const says = words?.some((word) => !LINK_WORDS.has(word) && lookupExtension(word) == null);
+  return says ? text : null;
+}
+
 function scanLink(element: Element, base: string, ads: AdContainerCache): RawItem[] {
   const raw = element.getAttribute('href')?.trim();
   if (!raw || raw.startsWith('#')) return [];
@@ -437,10 +481,10 @@ function scanLink(element: Element, base: string, ads: AdContainerCache): RawIte
   return [
     item(url, 'link', {
       mime: mimeOf(type),
-      title: cleanText(
-        element.getAttribute('download') || element.textContent || element.getAttribute('title'),
-        300,
-      ),
+      title:
+        cleanText(element.getAttribute('download'), 300) ??
+        linkTitle(element.textContent) ??
+        linkTitle(element.getAttribute('title')),
       thumbnailUrl: thumbnail,
       ad: ads.isInAdContainer(element),
     }),

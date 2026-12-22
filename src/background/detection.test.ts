@@ -1,8 +1,12 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { fakeBrowser } from 'wxt/testing/fake-browser';
-import { DEFAULT_SETTINGS } from '../core/settings/settings';
+import type { DetectorMessage } from '../core/messages';
+import { DEFAULT_SETTINGS, type Settings } from '../core/settings/settings';
 import { DetectionService, type NetworkDetails } from './detection';
 import { MemoryPersistence, TabStore } from './tab-store';
+
+type Hello = Extract<DetectorMessage, { type: 'detector/hello' }>;
+type Report = Extract<DetectorMessage, { type: 'detector/report' }>;
 
 let tabId = 0;
 
@@ -12,24 +16,123 @@ beforeEach(async () => {
   tabId = tab.id ?? 0;
 });
 
-function setup() {
-  const store = new TabStore(new MemoryPersistence(), {
+function newStore() {
+  return new TabStore(new MemoryPersistence(), {
     maxRecordsPerTab: 50,
     maxTabs: 5,
     now: () => 1000,
     flushDelayMs: 0,
   });
+}
+
+function setup() {
+  const store = newStore();
   store.startPage(tabId, {
     documentId: 'doc-new',
     pageUrl: 'https://site.test/next',
     pageTitle: 'Next',
     incognito: false,
   });
-  const detection = new DetectionService(store, () => DEFAULT_SETTINGS, 'chrome-extension://self/');
+  const detection = new DetectionService({
+    store,
+    settings: () => DEFAULT_SETTINGS,
+    hasAccess: () => true,
+    extensionOrigin: 'chrome-extension://self/',
+  });
   return { store, detection };
 }
 
+/** Detection whose settings and site access can change while pages are open. */
+function setupChanging(sites: string[], detectionSettings: Partial<Settings['detection']> = {}) {
+  const store = newStore();
+  const state = {
+    sites,
+    settings: {
+      ...DEFAULT_SETTINGS,
+      detection: { ...DEFAULT_SETTINGS.detection, ...detectionSettings },
+    } as Settings,
+  };
+  const detection = new DetectionService({
+    store,
+    settings: () => state.settings,
+    hasAccess: (url) => state.sites.some((site) => new URL(url).hostname.endsWith(site)),
+    extensionOrigin: 'chrome-extension://self/',
+  });
+  const change = (detectionChanges: Partial<Settings['detection']>) => {
+    state.settings = {
+      ...state.settings,
+      detection: { ...state.settings.detection, ...detectionChanges },
+    };
+  };
+  return { store, detection, state, change };
+}
+
+/** The top document of the tab, as the browser describes it to the background. */
+const topSender = (overrides: Record<string, unknown> = {}) => ({
+  tab: { id: tabId, incognito: false } as never,
+  frameId: 0,
+  documentId: 'doc-top',
+  ...overrides,
+});
+const frameSender = (overrides: Record<string, unknown> = {}) =>
+  topSender({ frameId: 3, documentId: 'doc-frame', ...overrides });
+
+const topHello = (overrides: Partial<Hello> = {}): Hello => ({
+  type: 'detector/hello',
+  pageUrl: 'https://school.test/lesson-1',
+  pageTitle: 'Lesson 1',
+  frameUrl: 'https://school.test/lesson-1',
+  isTop: true,
+  topOrigin: null,
+  navigation: false,
+  manual: false,
+  meta: null,
+  ...overrides,
+});
+const frameHello = (overrides: Partial<Hello> = {}): Hello =>
+  topHello({
+    pageUrl: 'https://player.video.test/embed/1',
+    pageTitle: 'Player',
+    frameUrl: 'https://player.video.test/embed/1',
+    isTop: false,
+    topOrigin: 'https://school.test',
+    ...overrides,
+  });
+
+const reportOf = (hello: Hello, url: string): Report => ({
+  type: 'detector/report',
+  pageUrl: hello.pageUrl,
+  pageTitle: hello.pageTitle,
+  frameUrl: hello.frameUrl,
+  isTop: hello.isTop,
+  topOrigin: hello.topOrigin,
+  frameOrigins: [],
+  stats: null,
+  items: [
+    {
+      url,
+      source: 'video',
+      mime: null,
+      width: null,
+      height: null,
+      duration: null,
+      live: false,
+      title: null,
+      thumbnailUrl: null,
+      track: null,
+      variants: [],
+      ad: false,
+      thumbnailOf: null,
+      element: null,
+      player: null,
+      initiator: null,
+      partial: false,
+    },
+  ],
+});
+
 const response = (overrides: Partial<NetworkDetails>): NetworkDetails => ({
+  requestId: '1',
   url: 'https://cdn.site.test/clip.mp4',
   type: 'media',
   statusCode: 200,
@@ -48,6 +151,40 @@ describe('DetectionService.handleNetwork', () => {
     expect(store.records(tabId).map((record) => record.url)).toEqual([
       'https://cdn.site.test/clip.mp4',
     ]);
+  });
+
+  it('follows a request to the address it was sent on to', async () => {
+    const hello = topHello({
+      pageUrl: 'https://site.test/next',
+      frameUrl: 'https://site.test/next',
+    });
+    const requested = 'https://site.test/files/clip';
+    const requestId = '7';
+    // The request may be faster than the page's own report.
+    for (const known of [true, false]) {
+      const { store, detection } = setup();
+      if (!known) store.removeTab(tabId);
+      const report = () => {
+        detection.handleHello(hello, topSender({ documentId: 'doc-new' }));
+        detection.handleReport(reportOf(hello, requested), topSender({ documentId: 'doc-new' }));
+      };
+      if (known) report();
+      await detection.handleNetwork(response({ url: requested, statusCode: 302, requestId }));
+      await detection.handleNetwork(response({ url: 'https://cdn.site.test/9f3a.mp4', requestId }));
+      if (!known) report();
+      expect(store.records(tabId)).toMatchObject([{ url: requested, mime: 'video/mp4' }]);
+    }
+  });
+
+  it('does not mix up requests that were redirected with later ones', async () => {
+    const { store, detection } = setup();
+    const { url } = response({});
+    await detection.handleNetwork(
+      response({ url: 'https://site.test/gone', statusCode: 302, requestId: '7' }),
+    );
+    await detection.handleNetwork(response({ url, statusCode: 404, requestId: '7' }));
+    await detection.handleNetwork(response({ url, requestId: '7' }));
+    expect(store.get(tabId)?.redirects ?? {}).toEqual({});
   });
 
   it('ignores late requests of a page that is being unloaded', async () => {
@@ -88,17 +225,17 @@ describe('DetectionService.handleHello', () => {
   });
 
   it('applies site rules of the top page reported to an embedded frame', () => {
-    const store = new TabStore(new MemoryPersistence(), {
-      maxRecordsPerTab: 50,
-      maxTabs: 5,
-      now: () => 1000,
-      flushDelayMs: 0,
-    });
+    const store = newStore();
     const settings = {
       ...DEFAULT_SETTINGS,
       detection: { ...DEFAULT_SETTINGS.detection, blocklist: ['excluded.test'] },
     };
-    const detection = new DetectionService(store, () => settings, 'chrome-extension://self/');
+    const detection = new DetectionService({
+      store,
+      settings: () => settings,
+      hasAccess: () => true,
+      extensionOrigin: 'chrome-extension://self/',
+    });
     // MediaGrab cannot see the tab's address (no access to the top page).
     const sender = { tab: { id: tabId, incognito: false } as never, frameId: 3 };
     expect(
@@ -136,18 +273,18 @@ describe('DetectionService.handleHello', () => {
 
 describe('DetectionService.handleReport', () => {
   it("names the player of a provider's video page after the page", () => {
-    const store = new TabStore(new MemoryPersistence(), {
-      maxRecordsPerTab: 50,
-      maxTabs: 5,
-      now: () => 1000,
-      flushDelayMs: 0,
-    });
+    const store = newStore();
     const pageUrl = 'https://www.youtube.com/watch?v=jNQXAC9IVRw';
     store.startPage(tabId, { documentId: 'doc', pageUrl, pageTitle: '', incognito: false });
-    const detection = new DetectionService(
+    const detection = new DetectionService({
       store,
-      () => DEFAULT_SETTINGS,
-      'chrome-extension://self/',
+      settings: () => DEFAULT_SETTINGS,
+      hasAccess: () => true,
+      extensionOrigin: 'chrome-extension://self/',
+    });
+    detection.handleHello(
+      topHello({ pageUrl, frameUrl: pageUrl, pageTitle: '' }),
+      topSender({ documentId: 'doc' }),
     );
     detection.handleReport(
       {
@@ -181,10 +318,268 @@ describe('DetectionService.handleReport', () => {
           },
         ],
       },
-      { tab: { id: tabId, incognito: false } as never, frameId: 0 },
+      topSender({ documentId: 'doc' }),
     );
     expect(store.records(tabId)).toMatchObject([
       { title: 'Me at the zoo', provider: 'youtube', unsupported: { code: 'official-download' } },
     ]);
+  });
+
+  it('renames what it found when a page sets its title after its address', () => {
+    const { store, detection } = setupChanging(['vimeo.com']);
+    const pageUrl = 'https://vimeo.com/22222222';
+    const report = (pageTitle: string) => {
+      const message = reportOf(
+        topHello({ pageUrl, frameUrl: pageUrl, pageTitle }),
+        'blob:https://vimeo.com/0b9c1f2e',
+      );
+      const player = { started: true, encrypted: false, mediaSource: true, audio: false };
+      const items = message.items.map((item) => ({ ...item, element: 'v1', player }));
+      const stream = { ...message.items[0], url: 'https://cdn.site.test/master.m3u8' };
+      return { ...message, items: [...items, { ...stream, source: 'resource' }] } as Report;
+    };
+    detection.handleHello(topHello({ pageUrl, frameUrl: pageUrl }), topSender());
+    // The page still has the title of the video before it.
+    detection.handleReport(report('First film on Vimeo'), topSender());
+    const names = () =>
+      store.records(tabId).map((record) => [record.category, record.title, record.pageTitle]);
+    detection.handleReport(report('Second film on Vimeo'), topSender());
+    expect(names()).toEqual([
+      ['video', 'Second film', 'Second film on Vimeo'],
+      ['stream', 'Second film', 'Second film on Vimeo'],
+    ]);
+    // A later report without a title takes nothing away.
+    detection.handleReport(report(''), topSender());
+    expect(names()).toEqual([
+      ['video', 'Second film', 'Second film on Vimeo'],
+      ['stream', 'Second film', 'Second film on Vimeo'],
+    ]);
+  });
+});
+
+describe('site access', () => {
+  it('scans by itself only the sites the user allowed', () => {
+    const { store, detection } = setupChanging(['school.test']);
+    expect(detection.handleHello(topHello(), topSender())).toEqual({ active: true });
+    const elsewhere = topHello({
+      pageUrl: 'https://other.test/',
+      frameUrl: 'https://other.test/',
+    });
+    const sender = topSender({ documentId: 'doc-other', tab: { id: tabId + 1 } });
+    expect(detection.handleHello(elsewhere, sender)).toEqual({ active: false });
+    expect(store.get(tabId + 1)).toBeUndefined();
+    // A click on the toolbar button allows that page once.
+    expect(detection.handleHello({ ...elsewhere, manual: true }, sender)).toEqual({ active: true });
+  });
+
+  it('stops pages that are already open when access is taken away', () => {
+    const { store, detection, state } = setupChanging(['school.test']);
+    detection.handleHello(topHello(), topSender());
+    detection.handleReport(reportOf(topHello(), 'https://cdn.test/before.mp4'), topSender());
+
+    state.sites = [];
+    expect(detection.applyRules()).toEqual([{ tabId, documentIds: ['doc-top'] }]);
+
+    // Whatever that page still sends is refused, and so is its next attempt.
+    expect(
+      detection.handleReport(reportOf(topHello(), 'https://cdn.test/after.mp4'), topSender()),
+    ).toEqual({ active: false });
+    expect(detection.handleHello(topHello(), topSender())).toEqual({ active: false });
+    expect(store.records(tabId).map((record) => record.url)).toEqual([
+      'https://cdn.test/before.mp4',
+    ]);
+  });
+
+  it('stops a page of a site that is no longer allowed even if its popup was opened', () => {
+    const { detection, state } = setupChanging(['school.test']);
+    detection.handleHello(topHello({ manual: true }), topSender());
+    state.sites = [];
+    expect(detection.applyRules()).toEqual([{ tabId, documentIds: ['doc-top'] }]);
+  });
+
+  it('keeps watching a page the user asked to scan when other access is taken away', () => {
+    const { store, detection, state } = setupChanging(['videos.test']);
+    detection.handleHello(topHello({ manual: true }), topSender());
+    state.sites = [];
+    expect(detection.applyRules()).toEqual([]);
+    expect(
+      detection.handleReport(reportOf(topHello(), 'https://cdn.test/a.mp4'), topSender()),
+    ).toEqual({ active: true });
+    expect(store.records(tabId)).toHaveLength(1);
+  });
+
+  it('stops automatic detection in open pages when it is turned off or narrowed', () => {
+    for (const change of [
+      { autoDetect: false },
+      { scope: 'allowlist-only' as const, allowlist: ['elsewhere.test'] },
+    ]) {
+      const { detection, change: apply } = setupChanging(['school.test']);
+      detection.handleHello(topHello(), topSender());
+      expect(detection.applyRules()).toEqual([]);
+      apply(change);
+      expect(detection.applyRules()).toEqual([{ tabId, documentIds: ['doc-top'] }]);
+    }
+  });
+});
+
+describe('excluded sites', () => {
+  it('forgets what was found on a site when the user excludes it', () => {
+    const { store, detection, change } = setupChanging(['school.test', 'video.test']);
+    detection.handleHello(topHello(), topSender());
+    detection.handleHello(frameHello(), frameSender());
+    detection.handleReport(reportOf(topHello(), 'https://cdn.test/a.mp4'), topSender());
+
+    change({ blocklist: ['school.test'] });
+    expect(detection.applyRules()).toEqual([{ tabId, documentIds: ['doc-top', 'doc-frame'] }]);
+    expect(store.get(tabId)).toBeUndefined();
+  });
+
+  it('never scans a frame of an excluded site, not even on demand', () => {
+    const { store, detection } = setupChanging([], { blocklist: ['video.test'] });
+    expect(detection.handleHello(topHello({ manual: true }), topSender())).toEqual({
+      active: true,
+    });
+    expect(detection.handleHello(frameHello({ manual: true }), frameSender())).toEqual({
+      active: false,
+    });
+    expect(
+      detection.handleReport(reportOf(frameHello(), 'https://cdn.test/a.mp4'), frameSender()),
+    ).toEqual({ active: false });
+    expect(store.records(tabId)).toEqual([]);
+  });
+
+  it('stops an embedded frame and forgets its media when its site is excluded', () => {
+    const { store, detection, change } = setupChanging(['school.test', 'video.test']);
+    detection.handleHello(topHello(), topSender());
+    detection.handleHello(frameHello(), frameSender());
+    detection.handleReport(reportOf(topHello(), 'https://cdn.test/page.mp4'), topSender());
+    detection.handleReport(reportOf(frameHello(), 'https://cdn.test/frame.mp4'), frameSender());
+
+    change({ blocklist: ['video.test'] });
+    expect(detection.applyRules()).toEqual([{ tabId, documentIds: ['doc-frame'] }]);
+    expect(store.records(tabId).map((record) => record.url)).toEqual(['https://cdn.test/page.mp4']);
+  });
+
+  it('ignores requests made by a frame of an excluded site', async () => {
+    const { store, detection } = setupChanging(['school.test', 'video.test'], {
+      blocklist: ['video.test'],
+    });
+    detection.handleHello(topHello(), topSender());
+    await detection.handleNetwork(
+      response({ frameId: 3, documentId: 'doc-frame', initiator: 'https://player.video.test' }),
+    );
+    expect(store.records(tabId)).toEqual([]);
+    await detection.handleNetwork(
+      response({ frameId: 0, documentId: 'doc-top', initiator: 'https://school.test' }),
+    );
+    expect(store.records(tabId)).toHaveLength(1);
+  });
+
+  it('forgets private windows when MediaGrab is turned off in them', () => {
+    const { store, detection, state } = setupChanging(['school.test']);
+    state.settings = {
+      ...state.settings,
+      privacy: { ...state.settings.privacy, allowIncognito: true },
+    };
+    const sender = topSender({ tab: { id: tabId, incognito: true } });
+    detection.handleHello(topHello(), sender);
+    state.settings = {
+      ...state.settings,
+      privacy: { ...state.settings.privacy, allowIncognito: false },
+    };
+    expect(detection.applyRules()).toEqual([{ tabId, documentIds: ['doc-top'] }]);
+    expect(store.get(tabId)).toBeUndefined();
+  });
+});
+
+describe('page boundaries', () => {
+  it('refuses reports of a document whose detector was not accepted', () => {
+    const { store, detection } = setupChanging(['school.test']);
+    detection.handleHello(topHello(), topSender());
+    expect(
+      detection.handleReport(
+        reportOf(topHello(), 'https://cdn.test/a.mp4'),
+        topSender({ documentId: 'doc-unknown' }),
+      ),
+    ).toEqual({ active: false });
+    expect(store.records(tabId)).toEqual([]);
+  });
+
+  it('asks a page to introduce itself again after the detected media was cleared', () => {
+    const { store, detection } = setupChanging(['school.test']);
+    detection.handleHello(topHello(), topSender());
+    store.clearAll();
+    const report = reportOf(topHello(), 'https://cdn.test/new.mp4');
+    expect(detection.handleReport(report, topSender())).toEqual({ active: false });
+    expect(detection.handleHello(topHello(), topSender())).toEqual({ active: true });
+    expect(detection.handleReport(report, topSender())).toEqual({ active: true });
+    expect(store.records(tabId)).toHaveLength(1);
+  });
+
+  it('does not scan a page the browser only prepares in the background', () => {
+    const { store, detection } = setupChanging(['school.test']);
+    detection.handleHello(topHello(), topSender());
+    const prerendered = topHello({
+      pageUrl: 'https://school.test/lesson-2',
+      frameUrl: 'https://school.test/lesson-2',
+      pageTitle: 'Lesson 2',
+    });
+    expect(
+      detection.handleHello(
+        prerendered,
+        topSender({ frameId: 9, documentId: 'doc-next', documentLifecycle: 'prerender' }),
+      ),
+    ).toEqual({ active: false });
+    expect(store.get(tabId)?.pageTitle).toBe('Lesson 1');
+  });
+
+  it('starts a fresh page when an embedded player reports another site around it', () => {
+    // Only the player's site is allowed: the pages around it stay invisible.
+    const { store, detection } = setupChanging(['video.test']);
+    detection.handleHello(frameHello(), frameSender());
+    detection.handleReport(reportOf(frameHello(), 'https://cdn.test/a.mp4'), frameSender());
+    detection.handleHello(
+      frameHello({ topOrigin: 'https://blog.test' }),
+      frameSender({ documentId: 'doc-frame-2' }),
+    );
+    expect(store.get(tabId)?.pageUrl).toBe('https://blog.test/');
+    expect(store.records(tabId)).toEqual([]);
+  });
+
+  it('keeps what an allowed player reported when the user then scans the page', () => {
+    const { store, detection } = setupChanging(['video.test']);
+    detection.handleHello(frameHello(), frameSender());
+    detection.handleReport(reportOf(frameHello(), 'https://cdn.test/a.mp4'), frameSender());
+
+    const tab = {
+      id: tabId,
+      incognito: false,
+      url: 'https://school.test/lesson-1',
+      title: 'Lesson 1',
+    } as never;
+    detection.beginScan(tab, { top: 'doc-top', all: ['doc-top', 'doc-frame'] });
+    detection.handleHello(topHello({ manual: true }), topSender());
+    expect(store.records(tabId).map((record) => record.url)).toEqual(['https://cdn.test/a.mp4']);
+    expect(store.get(tabId)).toMatchObject({ documentId: 'doc-top', pageTitle: 'Lesson 1' });
+  });
+
+  it('drops what an earlier page left behind when the user scans the next one', () => {
+    const { store, detection } = setupChanging(['video.test']);
+    detection.handleHello(frameHello(), frameSender());
+    detection.handleReport(reportOf(frameHello(), 'https://cdn.test/a.mp4'), frameSender());
+
+    // The tab has moved on: the frame that reported is gone.
+    const tab = { id: tabId, incognito: false, url: 'https://school.test/lesson-2' } as never;
+    detection.beginScan(tab, { top: 'doc-top-2', all: ['doc-top-2'] });
+    expect(store.records(tabId)).toEqual([]);
+
+    // A frame may report before its page does: the page's own hello keeps that.
+    detection.handleHello(frameHello({ manual: true }), frameSender({ documentId: 'doc-f2' }));
+    detection.handleReport(
+      reportOf(frameHello(), 'https://cdn.test/b.mp4'),
+      frameSender({ documentId: 'doc-f2' }),
+    );
+    detection.handleHello(topHello({ manual: true }), topSender({ documentId: 'doc-top-2' }));
+    expect(store.records(tabId).map((record) => record.url)).toEqual(['https://cdn.test/b.mp4']);
   });
 });

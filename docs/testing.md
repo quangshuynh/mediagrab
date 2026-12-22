@@ -3,12 +3,12 @@
 MediaGrab has four layers of automated checks. All of them run in CI on every
 push and pull request.
 
-| Layer            | Command                                                     | Runs in                                                         | Covers                                                                                        |
-| ---------------- | ----------------------------------------------------------- | --------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| Static checks    | `npm run typecheck`, `npm run lint`, `npm run format:check` | Node                                                            | Types, lint rules, formatting, invisible-character check                                      |
-| Unit tests       | `npm test`                                                  | Vitest with WXT's fake browser, happy-dom where a DOM is needed | `src/core` logic, background services, detector scanning, React components rendered to markup |
-| End-to-end tests | `npm run test:e2e`                                          | The Chromium build Playwright installs, with the real extension | Installation, permissions, detection, players, downloads, streams, UI, settings               |
-| Release package  | `npm run verify:package`, `npm run test:package`            | Node, then Chromium with the release ZIP                        | Package contents and checksums; installing and updating the release package                   |
+| Layer            | Command                                                     | Runs in                                                         | Covers                                                                                                       |
+| ---------------- | ----------------------------------------------------------- | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| Static checks    | `npm run typecheck`, `npm run lint`, `npm run format:check` | Node                                                            | Types, lint rules, formatting, invisible-character check                                                     |
+| Unit tests       | `npm test`                                                  | Vitest with WXT's fake browser, happy-dom where a DOM is needed | `src/core` logic, background services, detector scanning, stream assembly, React components, release scripts |
+| End-to-end tests | `npm run test:e2e`                                          | The Chromium build Playwright installs, with the real extension | Installation, permissions, detection, players, downloads, streams, UI, settings                              |
+| Release package  | `npm run verify:package`, `npm run test:package`            | Node, then Chromium with the release ZIP                        | Package contents and checksums; installing the release package, and updating the last release to it          |
 
 `npm run check` runs the first two layers.
 
@@ -22,12 +22,20 @@ retry timing, HLS and DASH parsing and planning (including encrypted, live,
 byte-range and timeline cases), WebVTT merging, settings migration and repair,
 inventory export escaping (including spreadsheet formula injection), the tab
 store's bounds and restart recovery, and the detection service's handling of
-network events. Since 1.1 they also cover provider recognition from embed,
-page and media addresses; player titles, page and player statuses; the
-diagnostics summary and the privacy of its exported report; remuxing MPEG-TS
-and fragmented MP4 into MP4 and validating the result; detector registration
-across service-worker restarts; the offscreen document's start-up; and the
-release package checks.
+network events. They also cover provider recognition from embed, page and
+media addresses; player titles, page and player statuses; the diagnostics
+summary and the privacy of its exported report; remuxing MPEG-TS and
+fragmented MP4 into MP4 (with gaps, timeline breaks and time offsets) and
+validating the result; slow, broken and silent connections while a stream is
+fetched, and the clean-up after them; detector registration across
+service-worker restarts; the offscreen document's life; and the scripts that
+check release packages and write release notes.
+
+Two of the MP4 tests read the finished file with FFprobe and decode all of it
+with FFmpeg. They are skipped on computers without FFmpeg. The workflows install
+it, and fail if it is missing.
+
+`npm run test:coverage` writes a coverage report to `coverage/`.
 
 ## End-to-end tests
 
@@ -56,8 +64,8 @@ The fixture site (`tests/fixtures/site`, served by `tests/server/serve.mjs` on
 two origins) has pages for each media type, HLS (MPEG-TS and fragmented MP4,
 separate audio, subtitles), DASH (separate audio and video), encrypted and live
 streams, Media Source players, dynamic content, frames, a single-page app,
-advertisements, attribution metadata, refused and slow downloads, and a heavy
-page. Player pages (`tests/fixtures/site/players`) add web components with
+advertisements, attribution metadata, refused, redirected, interrupted and slow
+downloads, web pages sent in place of files, and a heavy page. Player pages (`tests/fixtures/site/players`) add web components with
 open, closed and nested shadow roots, a course classroom whose lessons change
 without reloading (a stream from the second origin, a YouTube-style embed, a
 Loom-style embed, a lazily loaded frame), several players on one page with
@@ -89,17 +97,19 @@ HEADED=1 npm run test:e2e         # watch the browser
 On Linux the harness adds `--no-sandbox` (needed in containers). Failed tests
 leave a Playwright trace in `test-results/`.
 
-`BROWSER_PATH` runs the same suite in another installed Chromium browser,
-for example Brave:
+`BROWSER_PATH` runs the same suite in another installed Chromium browser, such
+as Brave, Google Chrome or Microsoft Edge:
 
 ```powershell
-$env:BROWSER_PATH = "C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe"
+$env:BROWSER_PATH = "C:\Program Files\Google\Chrome\Application\chrome.exe"
 npm run test:e2e
 ```
 
-`npm run test:package` honours `BROWSER_PATH` too. Branded Google Chrome
-(version 137 and later) ignores the `--load-extension` switch the harness
-uses, so Chrome itself is checked by hand, as is Edge.
+Google Chrome and Microsoft Edge no longer accept an extension on the command
+line. The harness installs it over a DevTools pipe instead, which these browsers
+offer for testing. They forget such an extension when they close, so the one
+package test that needs website access to survive a restart is skipped there;
+all other tests run.
 
 ### Release package
 
@@ -111,18 +121,33 @@ icons or pages, references to files that are not in the package, source maps,
 TypeScript, test files, fixture addresses or test video ids, anything that
 looks like a key or token, and checksums that do not match.
 
-`npm run test:package` extracts the Chrome ZIP and installs it in a clean
-profile: it checks that no website access is granted, opens every page, saves
-a file and compares its bytes, then changes settings, updates the extension in
-place (same profile, higher version) and checks that the settings and history
-are still there. A third test gives the package access to all websites and
-checks that the browser keeps it through a restart and an update, that
-automatic detection works on a site never allowed by itself while excluded
-sites stay excluded, and that turning the switch off in Settings removes the
-access and stops automatic detection, while the toolbar button still scans.
-Because a test cannot answer the browser's prompt, a first version that
-requires the access stands in for the user's answer: the browser keeps access
-it granted when the next version, the package, makes it optional.
+It also requires the background script to carry the version in its name. When
+only an extension's files are replaced, Chromium goes on running the background
+script it has in its cache, even after a restart; a script with another name is
+always the new one.
+
+`npm run test:package` extracts the ZIP (the Edge package when `BROWSER_PATH`
+names Edge, otherwise the Chrome package) and uses it as people do:
+
+1. **Clean installation.** No website access is granted, every page opens
+   without an error, and a saved file is compared byte for byte.
+2. **Update with the reload arrow.** The last release is installed, its settings
+   are changed and a file is saved. Then its files are replaced and the reload
+   arrow on the extensions page is clicked. The new version must run, with the
+   settings and the history still there.
+3. **Update with access to all websites.** The same with a browser restart in
+   place of the reload arrow, and with MediaGrab's page open from before. The
+   access must still be there, automatic detection must work on a site never
+   allowed by itself while excluded sites stay excluded, and turning the switch
+   off in _Settings_ must end it, while the toolbar button still scans.
+   Because a test cannot answer the browser's prompt, a first version that
+   requires the access stands in for the user's answer: the browser keeps access
+   it granted when the next version makes it optional.
+
+`PREVIOUS_PACKAGE` names the ZIP of the release to update from. The workflows
+download the last release from GitHub and check it against its checksums.
+Without `PREVIOUS_PACKAGE`, the new package is updated to a copy of itself with a
+higher version number.
 
 ### Notes on the test browser
 
@@ -142,53 +167,130 @@ it granted when the next version, the package, makes it optional.
 
 ## What is not automated
 
-- **Permission prompts.** Granting a site through the browser's prompt, and
-  revoking it, cannot be automated. The prompt-free parts are tested (the
-  explanation shown without access, registration and unregistration of the
-  detector when access is granted or revoked, declined requests, blocked
-  sites); the prompts themselves are checked by hand before a release.
-- **Chrome and Edge.** The tests run in Chromium and, with `BROWSER_PATH`, in
-  Brave. Chrome and Edge are checked by hand (see below).
+- **Permission prompts.** Granting a site through the browser's own prompt
+  cannot be automated. What leads up to the prompt and what follows from it is
+  tested: that the browser accepts the request and waits for the user, the
+  explanation shown without access, declined requests, and what happens in open
+  pages when access is granted, taken away or limited by an exclusion.
 - **Real websites.** Tests never touch the internet. Site behaviour is
-  represented by local fixture pages. Public sites are checked by hand, and
-  the results are recorded in [compatibility.md](compatibility.md).
+  represented by local pages. Public sites are checked before a release, and the
+  results are recorded in [compatibility.md](compatibility.md).
+- **Skool.** Lessons are visible only to members, so the live site can only be
+  checked by someone with access: see the [checklist](#skool-checklist).
+
+The automated suite does run in Google Chrome and Microsoft Edge, in the
+_Release candidate_ workflow (see [releasing.md](releasing.md)).
 
 ## Manual checks before a release
 
-Use the release ZIP, in a browser profile without other extensions, in each
-of Chrome, Edge and Brave. Record the browser version, the date and the
-outcome of each step in [compatibility.md](compatibility.md). Never record
-private addresses, lesson titles, course material or screenshots of a
-classroom; the diagnostics report is safe to share.
+Do these in Chrome and in Edge, with the ZIP file from the _Release candidate_
+workflow and a browser profile without other extensions. Write the browser
+version, the date and the result of each step into
+[compatibility.md](compatibility.md).
 
 1. **Install** as in [installation.md](installation.md). The only warning is
    "Manage your downloads".
 2. **A public file:** open
-   `https://developer.mozilla.org/shared-assets/videos/flower.mp4`, click
-   MediaGrab. Expect _Media detected_; download it and check that it plays.
+   `https://developer.mozilla.org/shared-assets/videos/flower.mp4` and click
+   MediaGrab. Expect _Media detected_ and one video of 5 seconds. Download it
+   and check that it plays.
 3. **YouTube:** open a public watch page and a Short. Expect _Official
-   download required_, the video's title and an _Open YouTube Studio_ link,
-   and no download button.
-4. **Site access:** choose _Detect automatically here_ on a site, allow it,
-   reload, and check that media is listed without clicking. Remove the site
-   under _Settings → Site access_, reload, and check that nothing is detected
-   until you click. Then turn on _Allow access to all websites_, allow it,
-   and check that media is listed on another site without clicking; restart
-   the browser and check that the switch is still on; turn it off and check
-   that nothing is detected until you click.
-5. **A Skool lesson with native video** (your own classroom): open the
-   lesson, press play, click MediaGrab. Expect _Stream detected_ with the
-   lesson's title. Download the lowest quality and check that the MP4 file
-   plays with sound. Open the next lesson without reloading and check that
-   the list follows it.
-6. **Skool lessons with embedded players:** a YouTube lesson shows _Official
-   download required_. A Loom, Vimeo or Wistia lesson shows _Additional site
-   permission required_; click _Allow_, confirm, and note what is listed.
-7. **When something is not found:** open _Diagnostics_, note the status and
-   the frames listed, and copy the report.
-8. **Update in place:** extract the next version over the installed folder,
-   reload MediaGrab on the extensions page, and check that settings and
-   history are kept.
+   download required_, the video's title and length, links to the official ways
+   to download, and no download button.
+4. **One site, with the browser's prompt:** choose _Detect automatically here_
+   on a site with media. Decline the prompt: nothing changes. Choose it again
+   and allow it, reload the page, and check that the number on MediaGrab's icon
+   appears without a click.
+5. **Taking access away:** leave that page open, remove the site under
+   _Settings → Site access_, and start another video on the page. Nothing new
+   may be listed until you click MediaGrab's button.
+6. **All websites:** turn on _Allow access to all websites_ and allow it. Media
+   must be listed on another site without a click. Restart the browser: the
+   switch is still on. Add a site under _Never scan these sites_: its pages say
+   that they are excluded. Turn the switch off: nothing is detected until you
+   click.
+7. **Update** from the last release as in
+   [installation.md](installation.md#updating): settings, history and allowed
+   sites are kept, and the card shows the new version.
+
+## Skool checklist
+
+For anyone with access to a Skool classroom whose lessons they may save: your
+own, or with the owner's permission. Use the newest version of MediaGrab, and
+note the result of each step in the [form below](#what-to-share).
+
+**A. A lesson with Skool's own video, after a click**
+
+1. Open the lesson. Click MediaGrab's button before you press play. Expect the
+   player to be listed, with _Playback has not started_ or _Stream detected_.
+2. Press play, let it run for a few seconds, and click MediaGrab's button again.
+   Expect _Stream detected_ and **one** stream for the lesson, not several.
+3. Compare the title in MediaGrab with the title of the lesson, and the length
+   with the length the player shows.
+4. Open the list of qualities. Note how many there are.
+5. Download the lowest quality. Expect a progress display, then "Creating MP4
+   file", then one MP4 file in your download folder.
+6. Play the file. Check the beginning, the middle and the last seconds: picture
+   and sound are there and in step, and the length is that of the lesson.
+7. Start the highest quality and cancel it halfway. The entry says _Cancelled_
+   and no file appears. Start it again and let it finish.
+
+**B. Automatic detection**
+
+8. Choose _Detect automatically here_, allow it, and reload the lesson. Press
+   play. The number on MediaGrab's icon appears without a click.
+9. Open the next lesson from the course menu, without reloading the page. The
+   list now shows that lesson, under its own title, and not the one before.
+
+**C. Lessons with other players,** if the classroom has any
+
+10. A YouTube lesson: _Official download required_, with a link to the video on
+    YouTube, and no download button.
+11. A Loom, Vimeo or Wistia lesson: _Additional site permission required_. Click
+    _Allow_, confirm, press play and scan again. Note the status that follows.
+
+**D. If something is missing or wrong**
+
+12. Leave the lesson open, click MediaGrab's button, open _Diagnostics_ and
+    choose _Copy report_ (or _Save report_).
+
+### What to share
+
+Copy this form into a
+[bug report](https://github.com/quangshuynh/mediagrab/issues/new/choose) or a
+comment, fill it in, and add the report from step 12:
+
+```text
+MediaGrab version:
+Browser and version:
+Date:
+A1 Player listed before playback:            yes / no
+A2 One stream after pressing play:           yes / no / several
+A3 Title right, length right:                yes / no, yes / no
+A4 Number of qualities:
+A5 Lowest quality saved as MP4:              yes / no, message:
+A6 Plays to the end, sound in step, length:  yes / no
+A7 Cancelled cleanly, second try finished:   yes / no
+B8 Detected without a click:                 yes / no
+B9 Next lesson followed:                     yes / no
+C10 YouTube lesson explained:                yes / no / none in the classroom
+C11 Loom, Vimeo or Wistia, status after Allow:
+```
+
+The diagnostics report is made to be shared. It is plain text: read it before you
+paste it. It contains MediaGrab's version, the browser's name and main version,
+the addresses of the websites involved without anything after the host name
+(such as `https://www.skool.com`), statuses, counts, file formats and the time of
+the last scan. It does not contain the address or title of the lesson, file
+names, links, tokens or cookies.
+
+Please do **not** share:
+
+- the address of the classroom or lesson, or its title;
+- links copied with _Copy media link_: they can contain a personal access token;
+- screenshots or recordings of the classroom, or names of members;
+- recordings of the network traffic (HAR files), because they contain cookies;
+- the downloaded lesson.
 
 ## Screenshots and performance
 

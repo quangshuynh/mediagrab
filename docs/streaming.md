@@ -21,6 +21,9 @@ otherwise the stream's own format.
   (audio); packed AAC and MP3 audio.
 - Byte-range segments (`EXT-X-BYTERANGE`) and discontinuities, as long as the
   initialisation segment stays the same.
+- Playlists that list a quality several times, once per server or per sound
+  format: each quality is offered once, and the sound that belongs to it is
+  chosen with it.
 - WebVTT subtitle segments, merged into one `.vtt` file: one header, then
   the cues of every segment in order. Per-segment headers and
   `X-TIMESTAMP-MAP` lines are dropped, so cue times are used as written.
@@ -45,9 +48,12 @@ otherwise the stream's own format.
 2. You choose a quality (the default follows _Preferred stream quality_) and,
    where offered, an audio track and subtitles, then click _Download_.
 3. The service worker starts an offscreen document. It fetches up to four
-   segments at a time (each tried up to three times, with a 30-second
-   timeout) and writes them in order into a temporary file in the browser's
-   origin private file system. Only the segments in flight are held in memory.
+   segments at a time and writes them in order into a temporary file in the
+   browser's origin private file system. At most 8 MB per segment wait in
+   memory; a segment may be as large as the whole film.
+   A slow server is no reason to give up, only a silent one: after 30 seconds
+   without any data, or when the connection breaks, the segment continues where
+   it stopped. The download fails when three attempts in a row bring nothing.
 4. The joined file's container is checked (for example that an MPEG-TS file
    starts with sync bytes).
 5. When the codecs allow it, a second pass over the local file copies the
@@ -55,10 +61,12 @@ otherwise the stream's own format.
    browser's download manager saves the result under the name from your
    template, and the temporary files are deleted.
 
-Progress is shown segment by segment, then as "Creating MP4 file" with its own
-percentage, and the download can be cancelled at any time. If the browser
-stops the service worker during a long download, the offscreen document keeps
-working and the queue picks up its state when the worker starts again.
+Progress is shown as it downloads, then as "Creating MP4 file" with its own
+percentage. The download can be cancelled at any time, which deletes its
+temporary files. If the browser stops the service worker during a long
+download, the offscreen document keeps working and the queue picks up its state
+when the worker starts again. If the browser itself is closed, the temporary
+files are deleted the next time MediaGrab starts.
 
 ## MP4 output
 
@@ -83,8 +91,15 @@ How it works:
 - Timing comes from the stream's own timestamps. Edit lists keep each track's
   original start, so audio and video stay aligned as they were; the delay
   caused by B-frame reordering and AAC encoder priming is skipped as a player
-  would skip it. HLS discontinuities and timestamp wrap-around do not create
-  gaps, and the pixel aspect ratio of scaled renditions is kept.
+  would skip it. The pixel aspect ratio of scaled renditions is kept.
+- Where a track has a gap of up to five seconds, the last frame before it is
+  shown longer, so that sound and picture still meet afterwards. A larger jump,
+  a jump backwards, a discontinuity announced by the playlist or a timestamp
+  that wraps around starts a new timeline, which continues directly after the
+  old one. Each such break can shift sound against picture by less than one
+  frame.
+- DASH streams whose picture and sound start at different times
+  (`presentationTimeOffset`) are aligned by those times.
 - The finished file's structure is checked (sample tables that agree, every
   chunk inside the media data) before it is offered for download.
 - The copy needs free browser storage for a second file of the same size
@@ -123,7 +138,7 @@ ffmpeg -i "Title.webm" -i "Title (audio).webm" -c copy "Title (joined).webm"
 | Encrypted HLS (`EXT-X-KEY` or `EXT-X-SESSION-KEY` with a method other than `NONE`) | Listed as "encrypted or DRM-protected", not downloadable. MediaGrab does not fetch keys or decrypt anything, including AES-128 "clear key" streams. |
 | DASH with `ContentProtection` (Widevine, PlayReady, FairPlay, ClearKey, CENC)      | Listed as DRM-protected, not downloadable.                                                                                                          |
 | Live streams (HLS without `EXT-X-ENDLIST`, DASH `type="dynamic"`)                  | Listed as live; recording is not part of this version.                                                                                              |
-| Multi-period DASH                                                                  | Refused: periods can switch codecs and timelines, which cannot be joined reliably without remuxing.                                                 |
+| Multi-period DASH                                                                  | Refused: periods can differ in codec and timeline, and joining them could produce a file that plays wrongly.                                        |
 | HLS whose initialisation segment changes mid-way                                   | Refused for the same reason.                                                                                                                        |
 | Adobe HDS, Microsoft Smooth Streaming                                              | Recognised, not supported.                                                                                                                          |
 | Manifests over 16 MB or with an unreasonable number of segments                    | Refused to protect memory.                                                                                                                          |

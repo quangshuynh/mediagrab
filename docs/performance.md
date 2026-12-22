@@ -21,12 +21,12 @@ fresh profile, in three set-ups, interleaved run by run:
 - **Automatic detection**: the test build, which may access the fixture site,
   so MediaGrab watches the page as it does on a site the user allowed.
 
-In each run the page is loaded twice:
+In each run the page is loaded six times:
 
-1. **Timing load**, with nothing attached: `DOMContentLoaded` and the load
-   event from the Navigation Timing API. DevTools profiling changes page-load
-   timing, so it is kept out of this load.
-2. **Profiled load**, under the V8 CPU profiler (sampling every 0.1 ms) for the
+1. **Five timing loads**, with nothing attached: `DOMContentLoaded` and the load
+   event from the Navigation Timing API. The median of the five counts. DevTools
+   profiling changes page-load timing, so it is kept out of these loads.
+2. **One profiled load**, under the V8 CPU profiler (sampling every 0.1 ms) for the
    page and for MediaGrab's service worker, observed for four seconds after the
    late images were inserted:
    - MediaGrab's CPU time on the page's main thread: profile samples whose
@@ -47,85 +47,88 @@ protocol before the popup opens).
 
 ## Results
 
-Measured 2026-12-01 with `npm run perf`: 10 runs per set-up, each in a fresh browser profile. Values are medians, with the range across runs in brackets.
+Measured 2026-12-22 with `npm run perf`: 10 runs per set-up, each in a fresh browser profile. Values are medians, with the range across runs in brackets.
 
 - Browser: Chromium 159.0.8154.6 (headless), installed by Playwright
-- System: Windows_NT 10.0.26300, AMD Ryzen 7 7700X 8-Core Processor (16 logical cores), 31 GB RAM
+- System: Windows_NT 10.0.26300, AMD Ryzen 9 9950X3D 16-Core Processor (32 logical cores), 31 GB RAM
 - Node.js v24.18.0
 
 #### Loading the heavy page
 
 | Measurement                                     |         Without MediaGrab | Installed, no site access |       Automatic detection |
 | ----------------------------------------------- | ------------------------: | ------------------------: | ------------------------: |
-| DOMContentLoaded (no profiler attached)         |    25 ms (21 ms to 51 ms) |   30 ms (27 ms to 105 ms) |    27 ms (24 ms to 36 ms) |
-| Load event (no profiler attached)               |    33 ms (27 ms to 79 ms) |   37 ms (32 ms to 106 ms) |    35 ms (32 ms to 46 ms) |
-| Long tasks (over 50 ms)                         |                         0 |                         0 |                0 (0 to 1) |
-| Total blocking time                             |                      0 ms |                      0 ms |      0 ms (0 ms to 34 ms) |
-| CPU time of the page's own script               |     11 ms (9 ms to 16 ms) |    12 ms (11 ms to 15 ms) |     11 ms (9 ms to 17 ms) |
-| MediaGrab CPU time on the page's main thread    |                      0 ms |                      0 ms |    41 ms (30 ms to 49 ms) |
-| Page JS heap after garbage collection           | 2.7 MB (2.7 MB to 2.7 MB) | 2.7 MB (2.7 MB to 2.7 MB) | 3.5 MB (3.5 MB to 3.6 MB) |
-| Service worker busy time                        |                       n/a |                      0 ms |   88 ms (60 ms to 116 ms) |
-| Service worker JS heap after garbage collection |                       n/a | 1.7 MB (1.7 MB to 1.7 MB) | 2.3 MB (2.2 MB to 2.3 MB) |
+| DOMContentLoaded (median of 5 loads)            |  105 ms (36 ms to 113 ms) |  121 ms (93 ms to 141 ms) |  121 ms (96 ms to 140 ms) |
+| Load event (median of 5 loads)                  |  248 ms (94 ms to 442 ms) |  145 ms (94 ms to 513 ms) |  161 ms (97 ms to 509 ms) |
+| Long tasks (over 50 ms)                         |                0 (0 to 1) |                         0 |                         0 |
+| Total blocking time                             |      0 ms (0 ms to 34 ms) |                      0 ms |                      0 ms |
+| CPU time of the page's own script               |    23 ms (14 ms to 40 ms) |    18 ms (11 ms to 22 ms) |    20 ms (14 ms to 28 ms) |
+| MediaGrab CPU time on the page's main thread    |                      0 ms |                      0 ms |    53 ms (45 ms to 74 ms) |
+| Page JS heap after garbage collection           | 2.3 MB (2.3 MB to 2.8 MB) | 2.7 MB (2.3 MB to 2.7 MB) | 3.4 MB (3.0 MB to 3.7 MB) |
+| Service worker busy time                        |                       n/a |       0 ms (0 ms to 7 ms) |  118 ms (97 ms to 178 ms) |
+| Service worker JS heap after garbage collection |                       n/a | 1.9 MB (1.9 MB to 1.9 MB) | 2.5 MB (2.5 MB to 2.6 MB) |
 
 #### Automatic detection on an allowed site
 
 | Measurement                                                   |          Automatic detection |
 | ------------------------------------------------------------- | ---------------------------: |
-| Navigation start to first media recorded                      |    586 ms (143 ms to 719 ms) |
-| Navigation start to last media recorded                       | 1304 ms (1260 ms to 1727 ms) |
+| Navigation start to first media recorded                      |    224 ms (187 ms to 289 ms) |
+| Navigation start to last media recorded                       | 1343 ms (1271 ms to 1816 ms) |
 | Media items kept for the tab                                  |                          400 |
-| Popup: first media row, service worker running                |    128 ms (113 ms to 157 ms) |
-| Popup: first media row, service worker stopped by the browser |    148 ms (127 ms to 233 ms) |
+| Popup: first media row, service worker running                |    191 ms (167 ms to 255 ms) |
+| Popup: first media row, service worker stopped by the browser |    193 ms (168 ms to 273 ms) |
 
 #### Scanning on request (no site access, toolbar button clicked)
 
 | Measurement                                                  | Installed, no site access |
 | ------------------------------------------------------------ | ------------------------: |
-| Toolbar click to first media recorded                        | 340 ms (321 ms to 393 ms) |
-| Toolbar click to last media recorded                         | 396 ms (355 ms to 669 ms) |
+| Toolbar click to first media recorded                        | 453 ms (388 ms to 493 ms) |
+| Toolbar click to last media recorded                         | 494 ms (440 ms to 836 ms) |
 | Media items kept for the tab                                 |                       400 |
-| MediaGrab CPU time on the page's main thread during the scan |    18 ms (15 ms to 26 ms) |
-| Service worker busy time during the scan                     |    63 ms (51 ms to 76 ms) |
+| MediaGrab CPU time on the page's main thread during the scan |    35 ms (29 ms to 41 ms) |
+| Service worker busy time during the scan                     |   98 ms (87 ms to 132 ms) |
 
 #### Package size
 
-| File                            |     Size |     Gzip |
-| ------------------------------- | -------: | -------: |
-| detector.js (runs in web pages) |  19.8 KB |   6.6 KB |
-| background.js (service worker)  | 159.2 KB |  47.7 KB |
-| Whole extension                 | 808.6 KB | 361.6 KB |
+| File                               |     Size |     Gzip |
+| ---------------------------------- | -------: | -------: |
+| detector.js (runs in web pages)    |  28.7 KB |   9.7 KB |
+| Background script (service worker) | 181.9 KB |  55.0 KB |
+| Whole extension                    | 903.7 KB | 391.9 KB |
 
 ## What the numbers show
 
-- **Installed but not given access, MediaGrab costs nothing measurable.** It
-  ran no code in the page (0 ms) and its service worker stayed idle while the
-  page loaded. Load timings with and without it are within the run-to-run
-  spread.
-- **Automatic detection on a very heavy page used about 41 ms of the page's
-  main-thread time in total**, in slices of at most 8 ms. The page's own script, which builds the 2,940 elements, used
-  about 11 ms. The page's JavaScript heap grew by 0.8 MB.
-- **Long tasks:** none in nine of ten runs with automatic detection; one run
-  had a single long task (34 ms of blocking time). The long-task API does not
-  say which script caused it.
-- **The service worker** spent about 88 ms classifying and storing what the
-  page reported and kept a 2.3 MB heap with 400 items for the tab, the cap
+- **Installed but not given access, MediaGrab runs no code in the page** (0 ms),
+  and its service worker stays idle while the page loads. The median
+  `DOMContentLoaded` was 16 ms later than without it, less than the loads
+  differ among themselves.
+- **Automatic detection on a very heavy page used about 53 ms of the page's
+  main-thread time in total**, in slices of at most 8 ms. The page's own script,
+  which builds the 2,940 elements, used about 20 ms. The page's JavaScript heap
+  was about 1 MB larger than without MediaGrab.
+- **Load times** fall into two groups, with and without any extension, so
+  their medians move by more than MediaGrab's share. A separate comparison with
+  30 loads per set-up, interleaved, gave a median `DOMContentLoaded` of 93 ms
+  without MediaGrab and 117 ms with automatic detection: on this page, watching
+  costs about 20 ms. Version 1.0.0 took 114 ms in the same comparison, so this
+  has not changed.
+- **Long tasks:** no run with MediaGrab installed had one.
+- **The service worker** spent about 118 ms classifying and storing what the
+  page reported and kept a 2.5 MB heap with 400 items for the tab, the cap
   that bounds memory on pages like this.
-- **Detection kept up with the page:** first results about 0.6 seconds after
-  navigation (the detector starts when the page becomes idle), and everything,
-  including the images inserted after one second, recorded by about 1.3
-  seconds.
-- **Scanning on request** found the page's media about 0.34 seconds after the
-  click.
-- **The popup** showed its first media row about 130 ms after opening, and
-  about 150 ms when the browser had stopped the idle service worker and it had
-  to start again and restore its state.
+- **Detection kept up with the page:** the detector starts with the page. First
+  results came about 0.2 seconds after navigation, and everything, including the
+  images inserted after one second, was recorded by about 1.3 seconds.
+- **Scanning on request** found the page's first media about 0.45 seconds after
+  the click, and all of it about 0.5 seconds after it.
+- **The popup** showed its first media row about 190 ms after opening, whether or
+  not the browser had stopped the idle service worker before.
 
 ## Reproducing
 
 ```sh
 npx playwright install chromium   # once
 npm run build:test-extensions
-npm run perf                      # about 8 minutes; PERF_RUNS=3 for a quicker run
+npm run perf                      # about 10 minutes; PERF_RUNS=3 for a quicker run
 ```
 
 Results are written to `test-results/performance/summary.md` (the tables
@@ -138,7 +141,7 @@ Notes:
   extension, which is why each set-up is measured in ten fresh profiles and
   ranges are shown.
 - The CPU profiler slows page loads down and makes them more variable, so load
-  timing comes from a separate load with no DevTools tooling attached.
+  timing comes from separate loads with no DevTools tooling attached.
 - The test build used for automatic detection is the shipped build plus access
   to the fixture site; the end-to-end tests check that every other file is
   identical.

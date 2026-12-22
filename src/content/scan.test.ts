@@ -123,6 +123,74 @@ describe('scanRoot', () => {
     ]);
   });
 
+  it('ignores links to pages about a file, which only look like files', () => {
+    setBody(`
+      <a href="/wiki/File:Bird.webm">Bird.webm</a>
+      <a href="/wiki/Datei:V%C3%B6gel.ogg">Vögel</a>
+      <a href="/wiki/Special:WhatLinksHere/File:Bird.webm">What links here</a>
+      <a href="/wiki/Special:GlobalUsage/Bird.webm">More global usage</a>
+      <a href="/wiki/Commons:Picture_of_the_Year/2016/Bird.webm">Picture of the year</a>
+      <a href="https://github.com/user/repo/blob/main/demo.mp4">demo.mp4</a>
+      <a href="https://gitlab.com/group/repo/-/blob/main/demo.mp4">demo.mp4</a>
+      <a href="/wiki/File:Photo.jpg"><img src="/thumbs/photo.jpg" alt="Photo"></a>`);
+    expect(scan()).toEqual([
+      // The image is not the thumbnail of a larger one: its link leads to a page.
+      expect.objectContaining({ source: 'img', thumbnailOf: null }),
+    ]);
+  });
+
+  it('keeps links to files whose names have a colon or whose folders are called blob', () => {
+    setBody(`
+      <a href="/clips/2026-12-22T10:30:00.mp4">Morning</a>
+      <a href="/clips/Interview:%20Part%201.mp4">Interview</a>
+      <a href="/clips/lesson:intro.mp4">Introduction</a>
+      <a href="/clips/Lesson:intro.mp4">Introduction</a>
+      <a href="/wiki/Special:Redirect/file/Bird.webm">Bird</a>
+      <a href="/wiki/Special:FilePath/Bird.ogg">Bird</a>
+      <a href="https://github.com/user/repo/blob/main/demo.mp4?raw=true">Demo</a>
+      <a href="https://media.site.test/blob/demo.mp4">Demo</a>`);
+    expect(scan()).toHaveLength(8);
+  });
+
+  it.each([
+    'here',
+    'Click here',
+    'MP4',
+    'WebM (12.5 MB)',
+    '316.9M',
+    'Download',
+    'Download the video',
+    'download 1 file',
+    'Original file',
+    'Download MP4 (720p)',
+    '▶',
+    // As archive.org labels its files.
+    'H.264 download',
+    'CINEPACK download',
+    '512Kb MPEG4',
+    '64Kbps MP3',
+    'VBR MP3',
+    'Ogg Vorbis',
+  ])('does not take the link text "%s" for a title', (text) => {
+    setBody(`<a href="/files/talk.mp4">${text}</a>`);
+    expect(scan()[0]?.title).toBeNull();
+    setBody(`<a href="/files/talk.mp4" title="${text}">1 file</a>`);
+    expect(scan()[0]?.title).toBeNull();
+  });
+
+  it.each(['Video 1', 'Download Big Buck Bunny', 'Lesson 2: Files', 'Übung', '東京'])(
+    'keeps the link text "%s" as the title',
+    (text) => {
+      setBody(`<a href="/files/talk.mp4">${text}</a>`);
+      expect(scan()[0]?.title).toBe(text);
+    },
+  );
+
+  it('prefers a tooltip to a link text that says nothing about the file', () => {
+    setBody('<a href="/files/talk.mp4" title="Opening talk">Download</a>');
+    expect(scan()[0]?.title).toBe('Opening talk');
+  });
+
   it('marks a linked thumbnail as a thumbnail of the larger image', () => {
     setBody('<a href="/full/photo.jpg"><img src="/thumbs/photo.jpg" alt="Photo"></a>');
     const items = scan();

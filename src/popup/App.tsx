@@ -222,7 +222,10 @@ export function PopupApp() {
       {renderBody()}
 
       {notice ? (
-        <div className="flex items-start gap-2 border-t border-line bg-surface px-3 py-2 text-[12px]">
+        <div
+          role="alert"
+          className="flex items-start gap-2 border-t border-line bg-surface px-3 py-2 text-[12px]"
+        >
           <TriangleAlert className="mt-px size-3.5 shrink-0 text-warning" aria-hidden />
           <span className="flex-1">{notice}</span>
           <button
@@ -458,6 +461,7 @@ function PageStatus({
   );
 }
 
+/** Buttons that narrow the list to one category; they wrap when the counts need more room. */
 function CategoryLanes({
   counts,
   value,
@@ -467,34 +471,38 @@ function CategoryLanes({
   value: CategoryFilter;
   onChange: (value: CategoryFilter) => void;
 }) {
-  const tabs: CategoryFilter[] = ['all', ...MEDIA_CATEGORIES];
+  const categories: CategoryFilter[] = ['all', ...MEDIA_CATEGORIES];
   return (
     <div
-      role="tablist"
+      role="group"
       aria-label="Media categories"
-      className="flex gap-0.5 overflow-x-auto bg-surface px-2.5 pt-2 pb-2 [scrollbar-width:none]"
+      className="flex flex-wrap gap-0.5 bg-surface px-2.5 pt-2 pb-2"
     >
-      {tabs.map((tab) => {
-        const meta = tab === 'all' ? null : CATEGORY_META[tab];
-        const selected = value === tab;
+      {categories.map((category) => {
+        const meta = category === 'all' ? null : CATEGORY_META[category];
+        const selected = value === category;
         return (
           <button
-            key={tab}
+            key={category}
             type="button"
-            role="tab"
-            aria-selected={selected}
-            onClick={() => onChange(tab)}
+            aria-pressed={selected}
+            onClick={() => onChange(category)}
             className={cx(
               'flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-[12px] transition-colors',
               selected ? 'bg-action text-action-ink' : 'text-muted hover:bg-raised hover:text-ink',
-              counts[tab] === 0 && !selected && 'opacity-50',
             )}
           >
             {meta ? (
-              <span className={cx('h-3 w-[3px] rounded-full', meta.lane)} aria-hidden />
+              <span
+                className={cx(
+                  'h-3 w-[3px] rounded-full',
+                  counts[category] > 0 ? meta.lane : 'bg-line-strong',
+                )}
+                aria-hidden
+              />
             ) : null}
             <span>{meta ? meta.plural : 'All'}</span>
-            <span className="tabular opacity-80">{counts[tab]}</span>
+            <span className="tabular">{counts[category]}</span>
           </button>
         );
       })}
@@ -531,7 +539,7 @@ function MediaRow({
   const url = copyableUrl(record);
   const unsupported = record.capability === 'none';
   return (
-    <li className={cx('relative flex gap-2.5 py-2 pr-2 pl-3.5', record.hidden && 'opacity-60')}>
+    <li className="relative flex gap-2.5 py-2 pr-2 pl-3.5">
       <span
         className={cx(
           'absolute top-2 bottom-2 left-0 w-[3px] rounded-r',
@@ -562,6 +570,7 @@ function MediaRow({
         {record.likelyAd ? (
           <p className="mt-0.5 text-[11px] text-warning">Likely advertisement</p>
         ) : null}
+        {record.hidden ? <p className="mt-0.5 text-[11px] text-muted">Hidden</p> : null}
         {status ? (
           <PlayerNotice record={record} status={status} onRescan={onRescan} />
         ) : (
@@ -593,7 +602,7 @@ function MediaRow({
             {
               label: 'Download',
               icon: Download,
-              onSelect: () => onDownload(record, { saveAs: false }),
+              onSelect: () => onDownload(record),
               disabled: record.capability !== 'direct',
             },
             {
@@ -784,7 +793,7 @@ function QueueFooter({ jobs }: { jobs: DownloadJob[] }) {
         </span>
       </div>
       <div className="mt-1.5">
-        <ProgressBar value={average} />
+        <ProgressBar label="Progress of running downloads" value={average} />
       </div>
     </button>
   );

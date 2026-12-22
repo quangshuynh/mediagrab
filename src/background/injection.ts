@@ -76,14 +76,54 @@ export async function syncDetectorRegistration(settings: Settings): Promise<void
   await ext.scripting.registerContentScripts([script]);
 }
 
+/**
+ * Keeps the registration in step with the settings and the sites the user
+ * allowed. Changes are applied one at a time, each with the settings of that
+ * moment: two at once would trip over each other, as an existing registration
+ * is removed before the new one is made.
+ */
+export class DetectorRegistration {
+  private last: Promise<void> = Promise.resolve();
+
+  constructor(private readonly settings: () => Settings) {}
+
+  sync(): Promise<void> {
+    this.last = this.last
+      .catch(() => undefined)
+      .then(() => syncDetectorRegistration(this.settings()));
+    return this.last;
+  }
+}
+
+/** The documents a tab holds, as far as MediaGrab may read them. */
+export interface TabDocuments {
+  /** The page itself; null when only frames in it can be read. */
+  top: string | null;
+  all: string[];
+}
+
 function markManualScan(): void {
   (globalThis as { __mediagrabManualScan?: number }).__mediagrabManualScan = Date.now();
 }
 
-/** Injects the detector into a tab now (all permitted frames, falling back to the top frame). */
-export async function injectDetector(tabId: number): Promise<ScanResponse> {
+/**
+ * Injects the detector into a tab now (all permitted frames, falling back to
+ * the top frame). `onDocuments` learns which documents those are before their
+ * detectors start.
+ */
+export async function injectDetector(
+  tabId: number,
+  onDocuments: (documents: TabDocuments) => void,
+): Promise<ScanResponse> {
   const inject = async (allFrames: boolean) => {
-    await ext.scripting.executeScript({ target: { tabId, allFrames }, func: markManualScan });
+    const marked = await ext.scripting.executeScript({
+      target: { tabId, allFrames },
+      func: markManualScan,
+    });
+    onDocuments({
+      top: marked.find((frame) => frame.frameId === 0)?.documentId ?? null,
+      all: marked.map((frame) => frame.documentId),
+    });
     await ext.scripting.executeScript({
       target: { tabId, allFrames },
       files: [`/${DETECTOR_FILE}`],

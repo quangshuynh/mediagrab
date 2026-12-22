@@ -107,11 +107,15 @@ export class Mp4Muxer {
     return track;
   }
 
-  /** Registers samples whose data the caller appends to the file next, in this order. */
-  addChunk(trackIndex: number, samples: readonly Mp4Sample[]): void {
+  /**
+   * Registers samples whose data the caller appends to the file next, in this
+   * order. `gap` ticks lie between them and the samples before.
+   */
+  addChunk(trackIndex: number, samples: readonly Mp4Sample[], gap = 0): void {
     if (samples.length === 0) return;
     if (this.dataStart === 0) throw new Error('Write the header first.');
     const track = this.track(trackIndex);
+    if (gap !== 0) this.stretchLastSample(track, Math.round(gap));
     track.chunks.push({ offset: this.position, samples: samples.length });
     for (const sample of samples) {
       const duration = Math.max(1, Math.round(sample.duration));
@@ -127,6 +131,19 @@ export class Mp4Muxer {
       track.mediaDuration += duration;
       this.position += sample.size;
     }
+  }
+
+  private stretchLastSample(track: TrackTables, ticks: number): void {
+    const last = track.durations.length - 1;
+    const before = track.durations[last];
+    if (before === undefined) return;
+    const duration = Math.max(1, before + ticks);
+    track.durations[last] = duration;
+    track.mediaDuration += duration - before;
+    track.presentationEnd = Math.max(
+      track.presentationEnd,
+      track.mediaDuration + (track.offsets[last] ?? 0),
+    );
   }
 
   describeTrack(trackIndex: number, description: Mp4TrackDescription): void {

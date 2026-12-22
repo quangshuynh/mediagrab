@@ -14,6 +14,8 @@ export default defineConfig(
       'playwright-report/**',
       'test-results/**',
       'release/**',
+      // An extracted release package, kept here to load it into a browser.
+      'unpacked extension/**',
       'tests/fixtures/site/**',
     ],
   },
