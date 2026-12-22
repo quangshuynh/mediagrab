@@ -179,6 +179,26 @@ test.describe('downloads', () => {
     expect(listFiles(mg.downloadsDir).filter((file) => file.endsWith('.mkv'))).toEqual([]);
   });
 
+  test('says so when a server sends a web page instead of the video', async ({ mg }) => {
+    const page = await mg.openPage('/downloads.html');
+    const tabId = await mg.tabId(page);
+    // As a site does for a link that has expired, or after the user was signed out.
+    await page.evaluate(() => {
+      const link = document.createElement('a');
+      link.href = '/served/expired-lesson.mp4?file=index.html&type=text%2Fhtml';
+      link.textContent = 'Lesson 4';
+      document.body.append(link);
+    });
+    const records = await mg.waitForRecords(tabId, (items) =>
+      items.some((record) => record.title === 'Lesson 4'),
+    );
+    await mg.download(records.filter((record) => record.title === 'Lesson 4'));
+    const [job] = await mg.waitForJobs((jobs) => jobs[0]?.state === 'failed');
+    expect(job?.error).toContain('web page');
+    expect(job?.attempts).toBe(1);
+    expect(listFiles(mg.downloadsDir)).toEqual([]);
+  });
+
   test('downloads a batch while respecting the concurrency limit', async ({ mg }) => {
     await mg.updateSettings({ downloads: { maxConcurrent: 1 } });
     const page = await mg.openPage('/downloads.html');

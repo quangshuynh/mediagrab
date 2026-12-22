@@ -103,6 +103,7 @@ interface BrowserItem {
   bytesReceived: number;
   totalBytes: number;
   filename: string;
+  mime: string;
   error?: string;
 }
 
@@ -134,6 +135,7 @@ function fakeDownloads() {
               bytesReceived: 0,
               totalBytes: 1000,
               filename: options.filename,
+              mime: 'video/mp4',
             });
             resolve(id);
             return id;
@@ -165,9 +167,9 @@ function fakeDownloads() {
     /** Completed files on disk. */
     files,
     waiting,
-    finish(id: number) {
-      const item = items.get(id);
-      if (!item) throw new Error(`No download ${id}`);
+    finish(id: number, answer: Partial<BrowserItem> = {}) {
+      const item = { ...items.get(id), ...answer } as BrowserItem;
+      if (!items.has(id)) throw new Error(`No download ${id}`);
       items.set(id, { ...item, state: 'complete', bytesReceived: item.totalBytes });
       files.add(id);
     },
@@ -312,6 +314,49 @@ describe('DownloadManager queue', () => {
       state: 'failed',
       error: 'The browser no longer lists this download, so its result is unknown.',
     });
+  });
+});
+
+describe('answers that are not the file', () => {
+  beforeEach(() => fakeBrowser.reset());
+
+  /** Downloads one file, for which the server sends the given answer. */
+  async function downloaded(
+    category: 'video' | 'audio' | 'subtitle' | 'image',
+    answer: Partial<BrowserItem>,
+  ) {
+    const browser = fakeDownloads();
+    const manager = createManager();
+    manager.enqueue(numbered(1, { media: { category } as never, maxAttempts: 3 }));
+    await settle();
+    const id = browser.waiting[0]?.start() ?? 0;
+    await settle();
+    browser.finish(id, answer);
+    await manager.onBrowserDownloadChanged({ id, state: { current: 'complete' } });
+    await settle();
+    return { browser, job: manager.list()[0] };
+  }
+
+  it.each(['text/html', 'text/html; charset=utf-8', 'application/json'])(
+    'does not pass off a short answer of the type %s as a video',
+    async (mime) => {
+      const { browser, job } = await downloaded('video', { mime, totalBytes: 20_000 });
+      expect(job).toMatchObject({ state: 'failed', attempts: 1 });
+      expect(job?.error).toContain('web page');
+      expect([...browser.files]).toEqual([]);
+      expect(browser.items.size).toBe(0);
+    },
+  );
+
+  it('keeps files that servers send with a wrong type', async () => {
+    const large = await downloaded('video', { mime: 'text/html', totalBytes: 5_000_000 });
+    expect(large.job?.state).toBe('completed');
+    const captions = await downloaded('subtitle', { mime: 'text/html', totalBytes: 2000 });
+    expect(captions.job?.state).toBe('completed');
+    const picture = await downloaded('image', { mime: 'text/html', totalBytes: 20_000 });
+    expect(picture.job?.state).toBe('completed');
+    const unknown = await downloaded('audio', { mime: 'text/plain', totalBytes: 2000 });
+    expect(unknown.job?.state).toBe('completed');
   });
 });
 

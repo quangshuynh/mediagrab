@@ -50,6 +50,21 @@ type DownloadDelta = Pick<
   'id' | 'state' | 'paused' | 'error' | 'filename'
 >;
 
+/** Types of what servers send in place of a file: a page to sign in, an error message. */
+const MESSAGE_TYPE = /^(?:text\/html|application\/(?:xhtml\+xml|json))\b/i;
+/** Badly set up servers state such a type for real files too, but these are seldom so small. */
+const MAX_MESSAGE_BYTES = 1024 * 1024;
+
+/** The browser saves whatever arrives under the name of the video or sound that was asked for. */
+function isMessage(job: DownloadJob, item: Browser.downloads.DownloadItem): boolean {
+  const category = job.media?.category;
+  return (
+    (category === 'video' || category === 'audio') &&
+    MESSAGE_TYPE.test(item.mime) &&
+    item.bytesReceived < MAX_MESSAGE_BYTES
+  );
+}
+
 export class DownloadManager {
   private readonly jobs = new Map<string, DownloadJob>();
   private readonly browserIndex = new Map<number, string>();
@@ -179,7 +194,18 @@ export class DownloadManager {
       this.apply(jobId, { type: 'resume' });
     }
     if (state === 'complete') {
+      const start = this.starts.get(jobId);
       const [item] = await ext.downloads.search({ id: delta.id });
+      if (item && isMessage(job, item)) {
+        await this.discard(delta.id);
+        const error =
+          'The server sent a web page instead of the file, so nothing was saved. ' +
+          'Reload the page, sign in again if needed, and try once more.';
+        if (this.isCurrent(jobId, start)) {
+          this.apply(jobId, { type: 'fail', error, retryable: false });
+        }
+        return;
+      }
       this.apply(jobId, {
         type: 'complete',
         finalPath: item?.filename ?? null,
