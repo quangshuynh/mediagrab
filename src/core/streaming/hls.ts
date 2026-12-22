@@ -51,6 +51,8 @@ export interface HlsRendition {
   name: string | null;
   language: string | null;
   uri: string | null;
+  /** The CHANNELS attribute, for example 2, 6 or 16/JOC. */
+  channels: string | null;
   isDefault: boolean;
 }
 
@@ -154,6 +156,7 @@ function parseMaster(lines: string[], baseUrl: string): HlsMasterPlaylist {
         name: attributes.NAME ?? null,
         language: attributes.LANGUAGE ?? null,
         uri: attributes.URI ? resolveUri(attributes.URI, baseUrl) : null,
+        channels: attributes.CHANNELS ?? null,
         isDefault: attributes.DEFAULT === 'YES',
       });
     } else if (line.startsWith('#EXT-X-SESSION-KEY:')) {
@@ -258,6 +261,15 @@ function parseMedia(lines: string[], baseUrl: string): HlsMediaPlaylist {
 }
 
 const AUDIO_CODEC = /(^|,)\s*(mp4a|ac-3|ec-3|opus|flac|mp3|vorbis)/i;
+const AUDIO_FORMATS: ReadonlyArray<[RegExp, string]> = [
+  [/^(mp3|mp4a\.40\.34)/i, 'MP3'],
+  [/^mp4a/i, 'AAC'],
+  [/^ac-3/i, 'AC-3'],
+  [/^ec-3/i, 'E-AC-3'],
+  [/^opus/i, 'Opus'],
+  [/^flac/i, 'FLAC'],
+];
+const CHANNEL_LAYOUTS: Record<string, string> = { 1: 'mono', 2: 'stereo', 6: '5.1', 8: '7.1' };
 
 function baseRendition(
   overrides: Partial<StreamRendition> & Pick<StreamRendition, 'id' | 'type' | 'uri'>,
@@ -302,6 +314,51 @@ export function labelVideoRenditions(renditions: StreamRendition[]): StreamRendi
   });
 }
 
+/**
+ * One entry per playlist: a playlist is listed again for every kind of sound it
+ * can be played with. The entry with the lowest bitrate describes it best, as
+ * the rest of the others is sound.
+ */
+function uniqueVariants(variants: HlsVariant[]): HlsVariant[] {
+  const rate = (variant: HlsVariant) =>
+    variant.averageBandwidth ?? variant.bandwidth ?? Number.POSITIVE_INFINITY;
+  const byUri = new Map<string, HlsVariant>();
+  for (const variant of variants) {
+    const known = byUri.get(variant.uri);
+    if (!known || rate(variant) < rate(known)) byUri.set(variant.uri, variant);
+  }
+  return [...byUri.values()];
+}
+
+/** The audio codec of each group, where the variants that use it name exactly one. */
+function audioCodecs(variants: HlsVariant[]): Map<string, string> {
+  const codecs = new Map<string, string>();
+  for (const { audioGroup, codecs: list } of variants) {
+    const named = (list ?? '').split(',').map((codec) => codec.trim());
+    const [codec, ...others] = named.filter((name) => AUDIO_CODEC.test(name));
+    if (audioGroup && codec && others.length === 0) codecs.set(audioGroup, codec);
+  }
+  return codecs;
+}
+
+/** Tells apart sound tracks of the same name by their format, or else by their group. */
+function labelAudioRenditions(
+  renditions: Array<{ rendition: StreamRendition; channels: string | null }>,
+): StreamRendition[] {
+  const described = renditions.map(({ rendition, channels }) => {
+    const format = AUDIO_FORMATS.find(([pattern]) => pattern.test(rendition.codecs ?? ''))?.[1];
+    const layout = channels ? CHANNEL_LAYOUTS[channels.split('/')[0] ?? ''] : undefined;
+    return { rendition, details: [format, layout].filter(Boolean).join(' ') };
+  });
+  return described.map(({ rendition, details }) => {
+    const namesakes = described.filter((other) => other.rendition.label === rendition.label);
+    if (namesakes.length === 1) return rendition;
+    const distinct = new Set(namesakes.map((other) => other.details)).size === namesakes.length;
+    const addition = distinct && details ? details : rendition.audioGroupId;
+    return addition ? { ...rendition, label: `${rendition.label} · ${addition}` } : rendition;
+  });
+}
+
 export function sortVideoRenditions(renditions: StreamRendition[]): StreamRendition[] {
   return [...renditions].sort(
     (a, b) => (b.height ?? 0) - (a.height ?? 0) || (b.bitrate ?? 0) - (a.bitrate ?? 0),
@@ -341,7 +398,7 @@ export function analyzeHls(playlist: HlsPlaylist): StreamAnalysis {
     }
   }
 
-  const video = playlist.variants.map((variant) => {
+  const video = uniqueVariants(playlist.variants).map((variant) => {
     const group = variant.audioGroup ? audioByGroup.get(variant.audioGroup) : undefined;
     const separateAudio = group != null && group.length > 0 && group.every((r) => r.uri != null);
     const hasMuxedAudio =
@@ -379,6 +436,18 @@ export function analyzeHls(playlist: HlsPlaylist): StreamAnalysis {
     return true;
   };
 
+  const codecs = audioCodecs(playlist.variants);
+  const audio = playlist.media
+    .filter((rendition) => rendition.type === 'AUDIO')
+    .filter(unique)
+    .map((rendition) => ({
+      rendition: {
+        ...toRendition(rendition, 'audio'),
+        codecs: codecs.get(rendition.groupId ?? '') ?? null,
+      },
+      channels: rendition.channels,
+    }));
+
   const sessionKey = playlist.sessionKeys.find((key) => key.method !== 'NONE');
   return {
     protocol: 'hls',
@@ -387,10 +456,7 @@ export function analyzeHls(playlist: HlsPlaylist): StreamAnalysis {
     encryption: sessionKey?.method ?? null,
     duration: null,
     video: labelVideoRenditions(sortVideoRenditions(video)),
-    audio: playlist.media
-      .filter((rendition) => rendition.type === 'AUDIO')
-      .filter(unique)
-      .map((rendition) => toRendition(rendition, 'audio')),
+    audio: labelAudioRenditions(audio),
     subtitles: playlist.media
       .filter((rendition) => rendition.type === 'SUBTITLES')
       .filter(unique)

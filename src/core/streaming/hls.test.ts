@@ -148,6 +148,49 @@ describe('analyzeHls', () => {
     expect(analysis.video[0]?.hasMuxedAudio).toBe(true);
   });
 
+  it('lists a video playlist once when it is offered with several kinds of sound', () => {
+    const master = `#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="surround",NAME="English",LANGUAGE="en",DEFAULT=YES,CHANNELS="6",URI="a3.m3u8"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="stereo",NAME="English",LANGUAGE="en",DEFAULT=YES,CHANNELS="2",URI="a1.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=8300000,RESOLUTION=1920x1080,CODECS="avc1.64002a,ec-3",AUDIO="surround"
+v7.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=8000000,RESOLUTION=1920x1080,CODECS="avc1.64002a,mp4a.40.2",AUDIO="stereo"
+v7.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=900000,RESOLUTION=640x360,CODECS="avc1.64001e,mp4a.40.2",AUDIO="stereo"
+v3.m3u8
+`;
+    const analysis = analyzeHls(parseHlsPlaylist(master, 'https://example.com/m.m3u8'));
+    // The entry with the lowest rate counts: the rest of the others is sound.
+    expect(
+      analysis.video.map(({ label, bitrate, audioGroupId }) => [label, bitrate, audioGroupId]),
+    ).toEqual([
+      ['1080p', 8000000, 'stereo'],
+      ['360p', 900000, 'stereo'],
+    ]);
+    expect(analysis.audio.map((rendition) => rendition.label)).toEqual([
+      'English · en · E-AC-3 5.1',
+      'English · en · AAC stereo',
+    ]);
+  });
+
+  it('names the group of sound tracks that nothing else tells apart', () => {
+    const master = `#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio-high",NAME="Original",DEFAULT=YES,CHANNELS="2",URI="high.m3u8"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio-low",NAME="Original",DEFAULT=YES,CHANNELS="2",URI="low.m3u8"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio-low",NAME="Commentary",CHANNELS="2",URI="talk.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1280x720,CODECS="avc1.64001f,mp4a.40.2",AUDIO="audio-high"
+720.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=900000,RESOLUTION=640x360,CODECS="avc1.64001e,mp4a.40.2",AUDIO="audio-low"
+360.m3u8
+`;
+    const analysis = analyzeHls(parseHlsPlaylist(master, 'https://example.com/m.m3u8'));
+    expect(analysis.audio.map((rendition) => rendition.label)).toEqual([
+      'Original · audio-high',
+      'Original · audio-low',
+      'Commentary',
+    ]);
+  });
+
   it('describes a single media playlist as one rendition with its duration', () => {
     const analysis = analyzeHls(parseHlsPlaylist(MEDIA_TS, 'https://example.com/v/index.m3u8'));
     expect(analysis.video).toHaveLength(1);

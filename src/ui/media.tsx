@@ -1,5 +1,5 @@
 import { Ban, Check, FolderOpen, Info, RotateCcw, ShieldAlert } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { DownloadStartResponse } from '../core/api';
 import { isTerminal } from '../core/download/state';
 import type { DownloadJob } from '../core/download/types';
@@ -449,20 +449,6 @@ export function StreamControls({
     );
   }, [record.id, record.tabId, stream]);
 
-  const defaults = useMemo(() => {
-    if (!analysis) return { video: null, audio: null };
-    const video = selectVideoRendition(analysis.video, settings.downloads.preferredVideoQuality);
-    const audio =
-      !video || !video.hasMuxedAudio
-        ? selectAudioRendition(
-            analysis.audio,
-            settings.downloads.preferredAudioFormat,
-            navigator.language,
-          )
-        : null;
-    return { video, audio };
-  }, [analysis, settings.downloads.preferredAudioFormat, settings.downloads.preferredVideoQuality]);
-
   if (!stream) return null;
   if (stream.state === 'pending' || stream.state === 'analyzing') {
     return (
@@ -511,11 +497,21 @@ export function StreamControls({
   }
   if (stream.state !== 'ready' || !analysis) return null;
 
-  const video = analysis.video.find((rendition) => rendition.id === videoId) ?? defaults.video;
+  const { preferredVideoQuality, preferredAudioFormat } = settings.downloads;
+  const video =
+    analysis.video.find((rendition) => rendition.id === videoId) ??
+    selectVideoRendition(analysis.video, preferredVideoQuality);
   const needsAudio = !video || !video.hasMuxedAudio;
   const audio =
     analysis.audio.find((rendition) => rendition.id === audioId) ??
-    (needsAudio ? defaults.audio : null);
+    (needsAudio
+      ? selectAudioRendition(
+          analysis.audio,
+          preferredAudioFormat,
+          navigator.language,
+          video?.audioGroupId,
+        )
+      : null);
   const separateTracks = Boolean(video && audio && !video.hasMuxedAudio);
 
   return (

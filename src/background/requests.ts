@@ -211,6 +211,7 @@ export function buildJobs(
             analysis.audio,
             settings.downloads.preferredAudioFormat,
             context.language,
+            video?.audioGroupId,
           )
         : null);
     const subtitle = selection?.subtitleId

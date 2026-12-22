@@ -93,6 +93,21 @@ describe('selectAudioRendition', () => {
     expect(selectAudioRendition(tracks, 'original', 'de')?.id).toBe('en-aac');
   });
 
+  it('takes the track that belongs to the chosen video quality', () => {
+    const track = (id: string, audioGroupId: string, language: string, isDefault = true) =>
+      rendition({ id, type: 'audio', audioGroupId, language, isDefault });
+    const grouped = [
+      track('en-low', 'low', 'en'),
+      track('en-high', 'high', 'en'),
+      track('fr-high', 'high', 'fr', false),
+    ];
+    expect(selectAudioRendition(grouped, 'original', 'en', 'high')?.id).toBe('en-high');
+    expect(selectAudioRendition(grouped, 'original', 'fr', 'high')?.id).toBe('fr-high');
+    // Without a group, or with one that has no tracks, every track can be chosen.
+    expect(selectAudioRendition(grouped, 'original', 'en')?.id).toBe('en-low');
+    expect(selectAudioRendition(grouped, 'original', 'en', 'other')?.id).toBe('en-low');
+  });
+
   it('returns null for an empty list', () => {
     expect(selectAudioRendition([], 'original', 'en')).toBeNull();
   });
