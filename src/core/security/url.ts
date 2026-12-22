@@ -88,7 +88,8 @@ function decodeComponent(value: string): string {
   }
 }
 
-function isSensitiveParam(rawName: string, rawValue: string): boolean {
+/** Whether a parameter of an address looks like a password, a token or a signature. */
+export function isSensitiveParam(rawName: string, rawValue: string): boolean {
   const name = decodeComponent(rawName).trim().toLowerCase();
   return (
     SENSITIVE_WORD.test(name) ||

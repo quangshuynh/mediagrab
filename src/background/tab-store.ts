@@ -1,7 +1,7 @@
-import { canonicalKey } from '../core/media/canonical';
+import { canonicalKey, playlistKey, playlistKeys, playlistPath } from '../core/media/canonical';
 import { playerKey, unsupported, type ClassifiedMedia } from '../core/media/classify';
 import { createRecord, mergeRecord, recordId } from '../core/media/records';
-import type { MediaCategory, MediaRecord, PageMeta } from '../core/media/types';
+import type { DomSource, MediaCategory, MediaRecord, PageMeta } from '../core/media/types';
 import type { ScanStats } from '../core/messages';
 
 /**
@@ -59,10 +59,12 @@ export interface TabState {
    */
   previousRouteKeys?: Record<string, number>;
   /**
-   * Media playlists named by an analysed master playlist (canonical key -> the
+   * Media playlists named by an analysed master playlist (playlist key -> the
    * master's key). They are parts of that stream, so they are not listed again.
    */
   streamParts?: Record<string, string>;
+  /** Names of numbered files that are pieces of a stream (see `foldPieces`). */
+  pieces?: string[];
   /** Documents of the page (by document id) whose detector was accepted: only they may report. */
   detectors: Record<string, DetectorDocument>;
   /** Detection facts for diagnostics (optional: state saved by older versions lacks it). */
@@ -85,6 +87,15 @@ export interface StoredDiagnostics {
 }
 
 const MAX_FRAME_ORIGINS = 50;
+const MAX_PIECE_NAMES = 100;
+/** Formats in which players fetch a stream piece by piece. */
+const PIECE_FORMATS = new Set(['mp4', 'm4v', 'm4a', 'webm', 'weba', 'aac', 'ac3', 'ec3']);
+/** This many files that differ only in their numbers are pieces, not videos. */
+const MIN_PIECES = 3;
+/** Files this small hold the header of a stream, but no picture or sound. */
+const MAX_HEADER_BYTES = 4096;
+/** Where a page names what a media element plays. */
+const PLAYED = new Set<DomSource>(['video', 'audio', 'source']);
 const MAX_DETECTOR_DOCUMENTS = 200;
 
 export function emptyDiagnostics(): StoredDiagnostics {
@@ -100,6 +111,22 @@ export function emptyDiagnostics(): StoredDiagnostics {
 function noteRejected(tab: TabState, reason: string): void {
   const diagnostics = (tab.diagnostics ??= emptyDiagnostics());
   diagnostics.rejected[reason] = (diagnostics.rejected[reason] ?? 0) + 1;
+}
+
+/** Addresses of a stream's media playlists. DASH renditions have none: they are parts of the manifest. */
+function playlistsOf(record: MediaRecord): string[] {
+  const analysis = record.stream?.analysis;
+  if (!analysis) return [];
+  const renditions = [...analysis.video, ...analysis.audio, ...analysis.subtitles];
+  return [...renditions.map((rendition) => rendition.uri), ...(analysis.previews ?? [])].filter(
+    (uri) => /^https?:\/\//i.test(uri),
+  );
+}
+
+function isStreamPart(tab: TabState, playlistUrl: string): boolean {
+  if (!tab.streamParts) return false;
+  const path = playlistPath(playlistUrl);
+  return playlistKey(playlistUrl) in tab.streamParts || (path != null && path in tab.streamParts);
 }
 
 export interface PageStart {
@@ -286,7 +313,7 @@ export class TabStore {
     for (const item of items) {
       const graceUntil = tab.previousRouteKeys?.[item.key];
       if (options.fromNetwork && graceUntil != null && graceUntil > now) continue;
-      if (item.category === 'stream' && tab.streamParts?.[item.key]) {
+      if (item.category === 'stream' && isStreamPart(tab, item.url)) {
         noteRejected(tab, 'stream-part');
         continue;
       }
@@ -307,6 +334,7 @@ export class TabStore {
           });
     }
     tab.segmentCount += segments;
+    this.foldPieces(tab);
     this.nameStreams(tab);
     this.updateSegmentedPlayback(tab, now);
     this.linkThumbnails(tab);
@@ -430,24 +458,59 @@ export class TabStore {
   }
 
   /**
+   * Some streams come as numbered files with the names and types of whole
+   * videos. These play only when joined: where a script fetches them for a
+   * player, or the browser for a stream it plays itself, they are counted, not
+   * listed. A file that the page itself shows, and a single file, may be
+   * anything else and stays.
+   */
+  private foldPieces(tab: TabState): void {
+    const records = Object.values(tab.records);
+    const byScript =
+      records.some((record) => record.stream) && records.some((r) => r.player?.mediaSource);
+    const byBrowser = records.some((r) => r.stream && r.domSources.some((s) => PLAYED.has(s)));
+    if (!byScript && !byBrowser) return;
+    const byName = new Map<string, MediaRecord[]>();
+    for (const record of records) {
+      if (record.methods.includes('dom') || !PIECE_FORMATS.has(record.container ?? '')) continue;
+      if (!(record.scripted ? byScript : byBrowser)) continue;
+      const name = record.url.replace(/[?#].*$/, '').replace(/\d+/g, '0');
+      byName.set(name, [...(byName.get(name) ?? []), record]);
+    }
+    const known = (tab.pieces ??= []);
+    for (const [name, files] of byName) {
+      const header = files.some((file) => file.size != null && file.size <= MAX_HEADER_BYTES);
+      if ((header || files.length >= MIN_PIECES) && !known.includes(name)) known.push(name);
+      if (!known.includes(name)) continue;
+      for (const file of files) delete tab.records[file.id];
+      tab.segmentCount += files.length;
+    }
+    known.splice(0, known.length - MAX_PIECE_NAMES);
+  }
+
+  /**
    * A master playlist names its renditions' media playlists, which players
    * fetch as well. Once the master is analysed those playlists are parts of
    * its stream, not streams of their own: they are removed, and later
-   * sightings are dropped.
+   * sightings are dropped. A page may also load the master itself again, for
+   * example with a new token: then only the later one is kept.
    */
   private foldStreamParts(tab: TabState, master: MediaRecord): void {
-    const analysis = master.stream?.analysis;
-    if (!analysis) return;
+    const playlists = playlistKeys(playlistsOf(master));
     const parts = (tab.streamParts ??= {});
-    for (const rendition of [...analysis.video, ...analysis.audio, ...analysis.subtitles]) {
-      // DASH renditions are representations inside the manifest, not addresses.
-      if (!/^https?:\/\//i.test(rendition.uri)) continue;
-      const key = canonicalKey(rendition.uri);
-      if (key === master.key) continue;
-      parts[key] = master.key;
-      const id = recordId(tab.tabId, key);
-      if (tab.records[id]?.category === 'stream') {
-        delete tab.records[id];
+    const own = [playlistKey(master.url), playlistPath(master.url)];
+    for (const key of playlists) if (!own.includes(key)) parts[key] = master.key;
+    const names = (record: MediaRecord) => playlistKeys(playlistsOf(record)).sort().join('\n');
+    for (const record of Object.values(tab.records)) {
+      if (record.category !== 'stream' || record.id === master.id) continue;
+      if (isStreamPart(tab, record.url)) {
+        delete tab.records[record.id];
+        noteRejected(tab, 'stream-part');
+      } else if (playlists.length > 0 && names(record) === names(master)) {
+        const [earlier, later] =
+          record.detectedAt > master.detectedAt ? [master, record] : [record, master];
+        delete tab.records[earlier.id];
+        tab.records[later.id] = { ...later, title: later.title ?? earlier.title };
         noteRejected(tab, 'stream-part');
       }
     }
@@ -567,6 +630,7 @@ export class TabStore {
         provider: null,
         player: null,
         elementKey: null,
+        scripted: false,
       },
       {
         tabId: tab.tabId,

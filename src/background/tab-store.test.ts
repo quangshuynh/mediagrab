@@ -345,6 +345,96 @@ describe('TabStore stream parts', () => {
     expect(store.get(1)?.diagnostics?.rejected).toEqual({ 'stream-part': 3 });
   });
 
+  it('does not list the still pictures that a stream offers for seeking', () => {
+    const { store } = createStore();
+    store.startPage(1, page(1));
+    store.ingest(1, [classified(master), classified(rendition('iframes'))], 0);
+    const id = store.records(1).find((record) => record.url === master)?.id ?? '';
+    store.updateRecord(1, id, (record) =>
+      applyStreamAnalysis(record, {
+        ...analysis([rendition('v0')]),
+        previews: [rendition('iframes')],
+      }),
+    );
+    expect(store.records(1).map((record) => record.url)).toEqual([master]);
+  });
+
+  it('knows the renditions of a stream when their addresses are signed anew for each request', () => {
+    const { store } = createStore();
+    store.startPage(1, page(1));
+    const signed = (host: string, name: string, signature: string) =>
+      `https://${host}/${name}9cPNwodVhVASUVOH5uPZz/rendition.m3u8?cdn=${host}&route=${host}-1&signature=${signature}`;
+    // What the player fetched, and what the analysed answer of the server names.
+    store.ingest(1, [classified(master), classified(signed('a.cdn.test', 'v0', 'one'))], 0);
+    const id = store.records(1).find((record) => record.url === master)?.id ?? '';
+    const answer = ['v0', 'v1'].map((name) => signed('b.cdn.test', name, 'two'));
+    store.updateRecord(1, id, (record) => applyStreamAnalysis(record, analysis(answer)));
+    expect(store.records(1).map((record) => record.url)).toEqual([master]);
+    store.ingest(1, [classified(signed('c.cdn.test', 'v0', 'three'))], 0);
+    expect(store.records(1).map((record) => record.url)).toEqual([master]);
+  });
+
+  it('tells streams apart that differ only in their parameters', () => {
+    const { store } = createStore();
+    store.startPage(1, page(1));
+    const playlist = (query: string) => `https://site1.test/api/playlist.m3u8?${query}`;
+    store.ingest(1, [classified(playlist('video=1')), classified(playlist('video=2'))], 0);
+    for (const video of [1, 2]) {
+      const id = store.records(1).find((record) => record.url.endsWith(`video=${video}`))?.id ?? '';
+      store.updateRecord(1, id, (record) =>
+        applyStreamAnalysis(record, analysis([playlist(`video=${video}&q=720`)])),
+      );
+    }
+    expect(store.records(1)).toHaveLength(2);
+  });
+
+  it('keeps single playlists apart that differ only in their parameters', () => {
+    const { store } = createStore();
+    store.startPage(1, page(1));
+    const playlist = (video: number) =>
+      `https://cdn.test/9cPNwodVhVASUVOH5uPZz/media.m3u8?video=${video}`;
+    store.ingest(1, [classified(playlist(1)), classified(playlist(2))], 0);
+    for (const video of [1, 2]) {
+      const id = store.records(1).find((record) => record.url === playlist(video))?.id ?? '';
+      store.updateRecord(1, id, (record) =>
+        applyStreamAnalysis(record, analysis([playlist(video)])),
+      );
+    }
+    expect(store.records(1)).toHaveLength(2);
+  });
+
+  it('does not take the renditions of another video for those of an analysed stream', () => {
+    const { store } = createStore();
+    store.startPage(1, page(1));
+    const playlist = (name: string, video: number) =>
+      `https://cdn.test/api/${name}.m3u8?video=${video}`;
+    store.ingest(1, [classified(playlist('master', 1)), classified(playlist('low', 2))], 0);
+    const id = store.records(1).find((r) => r.url === playlist('master', 1))?.id ?? '';
+    store.updateRecord(1, id, (record) =>
+      applyStreamAnalysis(record, analysis([playlist('low', 1), playlist('high', 1)])),
+    );
+    expect(store.records(1).map((record) => record.url)).toContain(playlist('low', 2));
+  });
+
+  it('lists a stream once when the page loads its master playlist again', () => {
+    const { store, clock } = createStore();
+    store.startPage(1, page(1));
+    const analyse = (url: string) => {
+      const id = store.records(1).find((record) => record.url === url)?.id ?? '';
+      store.updateRecord(1, id, (record) =>
+        applyStreamAnalysis(record, analysis([rendition('v0'), rendition('v1')])),
+      );
+    };
+    store.ingest(1, [classified(master, { title: 'Lesson 1' })], 0);
+    analyse(master);
+    clock.now += 1000;
+    const again = 'https://cdn.site.test/hls/master.m3u8?token=b';
+    store.ingest(1, [classified(again, { method: 'network' })], 0);
+    analyse(again);
+    // The later address counts: the token of the earlier one may have expired.
+    expect(store.records(1).map(({ url, title }) => [url, title])).toEqual([[again, 'Lesson 1']]);
+  });
+
   it('keeps a media playlist analysed on its own', () => {
     const { store } = createStore();
     store.startPage(1, page(1));
@@ -354,6 +444,121 @@ describe('TabStore stream parts', () => {
       applyStreamAnalysis(current, analysis([rendition('v0')])),
     );
     expect(store.records(1)).toHaveLength(1);
+  });
+});
+
+describe('TabStore pieces of a stream', () => {
+  const fetched = (name: string, size = 300_000) =>
+    classified(`https://cdn.test/${name}`, {
+      method: 'network',
+      requestType: 'xmlhttprequest',
+      size,
+    });
+  const manifest = () => classified('https://cdn.test/bbb.mpd', { method: 'network' });
+  const player = () =>
+    classified('blob:https://site1.test/1', {
+      domSource: 'video',
+      elementKey: 'm1',
+      player: { started: true, encrypted: false, mediaSource: true, audio: false },
+    });
+  // Numbered pieces of the picture, and the header of the sound.
+  const pieces = () => [
+    ...['v_640_1.m4v', 'v_640_2.m4v', 'v_1280_3.m4v'].map((name) => fetched(name)),
+    fetched('a_0.m4a', 633),
+  ];
+  const listed = (store: TabStore) =>
+    store
+      .records(1)
+      .map((record) => record.url)
+      .filter((url) => url.startsWith('https://cdn.test/') && url !== manifest().url);
+
+  it('does not list what the player of a known stream fetches piece by piece', () => {
+    for (const order of [
+      [manifest(), player(), ...pieces()],
+      [...pieces(), player(), manifest()],
+    ]) {
+      const { store } = createStore();
+      store.startPage(1, page(1));
+      for (const item of order) store.ingest(1, [item], 0);
+      expect(listed(store)).toEqual([]);
+      // The next one alone is known by its name.
+      store.ingest(1, [fetched('v_1280_4.m4v')], 0);
+      expect(listed(store)).toEqual([]);
+      expect(store.get(1)?.segmentCount).toBe(5);
+    }
+  });
+
+  it('does not list what the browser fetches for a stream that it plays itself', () => {
+    const { store } = createStore();
+    store.startPage(1, page(1));
+    const loaded = (name: string, size?: number) =>
+      classified(`https://cdn.test/${name}`, { method: 'network', requestType: 'media', size });
+    const element = classified('https://cdn.test/index.m3u8', { domSource: 'video' });
+    store.ingest(1, [loaded('init.mp4', 846), element], 0);
+    store.ingest(
+      1,
+      ['1.mp4', '2.mp4', '3.mp4'].map((name) => loaded(name)),
+      0,
+    );
+    expect(store.records(1).map((record) => record.url)).toEqual(['https://cdn.test/index.m3u8']);
+  });
+
+  it('knows a header again when a later report does not say how small it is', () => {
+    const { store } = createStore();
+    store.startPage(1, page(1));
+    store.ingest(1, [manifest(), player(), fetched('a1b/segment.mp4', 929)], 0);
+    const url = 'https://cdn.test/a1b/segment.mp4';
+    const timing = { method: 'resource-timing' as const, requestType: 'xmlhttprequest' };
+    store.ingest(1, [classified(url, timing)], 0);
+    expect(listed(store)).toEqual([]);
+  });
+
+  it('keeps sounds that a page plays next to a stream', () => {
+    const { store } = createStore();
+    store.startPage(1, page(1));
+    const clips = ['1.m4a', '2.m4a', '3.m4a'].map((name) =>
+      classified(`https://cdn.test/${name}`, { method: 'network', requestType: 'media' }),
+    );
+    store.ingest(1, [manifest(), player(), ...clips], 0);
+    expect(listed(store)).toHaveLength(3);
+  });
+
+  it('keeps numbered files where no stream or no such player was found', () => {
+    for (const other of [manifest(), player()]) {
+      const { store } = createStore();
+      store.startPage(1, page(1));
+      store.ingest(1, [other, ...['1.mp4', '2.mp4', '3.mp4'].map((name) => fetched(name))], 0);
+      expect(listed(store)).toHaveLength(3);
+    }
+  });
+
+  it('keeps whole files that a script loads next to a stream', () => {
+    const { store } = createStore();
+    store.startPage(1, page(1));
+    store.ingest(1, [manifest(), player(), fetched('trailer.mp4')], 0);
+    expect(listed(store)).toEqual(['https://cdn.test/trailer.mp4']);
+  });
+
+  it('keeps songs, which are never pieces of a stream', () => {
+    const { store } = createStore();
+    store.startPage(1, page(1));
+    store.ingest(1, [manifest(), player()], 0);
+    store.ingest(
+      1,
+      ['1.mp3', '2.mp3', '3.mp3'].map((name) => fetched(name)),
+      0,
+    );
+    expect(listed(store)).toHaveLength(3);
+  });
+
+  it('keeps numbered files that the page itself shows or links to', () => {
+    const { store } = createStore();
+    store.startPage(1, page(1));
+    const names = ['lesson-1.mp4', 'lesson-2.mp4', 'lesson-3.mp4'];
+    const link = (name: string) => classified(`https://cdn.test/${name}`, { domSource: 'link' });
+    store.ingest(1, [manifest(), ...names.map(link)], 0);
+    store.ingest(1, [...names.map((name) => fetched(name)), player()], 0);
+    expect(listed(store)).toHaveLength(3);
   });
 });
 

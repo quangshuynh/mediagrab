@@ -68,6 +68,8 @@ export interface ClassifiedMedia {
   player: PlayerDetails | null;
   /** The media element this came from, within its document. */
   elementKey: string | null;
+  /** Audio or video that a script of the page fetched, not a media element or a link. */
+  scripted: boolean;
 }
 
 export type ClassificationResult =
@@ -331,6 +333,10 @@ function classifyHttp(candidate: MediaCandidate): ClassificationResult {
       category = 'video';
       container = extension;
     }
+    // Fragments are often served with the type of a whole file.
+    if (extensionInfo?.category === 'segment' && !extensionInfo.needsMimeConfirmation) {
+      category = 'segment';
+    }
     if (category === 'stream' && !protocol) supportedFormat = false;
   } else if (extensionInfo && extension) {
     if (extensionInfo.needsMimeConfirmation)
@@ -408,6 +414,7 @@ function classifyHttp(candidate: MediaCandidate): ClassificationResult {
     stream,
     live,
     confidence,
+    scripted: scriptFetched && (category === 'video' || category === 'audio'),
   };
 }
 
@@ -455,6 +462,7 @@ function baseResult(candidate: MediaCandidate, url: string): ClassifiedMedia {
     provider: providerFromMediaUrl(url),
     player: null,
     elementKey: candidate.elementKey,
+    scripted: false,
   };
 }
 

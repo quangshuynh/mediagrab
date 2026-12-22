@@ -55,6 +55,7 @@ export function createRecord(classified: ClassifiedMedia, context: PageContext):
     confidence: classified.confidence,
     provider: classified.provider,
     player: classified.player,
+    scripted: classified.scripted,
   };
 }
 
@@ -112,6 +113,7 @@ export function mergeRecord(
     provider: existing.provider ?? incoming.provider,
     // A player's state (started, Media Source, protection) follows the latest report.
     player: incoming.player ?? existing.player,
+    scripted: existing.scripted === true && incoming.scripted,
   };
 }
 

@@ -71,6 +71,8 @@ export interface HlsMasterPlaylist {
   variants: HlsVariant[];
   media: HlsRendition[];
   sessionKeys: HlsKey[];
+  /** Playlists that hold only still pictures, for fast seeking. */
+  iframes: string[];
 }
 
 export interface HlsMediaPlaylist {
@@ -143,6 +145,7 @@ function parseMaster(lines: string[], baseUrl: string): HlsMasterPlaylist {
   const variants: HlsVariant[] = [];
   const media: HlsRendition[] = [];
   const sessionKeys: HlsKey[] = [];
+  const iframes: string[] = [];
   let pending: Record<string, string> | null = null;
 
   for (const line of lines) {
@@ -159,6 +162,9 @@ function parseMaster(lines: string[], baseUrl: string): HlsMasterPlaylist {
         channels: attributes.CHANNELS ?? null,
         isDefault: attributes.DEFAULT === 'YES',
       });
+    } else if (line.startsWith('#EXT-X-I-FRAME-STREAM-INF:')) {
+      const { URI: uri } = parseAttributes(afterColon(line));
+      if (uri) iframes.push(resolveUri(uri, baseUrl));
     } else if (line.startsWith('#EXT-X-SESSION-KEY:')) {
       const attributes = parseAttributes(afterColon(line));
       sessionKeys.push({
@@ -182,7 +188,7 @@ function parseMaster(lines: string[], baseUrl: string): HlsMasterPlaylist {
       pending = null;
     }
   }
-  return { kind: 'master', url: baseUrl, variants, media, sessionKeys };
+  return { kind: 'master', url: baseUrl, variants, media, sessionKeys, iframes };
 }
 
 function parseMedia(lines: string[], baseUrl: string): HlsMediaPlaylist {
@@ -461,6 +467,7 @@ export function analyzeHls(playlist: HlsPlaylist): StreamAnalysis {
       .filter((rendition) => rendition.type === 'SUBTITLES')
       .filter(unique)
       .map((rendition) => toRendition(rendition, 'subtitle')),
+    previews: playlist.iframes,
   };
 }
 

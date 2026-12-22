@@ -136,6 +136,8 @@ describe('analyzeHls', () => {
     });
     expect(analysis.audio.map((rendition) => rendition.language)).toEqual(['en', 'fr']);
     expect(analysis.subtitles).toHaveLength(1);
+    // Still pictures for fast seeking: known, but nothing to choose.
+    expect(analysis.previews).toEqual(['https://example.com/vod/iframes.m3u8']);
     expect(analysis.encrypted).toBe(false);
   });
 

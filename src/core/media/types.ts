@@ -104,6 +104,8 @@ export interface StreamAnalysis {
   video: StreamRendition[];
   audio: StreamRendition[];
   subtitles: StreamRendition[];
+  /** Addresses of playlists that hold only still pictures, for fast seeking. */
+  previews?: string[];
 }
 
 export interface StreamInfo {
@@ -193,4 +195,6 @@ export interface MediaRecord {
   provider: ProviderId | null;
   /** Set for players (see `PlayerDetails`); null for media resources. */
   player: PlayerDetails | null;
+  /** Only scripts of the page asked for this file, as a streaming player does for its pieces. */
+  scripted?: boolean;
 }

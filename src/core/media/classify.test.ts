@@ -337,6 +337,21 @@ describe('classifyCandidate: streams and segments', () => {
     ).toBe('segment');
   });
 
+  it('recognises fragments by their extension when the server calls them video files', () => {
+    for (const name of ['0.m4s', 'v-12.cmfv', 'a-12.cmfa']) {
+      expect(
+        classifyCandidate(
+          candidate(`https://chunk.x.test/v1/chunk/abc/${name}?signature=s`, {
+            method: 'network',
+            mimeHint: 'video/mp4',
+            mimeFromHeader: true,
+            requestType: 'xmlhttprequest',
+          }),
+        ).kind,
+      ).toBe('segment');
+    }
+  });
+
   it('classifies partial MP4 responses fetched by scripts as player segments', () => {
     expect(
       classifyCandidate(
