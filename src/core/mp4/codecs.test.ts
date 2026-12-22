@@ -38,7 +38,14 @@ class BitWriter {
 }
 
 /** A Baseline profile sequence parameter set, 640x480 unless told otherwise. */
-function sps(options: { vui?: { sar?: number | [number, number] } } = {}): Uint8Array {
+function sps(
+  options: {
+    /** The picture's width and height, in blocks of 16 pixels. */
+    blocks?: [number, number];
+    vui?: { sar?: number | [number, number]; timing?: boolean };
+  } = {},
+): Uint8Array {
+  const [across, down] = options.blocks ?? [40, 30];
   const bits = new BitWriter()
     .u(8, 66) // profile_idc
     .u(8, 0xc0) // constraint flags
@@ -49,8 +56,8 @@ function sps(options: { vui?: { sar?: number | [number, number] } } = {}): Uint8
     .ue(0) // log2_max_pic_order_cnt_lsb_minus4
     .ue(1) // max_num_ref_frames
     .u(1, 0) // gaps_in_frame_num_value_allowed_flag
-    .ue(39) // pic_width_in_mbs_minus1
-    .ue(29) // pic_height_in_map_units_minus1
+    .ue(across - 1) // pic_width_in_mbs_minus1
+    .ue(down - 1) // pic_height_in_map_units_minus1
     .u(1, 1) // frame_mbs_only_flag
     .u(1, 1) // direct_8x8_inference_flag
     .u(1, 0) // frame_cropping_flag
@@ -61,6 +68,15 @@ function sps(options: { vui?: { sar?: number | [number, number] } } = {}): Uint8
     if (Array.isArray(sar)) bits.u(8, 255).u(16, sar[0]).u(16, sar[1]);
     else if (sar !== undefined) bits.u(8, sar);
     bits.u(1, 0); // overscan_info_present_flag
+    if (options.vui.timing) {
+      bits
+        .u(1, 0) // video_signal_type_present_flag
+        .u(1, 0) // chroma_loc_info_present_flag
+        .u(1, 1) // timing_info_present_flag
+        .u(32, 1) // num_units_in_tick
+        .u(32, 50) // time_scale
+        .u(1, 1); // fixed_frame_rate_flag
+    }
   }
   return bits.nal(0x67);
 }
@@ -85,5 +101,16 @@ describe('parseSps', () => {
       sarHeight: 33,
     });
     expect(parseSps(sps({ vui: {} }))).toMatchObject({ sarWidth: 1, sarHeight: 1 });
+    // As x264 writes it: a timing, but no aspect ratio.
+    expect(parseSps(sps({ vui: { timing: true } }))).toMatchObject({ sarWidth: 1, sarHeight: 1 });
+  });
+
+  it('does not take what follows a parameter set for its pixel aspect ratio', () => {
+    // This size ends the set near the end of a byte, right before what follows.
+    const unit = sps({ blocks: [120, 68] });
+    for (let byte = 0; byte < 256; byte++) {
+      const { sarWidth, sarHeight } = parseSps(Uint8Array.from([...unit, byte, byte, byte]));
+      expect([byte, sarWidth, sarHeight]).toEqual([byte, 1, 1]);
+    }
   });
 });
