@@ -481,6 +481,15 @@ function safeMediaUrl(url: string | null): string | null {
   return scheme === 'http' || scheme === 'data-media' ? url : null;
 }
 
+/** A part of an address in plain characters. Malformed escapes leave it as it is. */
+function decodeSegment(segment: string): string {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+}
+
 function deriveFilename(
   dispositionName: string | null,
   url: string,
@@ -490,16 +499,12 @@ function deriveFilename(
   let name = cleanText(dispositionName, 180);
   if (!name) {
     try {
-      const path = new URL(url).pathname.split(';')[0] ?? '';
-      const segment = path.slice(path.lastIndexOf('/') + 1);
-      let decoded = segment;
-      try {
-        decoded = decodeURIComponent(segment);
-      } catch {
-        // Malformed escapes: keep the raw segment.
-      }
+      const segments = (new URL(url).pathname.split(';')[0] ?? '').split('/').map(decodeSegment);
       // An encoded path ("videos%2Flesson.mp4") names folders before the file.
-      name = cleanText(decoded.split(/[\\/]/).findLast(Boolean), 180);
+      const file = segments.at(-1)?.split(/[\\/]/).findLast(Boolean) ?? '';
+      // "lesson.ism/.m3u8" names only the folder.
+      const nameless = /^\.[^.]+$/.test(file);
+      name = cleanText(nameless ? `${segments.at(-2) || category}${file}` : file, 180);
     } catch {
       name = null;
     }

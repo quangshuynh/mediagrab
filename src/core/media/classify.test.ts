@@ -152,6 +152,15 @@ describe('classifyCandidate: direct files', () => {
     expect(result.filename).toBe(filename);
   });
 
+  it.each([
+    // Unified Streaming names the folder, not the playlist.
+    ['https://x.test/video/tears-of-steel.ism/.m3u8', 'tears-of-steel.ism.m3u8'],
+    ['https://x.test/video/tears%20of%20steel/.mpd?t=1', 'tears of steel.mpd'],
+    ['https://x.test/.mp4', 'video.mp4'],
+  ])('names %s, whose own name is only an extension', (url, filename) => {
+    expect(media(classifyCandidate(candidate(url))).filename).toBe(filename);
+  });
+
   it('uses the Content-Disposition filename', () => {
     const result = media(
       classifyCandidate(
