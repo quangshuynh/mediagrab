@@ -85,6 +85,7 @@ pages that were already open.
 - _Reset to defaults_ asks first, and says that it empties the list of excluded
   sites.
 - The popup no longer stays on "Scanning the page" when MediaGrab starts slowly.
+- The library no longer asks you to start a video that is already playing.
 
 #### Updating
 

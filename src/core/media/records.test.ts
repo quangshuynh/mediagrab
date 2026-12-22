@@ -125,6 +125,25 @@ describe('mergeRecord', () => {
     expect(merged).toMatchObject({ width: 1920, height: 1080, duration: 12.5 });
   });
 
+  it('explains a player by its latest state', () => {
+    const player = (state: Partial<NonNullable<MediaCandidate['player']>>) =>
+      classify('https://site.test/watch', {
+        domSource: 'video',
+        elementKey: 'm1',
+        player: { started: false, encrypted: false, mediaSource: false, audio: false, ...state },
+      });
+    const waiting = createRecord(player({}), { ...page, now: 1000 });
+    expect(waiting.unsupported?.code).toBe('player-not-started');
+    const playing = mergeRecord(waiting, player({ started: true, mediaSource: true }), 2000);
+    expect(playing).toMatchObject({
+      player: { started: true, mediaSource: true },
+      unsupported: { code: 'blob-url' },
+    });
+    const next = player({ started: true, mediaSource: true, encrypted: true });
+    expect(mergeRecord(playing, next, 3000).unsupported?.code).toBe('encrypted');
+    expect(mergeRecord(playing, player({}), 3000).unsupported?.code).toBe('player-not-started');
+  });
+
   it('keeps the user hiding an item across later detections', () => {
     const hidden = { ...base(), hidden: true };
     expect(mergeRecord(hidden, classify('https://cdn.test/a.mp4'), 2000).hidden).toBe(true);
