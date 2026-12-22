@@ -60,7 +60,7 @@ test.describe('automatic detection', () => {
   test('detects images, picks the largest srcset candidate and filters icons', async ({ mg }) => {
     const page = await mg.openPage('/images.html');
     const tabId = await mg.tabId(page);
-    const records = await mg.waitForRecords(tabId, (items) => items.length >= 9);
+    const records = await mg.waitForRecords(tabId, (items) => items.length >= 10);
     const urls = records.map((record) => record.url.replace(SITE, ''));
     for (const format of ['png', 'webp', 'avif', 'bmp']) {
       expect(urls).toContain(`/media/images/pattern.${format}`);
