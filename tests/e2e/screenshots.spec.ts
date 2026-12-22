@@ -107,7 +107,7 @@ test('manager screenshots', async ({ mg }) => {
   const audio = mg.context.pages().find((page) => page.url().endsWith('/audio.html'));
   if (!audio) throw new Error('audio page missing');
   const audioRecords = (await mg.tabState(await mg.tabId(audio))).records;
-  await mg.download(audioRecords.filter((record) => ['WAV', 'FLAC'].includes(record.title ?? '')));
+  await mg.download(audioRecords.filter((record) => /\.(?:wav|flac)$/.test(record.url)));
   const downloads = await mg.openPage('/downloads.html');
   const downloadsTab = await mg.tabId(downloads);
   await downloads.evaluate(() => {
@@ -170,7 +170,8 @@ test('manager screenshots', async ({ mg }) => {
   await settings.screenshot({ path: join(OUT, 'manager-settings.png') });
   await settings
     .getByRole('heading', { name: 'Downloads and file names' })
-    .scrollIntoViewIfNeeded();
+    .evaluate((heading) => heading.closest('section')?.scrollIntoView());
+  await settings.waitForTimeout(400);
   await settings.screenshot({ path: join(OUT, 'manager-settings-downloads.png') });
   void SITE;
 });
@@ -183,14 +184,8 @@ test.describe('shipped build', () => {
     await mg.triggerAction(page);
     const tabId = await mg.tabId(page);
     await mg.waitForRecords(tabId, (items) => items.length > 0);
-    // The real toolbar popup, sized as the browser shows it.
+    // The real toolbar popup, in the size the browser gives it.
     const popup = await mg.realPopup();
-    await popup.send('Emulation.setDeviceMetricsOverride', {
-      width: 420,
-      height: 580,
-      deviceScaleFactor: 2,
-      mobile: false,
-    });
     await new Promise((resolve) => setTimeout(resolve, 800));
     await popup.screenshot(join(OUT, 'popup-permission-prompt.png'));
     popup.close();
