@@ -1,4 +1,4 @@
-import { Download, RotateCcw, Trash2, Upload } from 'lucide-react';
+import { Download, RotateCcw, Trash2, Upload, type LucideIcon } from 'lucide-react';
 import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 import { renderTemplate, TEMPLATE_TOKENS, validateTemplate } from '../core/download/template';
 import { AUDIO_FORMAT_PREFERENCES, VIDEO_QUALITY_PREFERENCES } from '../core/media/quality';
@@ -601,7 +601,11 @@ function NotificationSwitch({
           })();
         }}
       />
-      {problem ? <p className="pb-2 text-[12px] text-danger">{problem}</p> : null}
+      {problem ? (
+        <p role="alert" className="pb-2 text-[12px] text-danger">
+          {problem}
+        </p>
+      ) : null}
     </>
   );
 }
@@ -648,7 +652,11 @@ function SiteAccessSection() {
           });
         }}
       />
-      {problem ? <p className="pb-2 text-[12px] text-danger">{problem}</p> : null}
+      {problem ? (
+        <p role="alert" className="pb-2 text-[12px] text-danger">
+          {problem}
+        </p>
+      ) : null}
       <div className="py-2.5">
         <span className="block text-sm font-medium">Allowed sites</span>
         {sites.length === 0 ? (
@@ -684,35 +692,62 @@ function SiteAccessSection() {
   );
 }
 
+/** Asks once more before something is deleted, then says how it went. */
 function ConfirmButton({
   label,
+  icon = Trash2,
+  text = 'Clear',
   confirmLabel,
   onConfirm,
 }: {
+  /** What the button does, in full. */
   label: string;
+  icon?: LucideIcon;
+  text?: string;
   confirmLabel: string;
-  onConfirm: () => Promise<void>;
+  onConfirm: () => Promise<unknown>;
 }) {
   const [confirming, setConfirming] = useState(false);
-  const [done, setDone] = useState(false);
-  if (done) return <span className="text-[13px] text-success">Done</span>;
-  return confirming ? (
-    <span className="flex gap-1.5">
-      <Button
-        variant="danger"
-        icon={Trash2}
-        onClick={() => void onConfirm().then(() => setDone(true))}
-      >
-        {confirmLabel}
-      </Button>
-      <Button variant="ghost" onClick={() => setConfirming(false)}>
-        Cancel
-      </Button>
+  const [result, setResult] = useState<'done' | 'failed' | null>(null);
+  const confirm = () => {
+    setConfirming(false);
+    onConfirm().then(
+      () => setResult('done'),
+      () => setResult('failed'),
+    );
+  };
+  return (
+    <span className="flex items-center gap-1.5">
+      {result ? (
+        <span
+          role="status"
+          className={cx('px-1.5 text-[13px]', result === 'done' ? 'text-success' : 'text-danger')}
+        >
+          {result === 'done' ? 'Done' : 'That did not work. Try again.'}
+        </span>
+      ) : null}
+      {confirming ? (
+        <>
+          <Button variant="danger" icon={icon} onClick={confirm}>
+            {confirmLabel}
+          </Button>
+          <Button variant="ghost" onClick={() => setConfirming(false)}>
+            Cancel
+          </Button>
+        </>
+      ) : (
+        <Button
+          icon={icon}
+          aria-label={label}
+          onClick={() => {
+            setResult(null);
+            setConfirming(true);
+          }}
+        >
+          {text}
+        </Button>
+      )}
     </span>
-  ) : (
-    <Button icon={Trash2} onClick={() => setConfirming(true)}>
-      {label}
-    </Button>
   );
 }
 
@@ -729,6 +764,7 @@ function PrivacySection({
     history: number;
     inventory: number;
   } | null>(null);
+  const [cleared, setCleared] = useState(0);
   useEffect(() => {
     void (async () => {
       const [estimate, session, history, inventory] = await Promise.all([
@@ -744,7 +780,10 @@ function PrivacySection({
         inventory: inventory.length,
       });
     })();
-  }, []);
+  }, [cleared]);
+  /** Clears something, then measures again what is stored. */
+  const clearing = (clear: () => Promise<unknown>) => () =>
+    clear().finally(() => setCleared((count) => count + 1));
   const privacy = settings.privacy;
   return (
     <Section id="privacy" title="Privacy and stored data">
@@ -808,7 +847,7 @@ function PrivacySection({
         label="Stored on this device"
         description={
           usage
-            ? `${usage.history} history entries, ${usage.inventory} inventory items, ${formatBytes(usage.session)} of detected media in memory, ${formatBytes(usage.storage)} used in total.`
+            ? `${usage.history} history ${usage.history === 1 ? 'entry' : 'entries'}, ${usage.inventory} inventory ${usage.inventory === 1 ? 'item' : 'items'}, ${formatBytes(usage.session)} of detected media in memory, ${formatBytes(usage.storage)} on disk.`
             : 'Measuring…'
         }
       >
@@ -816,22 +855,26 @@ function PrivacySection({
       </Row>
       <Row label="Detected media" description="Forget everything detected in open tabs.">
         <ConfirmButton
-          label="Clear"
-          confirmLabel="Clear detected media"
-          onConfirm={() => request({ type: 'records/clear-all' }).then(() => undefined)}
+          label="Clear detected media"
+          confirmLabel="Forget detected media"
+          onConfirm={clearing(() => request({ type: 'records/clear-all' }))}
         />
       </Row>
       <Row label="Download history">
-        <ConfirmButton label="Clear" confirmLabel="Delete all history" onConfirm={clearHistory} />
+        <ConfirmButton
+          label="Clear download history"
+          confirmLabel="Delete all history"
+          onConfirm={clearing(clearHistory)}
+        />
       </Row>
       <Row
         label="Media inventory"
         description="Your attribution notes and tags are deleted too. Downloaded files stay on disk."
       >
         <ConfirmButton
-          label="Clear"
+          label="Clear media inventory"
           confirmLabel="Delete the inventory"
-          onConfirm={clearInventory}
+          onConfirm={clearing(clearInventory)}
         />
       </Row>
       <Row
@@ -840,13 +883,14 @@ function PrivacySection({
       >
         <ConfirmButton
           label="Clear all data"
-          confirmLabel="Clear all data"
-          onConfirm={async () => {
+          text="Clear all data"
+          confirmLabel="Delete all data"
+          onConfirm={clearing(async () => {
             await request({ type: 'records/clear-all' });
             await request({ type: 'download/clear-finished' });
             await clearHistory();
             await clearInventory();
-          }}
+          })}
         />
       </Row>
     </Section>
@@ -859,71 +903,75 @@ function SettingsFileSection({ settings, update }: { settings: Settings; update:
     <Section
       id="settings-file"
       title="Settings file"
-      description="Settings contain no personal data or browsing history, so the file is safe to keep as a backup."
+      description="The file holds what you chose on this page, including the sites you listed, your project and your tags. It contains no history and no detected media."
     >
-      <div className="flex flex-wrap gap-2 py-3">
-        <Button
-          icon={Download}
-          onClick={() => {
-            const url = URL.createObjectURL(
-              new Blob([settingsToExport(settings)], { type: 'application/json' }),
-            );
-            const link = document.createElement('a');
-            link.href = url;
-            link.download = 'mediagrab-settings.json';
-            link.click();
-            setTimeout(() => URL.revokeObjectURL(url), 10_000);
-          }}
-        >
-          Export settings
-        </Button>
-        <label className={cx(buttonClass(), 'cursor-pointer')}>
-          <Upload className="size-4" aria-hidden />
-          Import settings
-          <input
-            type="file"
-            accept="application/json,.json"
-            className="sr-only"
-            onChange={(event) => {
-              const file = event.target.files?.[0];
-              event.target.value = '';
-              if (!file) return;
-              if (file.size > 512 * 1024) {
-                setMessage({
-                  tone: 'danger',
-                  text: 'The file is too large to be a MediaGrab settings file.',
-                });
-                return;
-              }
-              void file.text().then(async (text) => {
-                const result = settingsFromImport(text);
-                if (!result.ok) {
-                  setMessage({ tone: 'danger', text: result.error });
+      <div className="py-3">
+        <div className="flex flex-wrap gap-2">
+          <Button
+            icon={Download}
+            onClick={() => {
+              const url = URL.createObjectURL(
+                new Blob([settingsToExport(settings)], { type: 'application/json' }),
+              );
+              const link = document.createElement('a');
+              link.href = url;
+              link.download = 'mediagrab-settings.json';
+              link.click();
+              setTimeout(() => URL.revokeObjectURL(url), 10_000);
+            }}
+          >
+            Export settings
+          </Button>
+          <label className={cx(buttonClass(), 'cursor-pointer')}>
+            <Upload className="size-4" aria-hidden />
+            Import settings
+            <input
+              type="file"
+              accept="application/json,.json"
+              className="sr-only"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                event.target.value = '';
+                if (!file) return;
+                if (file.size > 512 * 1024) {
+                  setMessage({
+                    tone: 'danger',
+                    text: 'The file is too large to be a MediaGrab settings file.',
+                  });
                   return;
                 }
-                await update(result.settings);
-                setMessage({
-                  tone: 'info',
-                  text: 'Settings imported. Invalid values were replaced with defaults.',
+                void file.text().then(async (text) => {
+                  const result = settingsFromImport(text);
+                  if (!result.ok) {
+                    setMessage({ tone: 'danger', text: result.error });
+                    return;
+                  }
+                  await update(result.settings);
+                  setMessage({
+                    tone: 'info',
+                    text: 'Settings imported. Invalid values were replaced with defaults.',
+                  });
                 });
-              });
-            }}
+              }}
+            />
+          </label>
+          <ConfirmButton
+            label="Reset to defaults"
+            text="Reset to defaults"
+            icon={RotateCcw}
+            confirmLabel="Reset all settings"
+            onConfirm={() => update(DEFAULT_SETTINGS)}
           />
-        </label>
-        <Button
-          icon={RotateCcw}
-          onClick={() =>
-            void update(DEFAULT_SETTINGS).then(() =>
-              setMessage({ tone: 'info', text: 'All settings are back to their defaults.' }),
-            )
-          }
-        >
-          Reset to defaults
-        </Button>
+        </div>
+        <p className="mt-2 text-[13px] text-muted">
+          Resetting also empties the lists of sites, so sites you excluded can be scanned again.
+        </p>
       </div>
       {message ? (
         <div className="pb-3">
-          <Notice tone={message.tone}>{message.text}</Notice>
+          <Notice tone={message.tone} live>
+            {message.text}
+          </Notice>
         </div>
       ) : null}
     </Section>

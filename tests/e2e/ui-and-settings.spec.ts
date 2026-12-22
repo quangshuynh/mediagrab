@@ -157,7 +157,7 @@ test.describe('settings', () => {
     // Colours change at once instead of fading in, so each look can be read straight away.
     await settings.emulateMedia({ reducedMotion: 'reduce' });
     // Shows a button that deletes and a quiet one beside it.
-    await settings.getByRole('button', { name: 'Clear', exact: true }).first().click();
+    await settings.getByRole('button', { name: 'Clear detected media' }).click();
     const switchThatIsOff = settings.getByRole('switch', { name: 'Show likely advertisements' });
     const controls: Array<{
       name: string;
@@ -221,7 +221,7 @@ test.describe('settings', () => {
       },
       {
         name: 'a button that deletes',
-        control: settings.getByRole('button', { name: 'Clear detected media' }),
+        control: settings.getByRole('button', { name: 'Forget detected media' }),
         clickable: true,
       },
       {
@@ -363,7 +363,7 @@ test.describe('creator workflow and data controls', () => {
 
     const settings = await mg.extensionPage('manager.html#settings');
     await settings.getByRole('button', { name: 'Clear all data' }).click();
-    await settings.getByRole('button', { name: 'Clear all data' }).click();
+    await settings.getByRole('button', { name: 'Delete all data' }).click();
     await expect(settings.getByText('Done')).toBeVisible();
 
     expect((await mg.send<{ records: unknown[] }>({ type: 'library/list' })).records).toEqual([]);

@@ -7,8 +7,8 @@ import type { Settings } from '../core/settings/settings';
 import { formatBytes } from '../core/util/format';
 import { ext } from '../platform/browser';
 import { CATEGORY_META } from '../ui/categories';
-import { Button, cx, EmptyState, IconButton } from '../ui/components';
-import { openManager, request } from '../ui/hooks';
+import { Button, buttonClass, cx, EmptyState, IconButton } from '../ui/components';
+import { request } from '../ui/hooks';
 import { JobStatus } from '../ui/media';
 import { PageHeader } from './App';
 
@@ -26,7 +26,9 @@ export function DownloadsView({ jobs, settings }: { jobs: DownloadJob[]; setting
         description={`Up to ${settings.downloads.maxConcurrent} at a time. Files are saved by your browser into its download folder${settings.downloads.subdirectory ? `, under "${settings.downloads.subdirectory}"` : ''}.`}
         actions={
           <>
-            <Button onClick={() => openManager('settings')}>Download settings</Button>
+            <a href="#settings" className={buttonClass()}>
+              Download settings
+            </a>
             <Button
               icon={Trash2}
               disabled={finished.length === 0}

@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { expect, test, type ExtensionSession } from './harness';
+import { expect, test, until, type ExtensionSession } from './harness';
 
 /**
  * What makes MediaGrab usable beyond the plain case: small windows, long names,
@@ -289,5 +289,37 @@ test.describe('answers and settings', () => {
     const download = manager.getByRole('button', { name: 'Download', exact: true }).first();
     await download.click();
     await expect(manager.getByRole('alert')).toContainText('This page was closed.');
+  });
+
+  test('settings open in the same tab, and are reset only after a second click', async ({ mg }) => {
+    await mg.updateSettings({ detection: { blocklist: ['private.example'] } });
+    const manager = await mg.extensionPage('manager.html#downloads');
+    const tabs = mg.context.pages().length;
+    await manager.getByRole('link', { name: 'Download settings' }).click();
+    const excluded = manager.getByRole('textbox', { name: 'Never scan these sites' });
+    await expect(excluded).toHaveValue('private.example');
+    expect(mg.context.pages()).toHaveLength(tabs);
+
+    await manager.getByRole('button', { name: 'Reset to defaults' }).click();
+    await expect(manager.getByText('sites you excluded')).toBeVisible();
+    await expect(excluded).toHaveValue('private.example');
+    await manager.getByRole('button', { name: 'Reset all settings' }).click();
+    await expect(excluded).toHaveValue('');
+  });
+
+  test('the figures of stored data follow what is cleared', async ({ mg }) => {
+    await crowdedSession(mg);
+    const settings = await mg.extensionPage('manager.html#settings');
+    await expect(settings.getByText(/^1 history entry, 1 inventory item, /)).toBeVisible();
+    const history = settings.getByRole('button', { name: 'Clear download history' });
+    await history.click();
+    await settings.getByRole('button', { name: 'Delete all history' }).click();
+    await expect(settings.getByText(/^0 history entries, 1 inventory item, /)).toBeVisible();
+    // Something may be stored again while the page is open.
+    await until(
+      () => history.count(),
+      (count) => count === 1,
+      { what: 'the button to come back' },
+    );
   });
 });
