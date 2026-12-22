@@ -80,7 +80,9 @@ MediaGrab makes no requests to any server of its own. It only requests
 addresses the page itself uses:
 
 - the media you download, through the browser's download manager, exactly like
-  a download you start yourself;
+  a download you start yourself. If the server calls a short video or sound a
+  web page, MediaGrab requests the beginning of it once more, with the cookies
+  the browser attaches, to see whether it is the file; nothing of it is stored;
 - the segments and manifests of an HLS or DASH stream you download, and the
   manifest of a stream shown in the popup (to list its qualities). These
   requests go to the stream's own server, and the browser attaches the cookies

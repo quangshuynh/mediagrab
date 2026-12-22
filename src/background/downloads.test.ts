@@ -318,7 +318,11 @@ describe('DownloadManager queue', () => {
 });
 
 describe('answers that are not the file', () => {
-  beforeEach(() => fakeBrowser.reset());
+  beforeEach(() => {
+    fakeBrowser.reset();
+    // MediaGrab may not look at the file on the server itself, unless a test says so.
+    vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('Failed to fetch'));
+  });
 
   /** Downloads one file, for which the server sends the given answer. */
   async function downloaded(
@@ -347,6 +351,24 @@ describe('answers that are not the file', () => {
       expect(browser.items.size).toBe(0);
     },
   );
+
+  it('keeps a short sound that the server calls a web page', async () => {
+    const mp3 = new Uint8Array([0x49, 0x44, 0x33, 3, 0, 0, 0, 0, 0, 0, 0xff, 0xfb, 0x90, 0x64]);
+    vi.mocked(fetch).mockResolvedValue(new Response(mp3));
+    const { browser, job } = await downloaded('audio', { mime: 'text/html', totalBytes: 300_000 });
+    expect(job?.state).toBe('completed');
+    expect(browser.files.size).toBe(1);
+  });
+
+  it.each([
+    '<!doctype html><title>Sign in</title>',
+    '\n{"error":"Zugriff verweigert – abgelaufen"}',
+  ])('does not keep what the server really answers with a text: %s', async (text) => {
+    vi.mocked(fetch).mockResolvedValue(new Response(text));
+    const { browser, job } = await downloaded('audio', { mime: 'text/html', totalBytes: 50 });
+    expect(job?.state).toBe('failed');
+    expect(browser.files.size).toBe(0);
+  });
 
   it('keeps files that servers send with a wrong type', async () => {
     const large = await downloaded('video', { mime: 'text/html', totalBytes: 5_000_000 });

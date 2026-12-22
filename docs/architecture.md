@@ -260,7 +260,10 @@ cancelled while the browser is still starting it: when the answer arrives and th
 attempt is no longer the current one, the browser's download is cancelled and
 removed. A server that answers with a web page (a sign-in or error page) in place
 of the file does not produce a "video" either: the download is deleted and the
-job fails with an explanation.
+job fails with an explanation. This concerns video and audio below 1 MB that the
+server calls HTML or JSON. As some servers use such a type for real files, the
+beginning of the answer is requested once more, and a file that is not text is
+kept. Where MediaGrab may not read the address, the stated type decides.
 
 File names come from a template, are sanitised, and conflicts are resolved by the
 browser (`uniquify`). The extension is the one of the real format. Finished jobs
@@ -313,7 +316,7 @@ check against invisible control characters.
   way to join segments into a large file without holding it in memory.
 - **Remuxing, not re-encoding, in the extension.** Streams become MP4 files
   through a small purpose-built MP4 writer and readers for MPEG-TS (H.264,
-  AAC) and fragmented MP4 (`src/core/mp4`, about 2,500 lines with tests). They
+  AAC) and fragmented MP4 (`src/core/mp4`, about 2,300 lines and their tests). They
   copy compressed samples, so they need neither a codec nor a WebAssembly
   build of FFmpeg (tens of megabytes in every install). Anything that would
   need decoding (other codecs into MP4, trimming at arbitrary frames,

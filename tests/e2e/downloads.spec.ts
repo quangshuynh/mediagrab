@@ -199,6 +199,19 @@ test.describe('downloads', () => {
     expect(listFiles(mg.downloadsDir)).toEqual([]);
   });
 
+  test('keeps a short sound although the server calls it a web page', async ({ mg }) => {
+    const page = await mg.openPage('/downloads.html');
+    const address = '/served/bell.mp3?file=media/audio/tone.mp3&type=text%2Fhtml';
+    await addLink(page, address, 'Bell');
+    const records = await mg.waitForRecords(await mg.tabId(page), (items) =>
+      items.some((record) => record.title === 'Bell'),
+    );
+    await mg.download(records.filter((record) => record.title === 'Bell'));
+    const [job] = await mg.waitForJobs((jobs) => jobs[0]?.state === 'completed');
+    const saved = await savedFile(job?.finalPath ?? '');
+    expect(sha256(saved)).toBe(sha256(fixtureFile('media/audio/tone.mp3')));
+  });
+
   test('downloads a batch while respecting the concurrency limit', async ({ mg }) => {
     await mg.updateSettings({ downloads: { maxConcurrent: 1 } });
     const page = await mg.openPage('/downloads.html');

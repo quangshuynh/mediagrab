@@ -52,11 +52,39 @@ type DownloadDelta = Pick<
 
 /** Types of what servers send in place of a file: a page to sign in, an error message. */
 const MESSAGE_TYPE = /^(?:text\/html|application\/(?:xhtml\+xml|json))\b/i;
-/** Badly set up servers state such a type for real files too, but these are seldom so small. */
+/** Badly set up servers state such a type for real files too. Only small ones need a closer look. */
 const MAX_MESSAGE_BYTES = 1024 * 1024;
 
+/** Enough of a file to tell text from sound or pictures. */
+const SAMPLE_BYTES = 512;
+const SAMPLE_TIMEOUT_MS = 10_000;
+/** Characters that no text has, but every video or sound file. */
+// eslint-disable-next-line no-control-regex
+const BINARY = /[\x00-\x08\x0e-\x1a\x1c-\x1f]/;
+
+/** Whether the server's answer begins like a media file. Null where MediaGrab may not read it. */
+async function isBinary(url: string): Promise<boolean | null> {
+  try {
+    const signal = AbortSignal.timeout(SAMPLE_TIMEOUT_MS);
+    const response = await fetch(url, { credentials: 'include', signal });
+    const reader = response.body?.getReader();
+    if (!response.ok || !reader) return null;
+    const decoder = new TextDecoder('latin1');
+    let sample = '';
+    while (sample.length < SAMPLE_BYTES) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      sample += decoder.decode(value.subarray(0, SAMPLE_BYTES));
+    }
+    void reader.cancel().catch(() => undefined);
+    return BINARY.test(sample);
+  } catch {
+    return null;
+  }
+}
+
 /** The browser saves whatever arrives under the name of the video or sound that was asked for. */
-function isMessage(job: DownloadJob, item: Browser.downloads.DownloadItem): boolean {
+function seemsMessage(job: DownloadJob, item: Browser.downloads.DownloadItem): boolean {
   const category = job.media?.category;
   return (
     (category === 'video' || category === 'audio') &&
@@ -196,7 +224,7 @@ export class DownloadManager {
     if (state === 'complete') {
       const start = this.starts.get(jobId);
       const [item] = await ext.downloads.search({ id: delta.id });
-      if (item && isMessage(job, item)) {
+      if (item && seemsMessage(job, item) && !(await isBinary(job.url))) {
         await this.discard(delta.id);
         const error =
           'The server sent a web page instead of the file, so nothing was saved. ' +
