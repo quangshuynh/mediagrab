@@ -267,6 +267,32 @@ test.describe('settings', () => {
     expect((await mg.tabState(tabId)).records).toEqual([]);
   });
 
+  test('excludes sites with international names, and says which entries are no sites', async ({
+    mg,
+  }) => {
+    const settings = await mg.extensionPage('manager.html#settings');
+    const excluded = settings.getByRole('textbox', { name: 'Never scan these sites' });
+    await excluded.fill('Bücher.test\nbad!entry');
+    await excluded.blur();
+    await expect(settings.getByRole('alert')).toContainText('bad!entry');
+    await expect(excluded).toHaveValue('xn--bcher-kva.test');
+    await expect
+      .poll(() => mg.worker.evaluate(() => chrome.scripting.getRegisteredContentScripts()))
+      .toEqual([
+        expect.objectContaining({
+          excludeMatches: ['*://*.xn--bcher-kva.test/*', '*://xn--bcher-kva.test/*'],
+        }),
+      ]);
+    const page = await mg.openPage('http://bücher.test:4173/video.html');
+    await mg.triggerAction(page);
+    const popup = await mg.popupFor(page);
+    await expect(popup.getByRole('heading', { name: 'This site is excluded' })).toBeVisible();
+
+    await excluded.fill('other.test');
+    await excluded.blur();
+    await expect(settings.getByRole('alert')).toHaveCount(0);
+  });
+
   test('turning automatic detection off stops background scanning', async ({ mg }) => {
     await mg.updateSettings({ detection: { autoDetect: false } });
     await expect

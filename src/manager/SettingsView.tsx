@@ -1,11 +1,12 @@
 import { Download, RotateCcw, Trash2, Upload } from 'lucide-react';
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 import { renderTemplate, TEMPLATE_TOKENS, validateTemplate } from '../core/download/template';
 import { AUDIO_FORMAT_PREFERENCES, VIDEO_QUALITY_PREFERENCES } from '../core/media/quality';
 import { MEDIA_CATEGORIES } from '../core/media/types';
 import {
   DEFAULT_SETTINGS,
   migrateSettings,
+  parseDomainList,
   settingsFromImport,
   settingsToExport,
   type Settings,
@@ -133,19 +134,37 @@ function DomainList({
   const joined = value.join('\n');
   const [draft, setDraft] = useState(joined);
   const [saved, setSaved] = useState(joined);
+  const [invalid, setInvalid] = useState<string[]>([]);
+  const messageId = useId();
   if (joined !== saved) {
     setSaved(joined);
     setDraft(joined);
   }
+  const commit = () => {
+    const list = parseDomainList(draft);
+    // The field shows what applies, the message what does not.
+    setDraft(list.domains.join('\n'));
+    setInvalid(list.invalid);
+    if (list.domains.join('\n') !== joined) onCommit(list.domains);
+  };
   return (
-    <textarea
-      aria-label={label}
-      value={draft}
-      onChange={(event) => setDraft(event.target.value)}
-      onBlur={() => onCommit(draft.split(/[\s,]+/).filter(Boolean))}
-      placeholder="example.com"
-      className="min-h-20 w-full rounded-md border border-line-strong bg-surface px-2.5 py-2 text-[13px] transition-colors enabled:hover:border-faint sm:w-72"
-    />
+    <div className="w-full sm:w-72">
+      <textarea
+        aria-label={label}
+        aria-invalid={invalid.length > 0}
+        aria-describedby={invalid.length > 0 ? messageId : undefined}
+        value={draft}
+        onChange={(event) => setDraft(event.target.value)}
+        onBlur={commit}
+        placeholder="example.com"
+        className="min-h-20 w-full rounded-md border border-line-strong bg-surface px-2.5 py-2 text-[13px] transition-colors enabled:hover:border-faint"
+      />
+      {invalid.length > 0 ? (
+        <p id={messageId} role="alert" className="mt-1 break-words text-[13px] text-danger">
+          Not added, because this is not a website: {invalid.join(', ')}
+        </p>
+      ) : null}
+    </div>
   );
 }
 
