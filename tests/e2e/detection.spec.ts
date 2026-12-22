@@ -75,7 +75,7 @@ test.describe('automatic detection', () => {
     // Linked thumbnail: the full-size photo carries the thumbnail as its preview.
     const thumb = records.find((record) => record.url.endsWith('/thumb-160.jpg'));
     expect(thumb?.thumbnailOf).toBe(`${SITE}/media/images/photo-1280.jpg`);
-    // A 1x1 tracking pixel is never reported.
+    // An image declared as 1x1 is not reported, not even while it is loading.
     expect(urls).not.toContain('/media/images/pixel.gif');
 
     // The popup applies the minimum image size: the 64x64 icon is not listed.
@@ -84,6 +84,32 @@ test.describe('automatic detection', () => {
     await expect(list.getByText('Pattern (PNG)')).toBeVisible();
     await expect(list.getByText('Icon', { exact: true })).toHaveCount(0);
     await expect(list.getByText('Thumbnail linking to the full photo')).toHaveCount(0);
+    // The size of its 1x1 placeholder does not count as the size of a photo.
+    await expect(list.getByText('Lazy loaded photo')).toBeVisible();
+  });
+
+  test('takes a tracking pixel off the list once it has loaded', async ({ mg }) => {
+    const page = await mg.openPage('/images.html');
+    const tabId = await mg.tabId(page);
+    const isPixel = (record: { url: string }) => record.url.endsWith('/pixel.gif?visit=7');
+    // Held back, as by a slow server: until it arrives, nothing tells that it is a pixel.
+    let deliver = () => {};
+    const held = new Promise<void>((resolve) => {
+      deliver = resolve;
+    });
+    await page.route('**/pixel.gif?visit=7', async (route) => {
+      await held;
+      await route.continue();
+    });
+    await page.evaluate(() => {
+      const image = document.createElement('img');
+      image.src = '/media/images/pixel.gif?visit=7';
+      document.body.append(image);
+    });
+    await mg.waitForRecords(tabId, (items) => items.some(isPixel));
+    deliver();
+    const records = await mg.waitForRecords(tabId, (items) => !items.some(isPixel));
+    expect(records.length).toBeGreaterThanOrEqual(10);
   });
 
   test('detects media inserted after the page loaded', async ({ mg }) => {

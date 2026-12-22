@@ -19,6 +19,9 @@ anything.
    for the version in `package.json` is missing.
 3. Update [compatibility.md](compatibility.md) with what was tested.
 4. Merge into `main`, and wait until _CI_ and _CodeQL_ have passed for that commit.
+   Then check that there are no open
+   [code scanning alerts](https://github.com/quangshuynh/mediagrab/security/code-scanning)
+   for `main`: a pull request shows only those on the lines it changes.
 
 ## 2. Try a release candidate
 

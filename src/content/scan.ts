@@ -1,7 +1,7 @@
 import { extensionFromUrl, lookupExtension } from '../core/media/formats';
 import { providerFromEmbedUrl } from '../core/media/providers';
 import type { RawItem } from '../core/messages';
-import { MAX_DATA_URL_LENGTH, MAX_URL_LENGTH } from '../core/limits';
+import { MAX_DATA_URL_LENGTH, MAX_PIXEL_SIZE, MAX_URL_LENGTH } from '../core/limits';
 import { classifyScheme, toAbsoluteUrl } from '../core/security/url';
 import { cleanText } from '../core/util/text';
 
@@ -366,30 +366,29 @@ function scanImage(element: Element, base: string, ads: AdContainerCache): RawIt
   const image = element as HTMLImageElement;
   let url = resolve(image.currentSrc || element.getAttribute('src'), base);
   let source: RawItem['source'] = 'img';
+  const lazyCandidates = parseSrcset(element.getAttribute('data-srcset') ?? '', base);
   const lazy =
     element.getAttribute('data-src') ??
     element.getAttribute('data-lazy-src') ??
-    element.getAttribute('data-original');
+    element.getAttribute('data-original') ??
+    lazyCandidates[0]?.url;
   if (lazy && (!url || isPlaceholder(url))) {
     url = resolve(lazy, base);
     source = 'lazy';
   }
   if (!url) return [];
-  // Tracking pixels: a loaded 1x1 or 2x2 image that is not a lazy-load placeholder.
-  if (
-    source === 'img' &&
-    image.complete &&
-    image.naturalWidth > 0 &&
-    image.naturalWidth <= 2 &&
-    image.naturalHeight <= 2
-  ) {
-    return [];
-  }
+  // The size of a placeholder says nothing about the image that replaces it.
+  const loaded = source === 'img' && image.complete;
+  const width = loaded ? dimension(image.naturalWidth) : null;
+  const height = loaded ? dimension(image.naturalHeight) : null;
+  // Most tracking pixels say what they are. The others are known by their size once
+  // they have loaded, which may be after they were reported: it is always sent.
+  if (source === 'img' && width == null && isDeclaredPixel(element)) return [];
 
-  const variants = parseSrcset(
-    element.getAttribute('srcset') ?? element.getAttribute('data-srcset') ?? '',
-    base,
-  );
+  // Until a lazy image is loaded, its srcset can only name the placeholder as well.
+  const srcset = element.getAttribute('srcset');
+  const useLazyCandidates = source === 'lazy' && lazyCandidates.length > 0;
+  const variants = srcset == null || useLazyCandidates ? lazyCandidates : parseSrcset(srcset, base);
   const picture = element.parentElement?.localName === 'picture' ? element.parentElement : null;
   if (picture) {
     for (const sourceElement of Array.from(picture.children)) {
@@ -410,14 +409,21 @@ function scanImage(element: Element, base: string, ads: AdContainerCache): RawIt
 
   return [
     item(url, source, {
-      width: image.complete ? dimension(image.naturalWidth) : null,
-      height: image.complete ? dimension(image.naturalHeight) : null,
+      width,
+      height,
       title: cleanText(element.getAttribute('alt') || element.getAttribute('title'), 300),
       variants: variants.slice(0, 32),
       ad: ads.isInAdContainer(element),
       thumbnailOf,
     }),
   ];
+}
+
+/** Whether the page itself gives an image the size of a tracking pixel. */
+function isDeclaredPixel(element: Element): boolean {
+  return ['width', 'height'].every(
+    (side) => Number.parseInt(element.getAttribute(side) ?? '', 10) <= MAX_PIXEL_SIZE,
+  );
 }
 
 function isPlaceholder(url: string): boolean {

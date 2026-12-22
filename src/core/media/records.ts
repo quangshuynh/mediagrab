@@ -66,8 +66,9 @@ export function createRecord(classified: ClassifiedMedia, context: PageContext):
  * - Known values are never replaced by unknown ones.
  * - Format fields (category, MIME, capability) follow the strongest evidence.
  * - Measurements that change as media loads (dimensions, duration) take the
- *   latest known observation, and so does the title of a player, which may play
- *   the next video.
+ *   latest known observation.
+ * - A player starts, stops and goes on to the next video: its title, and the
+ *   reason why it has no file of its own, follow the latest report.
  * - User state (hidden) and stream analysis results are preserved.
  */
 export function mergeRecord(
@@ -79,9 +80,9 @@ export function mergeRecord(
   const analysisLocked = existing.stream != null && existing.stream.state !== 'pending';
   const takeFormat = stronger && !analysisLocked;
   // A player is known by its element: its address changes with what it plays.
+  const isPlayer = incoming.player?.kind === 'element';
   const preferIncomingUrl =
-    incoming.player?.kind === 'element' ||
-    (RANGE_QUERY.test(existing.url) && !RANGE_QUERY.test(incoming.url));
+    isPlayer || (RANGE_QUERY.test(existing.url) && !RANGE_QUERY.test(incoming.url));
 
   return {
     ...existing,
@@ -93,7 +94,7 @@ export function mergeRecord(
       : (existing.container ?? incoming.container),
     codecs: incoming.codecs ?? existing.codecs,
     capability: takeFormat ? incoming.capability : existing.capability,
-    unsupported: takeFormat ? incoming.unsupported : existing.unsupported,
+    unsupported: takeFormat || isPlayer ? incoming.unsupported : existing.unsupported,
     stream: existing.stream ?? incoming.stream,
     filename: stronger ? incoming.filename : existing.filename,
     width: incoming.width ?? existing.width,

@@ -207,6 +207,10 @@ tests did not look:
   stream and drift after missing parts.
 - **A real update.** Updating the published 1.0.0, as people do, showed that the
   browser went on running the old background script after a restart.
+- **Tests that needed a second try.** On GitHub's slower machines three tests failed
+  at first and then passed. One read a colour too early. The other two had found
+  real defects: tracking pixels listed as images, and a player described as not
+  started while it was playing.
 - **The release process itself.** The packages were never kept as artifacts of the
   workflows, which only warned about it.
 

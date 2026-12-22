@@ -1,3 +1,4 @@
+import type { MediaRecord } from '../../src/core/media/types';
 import { CDN, expect, SITE, test } from './harness';
 
 /** Modern players: web components, embedded frames, Media Source playback. */
@@ -266,6 +267,31 @@ test.describe('several players on one page', () => {
     for (const name of ['Course stream', 'Replay', 'Walkthrough on Loom', 'Recap on YouTube']) {
       await expect(list.getByRole('button', { name: `Download ${name}` })).toHaveCount(0);
     }
+  });
+});
+
+test.describe('a player that starts later', () => {
+  test('is no longer described as not started', async ({ mg }) => {
+    const page = await mg.openPage('/players/several.html');
+    const tabId = await mg.tabId(page);
+    const reason = (items: MediaRecord[]) =>
+      items.find((item) => item.title === 'Replay')?.unsupported?.code;
+    await mg.waitForRecords(tabId, (items) => reason(items) === 'player-not-started');
+    const library = await mg.extensionPage('manager.html#library');
+    const advice = library.getByText(/Start playback, then scan again/);
+    await expect(advice).toHaveCount(1);
+
+    await page.evaluate((stream) => {
+      const { MiniPlayer } = window as unknown as {
+        MiniPlayer: { playHls(video: Element, url: string): Promise<void> };
+      };
+      const player = document.querySelector('course-player[title="Replay"]');
+      const video = player?.shadowRoot?.querySelector('video');
+      if (!video) throw new Error('The page has no such player');
+      void MiniPlayer.playHls(video, stream);
+    }, `${CDN}/media/hls/fmp4/master.m3u8`);
+    await mg.waitForRecords(tabId, (items) => reason(items) === 'blob-url');
+    await expect(advice).toHaveCount(0);
   });
 });
 

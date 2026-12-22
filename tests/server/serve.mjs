@@ -5,8 +5,8 @@
  * Serves tests/fixtures/site with Range support, plus test routes:
  *   /generated/<name>?bytes=N[&rate=B][&wait=MS][&cut=C]
  *                                        deterministic bytes (see generatedByte), optionally limited to B
- *                                        bytes/s, answered after MS, or with every response cut off after
- *                                        C bytes
+ *                                        bytes/s, answered after MS (30 seconds at most), or with every
+ *                                        response cut off after C bytes
  *   /flaky/<path>[?key=K][&resumable=0][&mode=error]
  *                                        first request is cut off mid-transfer (optionally without range
  *                                        support) or, with mode=error, answered with 503; later ones succeed
@@ -90,8 +90,12 @@ function safePath(urlPath) {
   return absolute.startsWith(ROOT + sep) || absolute === ROOT ? absolute : null;
 }
 
+/** The longest pause that a request can ask for. */
+const MAX_WAIT_MS = 30_000;
+
 function wait(ms) {
-  return new Promise((done) => setTimeout(done, ms));
+  // Compared rather than passed to Math.min, which CodeQL does not recognise as a limit.
+  return new Promise((done) => setTimeout(done, ms < MAX_WAIT_MS ? ms : MAX_WAIT_MS));
 }
 
 export function createFixtureServer({ name = 'site' } = {}) {

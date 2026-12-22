@@ -13,6 +13,15 @@ function scan() {
   return scanRoot(document, BASE);
 }
 
+/** Lets an image finish loading (happy-dom loads none). */
+function load(image: Element | null | undefined, width: number, height: number): void {
+  Object.defineProperties(image, {
+    complete: { value: true, configurable: true },
+    naturalWidth: { value: width, configurable: true },
+    naturalHeight: { value: height, configurable: true },
+  });
+}
+
 beforeEach(() => {
   document.head.innerHTML = '';
   document.body.innerHTML = '';
@@ -97,8 +106,57 @@ describe('scanRoot', () => {
     setBody(
       '<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" data-src="/photos/real.jpg" alt="Lazy">',
     );
+    load(document.querySelector('img'), 1, 1);
     expect(scan()).toEqual([
-      expect.objectContaining({ url: 'https://site.test/photos/real.jpg', source: 'lazy' }),
+      expect.objectContaining({
+        url: 'https://site.test/photos/real.jpg',
+        source: 'lazy',
+        // The placeholder is 1x1. The size of the photo is not known yet.
+        width: null,
+        height: null,
+      }),
+    ]);
+  });
+
+  it('reports lazy-loaded images that are only named as candidates', () => {
+    setBody(`
+      <img src="/blank.gif" data-srcset="/quay.jpg 1x, /quay@2x.jpg 2x">
+      <img srcset="data:image/gif;base64,R0lGODlhAQABAAAAACw="
+        data-srcset="/pier-400.jpg 400w, /pier-800.jpg 800w">
+    `);
+    for (const image of document.querySelectorAll('img')) load(image, 1, 1);
+    expect(
+      scan().map(({ source, width, height, variants }) => ({
+        source,
+        size: [width, height],
+        candidates: variants.map((variant) => variant.url),
+      })),
+    ).toEqual([
+      {
+        source: 'lazy',
+        size: [null, null],
+        candidates: ['https://site.test/quay.jpg', 'https://site.test/quay@2x.jpg'],
+      },
+      {
+        source: 'lazy',
+        size: [null, null],
+        candidates: ['https://site.test/pier-400.jpg', 'https://site.test/pier-800.jpg'],
+      },
+    ]);
+  });
+
+  it('waits for the real size of images that are declared as tracking pixels', () => {
+    // Pages also declare square photos as 1x1, to reserve room for them.
+    setBody(
+      '<img src="/visit?id=7" width="1" height="1"><img src="/photo.jpg" width="1" height="1">',
+    );
+    const [pixel, photo] = document.querySelectorAll('img');
+    expect(scan()).toEqual([]);
+    // Blocked: it never gets a size.
+    load(pixel, 0, 0);
+    load(photo, 800, 800);
+    expect(scan()).toEqual([
+      expect.objectContaining({ url: 'https://site.test/photo.jpg', width: 800, height: 800 }),
     ]);
   });
 
