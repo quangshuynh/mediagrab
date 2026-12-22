@@ -17,6 +17,8 @@ function lookOf(control: Locator): Promise<Look> {
       willReadFrequently: true,
     });
     if (!context) throw new Error('No canvas to paint on');
+    // Until the next frame, a change of colour that has just begun still shows the old one.
+    for (const animation of element.getAnimations()) animation.finish();
     // The backgrounds from the page down to the control, so see-through colours mix as on screen.
     const layers: string[] = [];
     for (let node: Element | null = element; node; node = node.parentElement) {
@@ -154,7 +156,7 @@ test.describe('settings', () => {
 
   test('marks the control under the pointer, in the light and the dark theme', async ({ mg }) => {
     const settings = await mg.extensionPage('manager.html#settings');
-    // Colours change at once instead of fading in, so each look can be read straight away.
+    // Colours change with the next frame instead of fading in.
     await settings.emulateMedia({ reducedMotion: 'reduce' });
     // Shows a button that deletes and a quiet one beside it.
     await settings.getByRole('button', { name: 'Clear detected media' }).click();
