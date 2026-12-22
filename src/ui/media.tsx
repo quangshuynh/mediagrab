@@ -253,7 +253,7 @@ export function DetailsView({ record, actions }: { record: MediaRecord; actions?
         {rows.map(([label, value]) => (
           <div key={label} className="contents">
             <dt className="text-muted">{label}</dt>
-            <dd className="min-w-0 text-ink tabular">{value}</dd>
+            <dd className="min-w-0 text-ink wrap-anywhere tabular">{value}</dd>
           </div>
         ))}
       </dl>
@@ -361,6 +361,7 @@ export function JobStatus({ job, compact = false }: { job: DownloadJob; compact?
   return (
     <div className="mt-1.5">
       <ProgressBar
+        label={`Progress of ${job.media?.title ?? job.filename}`}
         value={
           job.state === 'queued'
             ? 0

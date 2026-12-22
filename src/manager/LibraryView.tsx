@@ -20,6 +20,7 @@ import {
   type SortKey,
 } from '../core/media/filter';
 import { MEDIA_CATEGORIES, type MediaRecord } from '../core/media/types';
+import type { StreamSelection } from '../core/messages';
 import { siteDomain } from '../core/security/url';
 import type { Settings } from '../core/settings/settings';
 import { CATEGORY_META } from '../ui/categories';
@@ -43,6 +44,9 @@ import {
 import { PageHeader } from './App';
 
 type GroupBy = 'site' | 'type' | 'none';
+
+/** From this width on, details stand beside the list (Tailwind's "xl"); below, in a dialog. */
+const WIDE_WINDOW = '(min-width: 80rem)';
 
 const SORTS: ReadonlyArray<{ value: SortKey; label: string }> = [
   { value: 'relevance', label: 'Best first' },
@@ -72,7 +76,7 @@ export function LibraryView({
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [focused, setFocused] = useState<string | null>(null);
   const [message, setMessage] = useState<{ tone: 'info' | 'danger'; text: string } | null>(null);
-  const [preview, setPreview] = useState<MediaRecord | null>(null);
+  const [opened, setOpened] = useState<MediaRecord | null>(null);
   const jobsByMedia = useMemo(() => latestJobsByMedia(jobs), [jobs]);
 
   const visible = useMemo(() => {
@@ -110,7 +114,15 @@ export function LibraryView({
       return next;
     });
 
-  const downloadRecords = async (items: MediaRecord[], saveAs = false) => {
+  const showDetails = (record: MediaRecord) => {
+    setFocused(record.id);
+    if (!window.matchMedia(WIDE_WINDOW).matches) setOpened(record);
+  };
+
+  const downloadRecords = async (
+    items: MediaRecord[],
+    options: { saveAs?: boolean; stream?: StreamSelection } = {},
+  ) => {
     const downloadable = items.filter((record) => record.capability !== 'none');
     if (downloadable.length === 0) {
       setMessage({ tone: 'danger', text: 'None of the selected items can be downloaded.' });
@@ -118,8 +130,8 @@ export function LibraryView({
     }
     try {
       const response = await startDownloads(
-        downloadable.map((record) => ({ record })),
-        saveAs,
+        downloadable.map((record) => ({ record, stream: options.stream })),
+        options.saveAs ?? settings.downloads.saveAs,
       );
       const skipped = items.length - downloadable.length + response.errors.length;
       setMessage({
@@ -231,6 +243,7 @@ export function LibraryView({
         <div className="px-6 pt-4">
           <Notice
             tone={message.tone}
+            live
             action={
               <button
                 type="button"
@@ -256,7 +269,7 @@ export function LibraryView({
             : 'Change the search, category or filters to see more.'}
         </EmptyState>
       ) : (
-        <div className="grid gap-6 px-6 py-5 xl:grid-cols-[minmax(0,1fr)_360px]">
+        <div className="grid grid-cols-[minmax(0,1fr)] gap-6 px-6 py-5 xl:grid-cols-[minmax(0,1fr)_360px]">
           <div className="space-y-5">
             {groups.map(([group, items]) => {
               const allSelected = items.every((record) => selected.has(record.id));
@@ -296,9 +309,10 @@ export function LibraryView({
                         focused={focused === record.id}
                         onToggle={() => toggle(record.id)}
                         onFocus={() => setFocused(record.id)}
-                        onDownload={(saveAs) => void downloadRecords([record], saveAs)}
+                        onDetails={() => showDetails(record)}
+                        onDownload={(options) => void downloadRecords([record], options)}
                         onHide={(hidden) => hide([record], hidden)}
-                        onPreview={() => setPreview(record)}
+                        onPreview={() => setOpened(record)}
                       />
                     ))}
                   </ul>
@@ -307,7 +321,7 @@ export function LibraryView({
             })}
           </div>
           <aside className="hidden xl:block" aria-label="Selected item">
-            <div className="sticky top-20 overflow-hidden rounded-lg border border-line bg-surface">
+            <div className="sticky top-20 max-h-[calc(100vh-12rem)] overflow-y-auto rounded-lg border border-line bg-surface">
               {focusedRecord ? (
                 <>
                   {canPreview(focusedRecord) ? <PreviewView record={focusedRecord} /> : null}
@@ -323,7 +337,9 @@ export function LibraryView({
                           >
                             Download
                           </Button>
-                          <Button onClick={() => void downloadRecords([focusedRecord], true)}>
+                          <Button
+                            onClick={() => void downloadRecords([focusedRecord], { saveAs: true })}
+                          >
                             Download as…
                           </Button>
                         </>
@@ -340,10 +356,10 @@ export function LibraryView({
           </aside>
         </div>
       )}
-      {preview ? (
-        <Sheet title={mediaName(preview)} onClose={() => setPreview(null)} wide>
-          <PreviewView record={preview} />
-          <DetailsView record={preview} />
+      {opened ? (
+        <Sheet title={mediaName(opened)} onClose={() => setOpened(null)} wide>
+          {canPreview(opened) ? <PreviewView record={opened} /> : null}
+          <DetailsView record={opened} />
         </Sheet>
       ) : null}
     </div>
@@ -358,6 +374,7 @@ function LibraryRow({
   focused,
   onToggle,
   onFocus,
+  onDetails,
   onDownload,
   onHide,
   onPreview,
@@ -369,7 +386,8 @@ function LibraryRow({
   focused: boolean;
   onToggle: () => void;
   onFocus: () => void;
-  onDownload: (saveAs: boolean) => void;
+  onDetails: () => void;
+  onDownload: (options?: { saveAs?: boolean; stream?: StreamSelection }) => void;
   onHide: (hidden: boolean) => void;
   onPreview: () => void;
 }) {
@@ -378,11 +396,7 @@ function LibraryRow({
   const url = copyableUrl(record);
   return (
     <li
-      className={cx(
-        'relative flex items-start gap-3 py-2.5 pr-3 pl-4',
-        focused && 'bg-raised',
-        record.hidden && 'opacity-60',
-      )}
+      className={cx('relative flex items-start gap-3 py-2.5 pr-3 pl-4', focused && 'bg-raised')}
       onClick={onFocus}
     >
       <span
@@ -403,15 +417,17 @@ function LibraryRow({
       <button
         type="button"
         className="shrink-0 rounded"
-        onClick={canPreview(record) ? onPreview : onFocus}
-        aria-label={`Preview ${mediaName(record)}`}
+        onClick={canPreview(record) ? onPreview : onDetails}
+        aria-label={
+          canPreview(record) ? `Preview ${mediaName(record)}` : `Details of ${mediaName(record)}`
+        }
       >
         <MediaThumb record={record} loadImages={settings.privacy.loadThumbnails} size="md" />
       </button>
       <div className="min-w-0 flex-1">
         <button
           type="button"
-          onClick={onFocus}
+          onClick={onDetails}
           className="block max-w-full truncate text-left font-medium"
           title={mediaName(record)}
         >
@@ -424,14 +440,13 @@ function LibraryRow({
           {record.pageTitle || record.pageUrl}
         </p>
         {record.likelyAd ? <p className="text-[11px] text-warning">Likely advertisement</p> : null}
+        {record.hidden ? <p className="text-[11px] text-muted">Hidden</p> : null}
         <UnsupportedReason record={record} />
         {record.capability === 'stream' ? (
           <StreamControls
             record={record}
             settings={settings}
-            onDownload={(stream) =>
-              void startDownloads([{ record, stream }], settings.downloads.saveAs)
-            }
+            onDownload={(stream) => onDownload({ stream })}
           />
         ) : null}
         {job ? <JobStatus job={job} /> : null}
@@ -446,7 +461,7 @@ function LibraryRow({
             label={`Download ${mediaName(record)}`}
             icon={Download}
             tone="strong"
-            onClick={() => onDownload(false)}
+            onClick={() => onDownload()}
           />
         ) : null}
         <Menu
@@ -456,7 +471,7 @@ function LibraryRow({
             {
               label: 'Download as…',
               icon: Download,
-              onSelect: () => onDownload(true),
+              onSelect: () => onDownload({ saveAs: true }),
               disabled: record.capability !== 'direct',
             },
             { label: 'Preview', icon: Eye, onSelect: onPreview, disabled: !canPreview(record) },
@@ -471,7 +486,7 @@ function LibraryRow({
               icon: ExternalLink,
               onSelect: () => openSourcePage(record),
             },
-            { label: 'Details', icon: Info, onSelect: onFocus },
+            { label: 'Details', icon: Info, onSelect: onDetails },
             record.hidden
               ? { label: 'Show again', icon: Eye, onSelect: () => onHide(false) }
               : { label: 'Hide', icon: EyeOff, onSelect: () => onHide(true) },

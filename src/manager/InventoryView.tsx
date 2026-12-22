@@ -144,7 +144,7 @@ export function InventoryView({ jobs }: { jobs: DownloadJob[] }) {
         </EmptyState>
       ) : (
         <div className="px-6 pb-6">
-          <div className="overflow-x-auto rounded-lg border border-line bg-surface">
+          <div className="relative overflow-x-auto rounded-lg border border-line bg-surface">
             <table className="w-full min-w-[860px] text-left text-[13px]">
               <thead className="border-b border-line bg-raised text-[12px] text-muted">
                 <tr>

@@ -67,11 +67,11 @@ test.describe('popup', () => {
     const list = popup.getByRole('list', { name: 'Detected media' });
     await expect(list.getByRole('listitem')).toHaveCount(8);
 
-    await popup.getByRole('tab', { name: /Subtitles/ }).click();
+    await popup.getByRole('button', { name: /^Subtitles/ }).click();
     await expect(list.getByRole('listitem')).toHaveCount(4);
     await expect(list.getByText('English')).toBeVisible();
 
-    await popup.getByRole('tab', { name: /All/ }).click();
+    await popup.getByRole('button', { name: /^All/ }).click();
     await popup.getByRole('searchbox', { name: 'Search media' }).fill('matroska');
     await expect(list.getByRole('listitem')).toHaveCount(1);
     await expect(list.getByText('Matroska (MKV)')).toBeVisible();

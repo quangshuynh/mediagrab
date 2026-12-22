@@ -177,25 +177,19 @@ export function Select<T extends string>({
   );
 }
 
-export function ProgressBar({
-  value,
-  tone = 'default',
-}: {
-  value: number | null;
-  tone?: 'default' | 'danger';
-}) {
+export function ProgressBar({ value, label }: { value: number | null; label: string }) {
   return (
     <div
       className="h-1 w-full overflow-hidden rounded-full bg-sunken"
       role="progressbar"
+      aria-label={label}
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuenow={value ?? undefined}
     >
       <div
         className={cx(
-          'h-full rounded-full transition-[width] duration-300',
-          tone === 'danger' ? 'bg-danger' : 'bg-action',
+          'h-full rounded-full bg-action transition-[width] duration-300',
           value == null && 'w-1/3 animate-pulse',
         )}
         style={
@@ -235,7 +229,10 @@ export function EmptyState({
   );
 }
 
-/** A modal panel. Closes on Escape and returns focus to the opener. */
+const FOCUSABLE =
+  'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), audio[controls], video[controls]';
+
+/** A modal panel. Keeps the keyboard inside, closes on Escape and returns focus to the opener. */
 export function Sheet({
   title,
   onClose,
@@ -248,18 +245,32 @@ export function Sheet({
   wide?: boolean;
 }) {
   const panel = useRef<HTMLDivElement>(null);
+  // Callers pass a new function whenever they render, which must not move the focus.
+  const close = useRef(onClose);
+  useEffect(() => {
+    close.current = onClose;
+  });
   useEffect(() => {
     const opener = document.activeElement as HTMLElement | null;
     panel.current?.focus();
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
+      if (event.key === 'Escape') close.current();
+      if (event.key !== 'Tab' || !panel.current) return;
+      const fields = [...panel.current.querySelectorAll<HTMLElement>(FOCUSABLE)];
+      const [first, last] = [fields[0], fields.at(-1)];
+      const focused = document.activeElement;
+      const outside = focused === panel.current || !panel.current.contains(focused);
+      if (event.shiftKey ? outside || focused === first : focused === last) {
+        event.preventDefault();
+        (event.shiftKey ? last : first)?.focus();
+      }
     };
     document.addEventListener('keydown', onKey);
     return () => {
       document.removeEventListener('keydown', onKey);
       opener?.focus();
     };
-  }, [onClose]);
+  }, []);
   return (
     <div
       className="fixed inset-0 z-40 flex items-end justify-center bg-black/40 sm:items-center"
@@ -294,7 +305,7 @@ export interface MenuItem {
   tone?: 'default' | 'danger';
 }
 
-/** Accessible dropdown menu (button + list), keyboard navigable. */
+/** Accessible dropdown menu (button + list): arrow keys move, Escape and Tab close it. */
 export function Menu({
   label,
   icon,
@@ -328,14 +339,21 @@ export function Menu({
     setOpen((value) => !value);
   };
 
+  /** Back to the menu's button, which a dialog opened from the menu returns to as well. */
+  const close = () => {
+    setOpen(false);
+    root.current?.querySelector<HTMLButtonElement>('button')?.focus();
+  };
+
   const onKeyDown = (event: React.KeyboardEvent) => {
     const buttons = [
       ...(list.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? []),
     ];
     const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
     if (event.key === 'Escape') {
+      close();
+    } else if (event.key === 'Tab') {
       setOpen(false);
-      root.current?.querySelector<HTMLButtonElement>('button')?.focus();
     } else if (event.key === 'ArrowDown') {
       event.preventDefault();
       buttons[(index + 1) % buttons.length]?.focus();
@@ -372,11 +390,11 @@ export function Menu({
                 role="menuitem"
                 disabled={item.disabled}
                 onClick={() => {
-                  setOpen(false);
+                  close();
                   item.onSelect();
                 }}
                 className={cx(
-                  'flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-[13px] hover:bg-raised focus:bg-raised focus:outline-none disabled:opacity-40',
+                  'flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-[13px] focus:bg-hover enabled:hover:bg-hover disabled:opacity-40',
                   item.tone === 'danger' ? 'text-danger' : 'text-ink',
                 )}
               >
@@ -393,15 +411,19 @@ export function Menu({
 
 export function Notice({
   tone = 'info',
+  live = false,
   children,
   action,
 }: {
   tone?: 'info' | 'warning' | 'danger';
+  /** The answer to something the user did: screen readers read it out. */
+  live?: boolean;
   children: ReactNode;
   action?: ReactNode;
 }) {
   return (
     <div
+      role={live ? (tone === 'danger' ? 'alert' : 'status') : undefined}
       className={cx(
         'flex items-start gap-3 rounded-lg border px-3 py-2.5 text-[13px]',
         tone === 'danger'

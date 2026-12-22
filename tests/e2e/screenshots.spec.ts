@@ -45,7 +45,7 @@ test('popup screenshots', async ({ mg }) => {
   await popupShot(mg, '/video.html', 'popup-video');
   await popupShot(mg, '/audio.html', 'popup-audio');
   await popupShot(mg, '/images.html', 'popup-images', async (popup) => {
-    await popup.getByRole('tab', { name: /Images/ }).click();
+    await popup.getByRole('button', { name: /^Images/ }).click();
   });
   await popupShot(mg, '/streams.html', 'popup-stream-quality', async (popup) => {
     await popup.getByRole('combobox', { name: 'Video quality' }).first().waitFor();

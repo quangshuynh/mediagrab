@@ -65,7 +65,7 @@ export function ManagerApp({ initialView = 'library' }: { initialView?: ManagerV
           <Logo className="size-7" />
           <span className="text-base font-semibold tracking-tight">MediaGrab</span>
         </div>
-        <ul className="flex gap-1 overflow-x-auto px-2 pb-2 md:flex-col md:overflow-visible">
+        <ul className="flex flex-wrap gap-1 px-2 pb-2 md:flex-col">
           {VIEWS.map((entry) => (
             <li key={entry.id}>
               <a
