@@ -62,55 +62,23 @@ export function isRestrictedPageUrl(url: string | undefined): boolean {
   );
 }
 
-const SENSITIVE_PARAMS = new Set(
-  [
-    'token',
-    'access_token',
-    'accesstoken',
-    'auth',
-    'auth_token',
-    'authorization',
-    'id_token',
-    'refresh_token',
-    'signature',
-    'sig',
-    'sign',
-    'key',
-    'apikey',
-    'api_key',
-    'api-key',
-    'password',
-    'passwd',
-    'pass',
-    'pwd',
-    'secret',
-    'client_secret',
-    'session',
-    'sessionid',
-    'session_id',
-    'sid',
-    'jwt',
-    'code',
-    'credential',
-    'credentials',
-    'policy',
-    'key-pair-id',
-    'hdnts',
-    'hdnea',
-    '__token__',
-    'hmac',
-    'otp',
-    'ticket',
-    'x-amz-signature',
-    'x-amz-credential',
-    'x-amz-security-token',
-    'x-goog-signature',
-    'x-goog-credential',
-    'x-goog-security-token',
-  ].map((name) => name.toLowerCase()),
-);
+/** Anywhere in a parameter's name: "playbackToken", "X-Amz-Signature", "client_secret". */
+const SENSITIVE_WORD =
+  /token|secret|signature|password|passwd|credential|session|oauth|jwt|hmac|api-?_?key|access-?_?key|hdnts|hdntl|hdnea|__gda__/;
 
+/** As the whole name or a part of it: "sig", "auth_key", but not "design" or "author". */
+const SENSITIVE_PART = /(?:^|[-_.])(?:auth|authorization|sig|sid|pwd|otp)(?:$|[-_.])/;
+
+/** Only as the whole name: "code", but not "country_code". */
+const SENSITIVE_NAME = /^(?:key|code|pass|sign|policy|ticket|key-pair-id)$/;
+
+/** Short names that hold a signature on some servers and something harmless on others. */
+const AMBIGUOUS_NAMES = new Set(['st', 's', 'h', 'k', 'tk', 'hash', 'md5', 'verify']);
+const SHORT_OPAQUE_VALUE = /^[A-Za-z0-9+/=_\-%]{16,}$/;
 const OPAQUE_VALUE = /^[A-Za-z0-9+/=_\-.~%]{64,}$/;
+
+/** Signed tokens as some video services put them in the path. */
+const JSON_WEB_TOKEN = /^eyJ[\w-]+\.[\w-]+\.[\w-]*$/;
 
 function decodeComponent(value: string): string {
   try {
@@ -122,24 +90,38 @@ function decodeComponent(value: string): string {
 
 function isSensitiveParam(rawName: string, rawValue: string): boolean {
   const name = decodeComponent(rawName).trim().toLowerCase();
-  return SENSITIVE_PARAMS.has(name) || OPAQUE_VALUE.test(rawValue);
+  return (
+    SENSITIVE_WORD.test(name) ||
+    SENSITIVE_PART.test(name) ||
+    SENSITIVE_NAME.test(name) ||
+    (AMBIGUOUS_NAMES.has(name) && SHORT_OPAQUE_VALUE.test(rawValue)) ||
+    OPAQUE_VALUE.test(rawValue)
+  );
 }
 
-function splitQuery(search: string): Array<{ name: string; value: string }> {
-  const query = search.startsWith('?') ? search.slice(1) : search;
-  if (!query) return [];
-  return query.split('&').map((part) => {
-    const index = part.indexOf('=');
-    return index === -1
-      ? { name: part, value: '' }
-      : { name: part.slice(0, index), value: part.slice(index + 1) };
-  });
+/** Redacts one "name=value" of a query or a signed path; anything else stays as it is. */
+function redactPair(pair: string): string {
+  const index = pair.indexOf('=');
+  if (index === -1) return pair;
+  const name = pair.slice(0, index);
+  const value = pair.slice(index + 1);
+  if (/^https?(?::|%3a)/i.test(value)) {
+    return `${name}=${encodeURIComponent(redactUrl(decodeComponent(value)))}`;
+  }
+  return isSensitiveParam(name, value) ? `${name}=REDACTED` : pair;
+}
+
+/** Folders such as "exp=1700000000~acl=%2F*~hmac=0a1b" or "token=ab&expires=17" sign an address. */
+function redactFolder(folder: string): string {
+  if (JSON_WEB_TOKEN.test(folder)) return 'REDACTED';
+  return folder.replace(/[^~&;,]+/g, redactPair);
 }
 
 /**
  * Returns a version of `url` that is safe to persist or display in history:
- * credentials, fragments and secret-looking query values are removed.
- * Tokens embedded in the path cannot be detected reliably and are kept.
+ * credentials, fragments and secret-looking values are removed, in the query,
+ * in signed parts of the path and in addresses inside the query. A secret in
+ * the path that looks like any other folder cannot be told apart and is kept.
  */
 export function redactUrl(url: string): string {
   const value = url.trim();
@@ -153,23 +135,9 @@ export function redactUrl(url: string): string {
   parsed.username = '';
   parsed.password = '';
   parsed.hash = '';
-  const params = splitQuery(parsed.search);
-  if (params.length > 0) {
-    parsed.search = params
-      .map(({ name, value: raw }) =>
-        isSensitiveParam(name, raw) ? `${name}=REDACTED` : raw ? `${name}=${raw}` : name,
-      )
-      .join('&');
-  }
+  parsed.pathname = parsed.pathname.split('/').map(redactFolder).join('/');
+  parsed.search = parsed.search.slice(1).split('&').map(redactPair).join('&');
   return parsed.href;
-}
-
-/** True when a URL carries credentials or signature-like query values. */
-export function hasSensitiveParams(url: string): boolean {
-  const parsed = tryParse(url.trim());
-  if (!parsed) return false;
-  if (parsed.username || parsed.password) return true;
-  return splitQuery(parsed.search).some(({ name, value }) => isSensitiveParam(name, value));
 }
 
 /** Returns the URL if it is safe to open as a normal web page, otherwise null. */

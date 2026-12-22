@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
   classifyScheme,
-  hasSensitiveParams,
   hostPermissionPattern,
   isRestrictedPageUrl,
   redactUrl,
@@ -96,6 +95,81 @@ describe('redactUrl', () => {
     );
   });
 
+  it.each([
+    'hdntl',
+    '__gda__',
+    'auth_key',
+    'oauth_token',
+    'oauth_signature',
+    'AWSAccessKeyId',
+    'playbackToken',
+    'x-auth-token',
+    'user_session',
+    'csrf_token',
+    'streamSecret',
+    'md5',
+    'st',
+    'hash',
+  ])('redacts the signature in "%s"', (name) => {
+    expect(redactUrl(`https://cdn.example.com/v.mp4?${name}=dGhpcy1pcy1hLXRva2Vu&q=hd`)).toBe(
+      `https://cdn.example.com/v.mp4?${name}=REDACTED&q=hd`,
+    );
+  });
+
+  it('redacts short values of names that always hold a secret', () => {
+    const names =
+      'token access_token accesstoken auth auth_token authorization id_token refresh_token ' +
+      'signature sig sign key apikey api_key api-key password passwd pass pwd secret ' +
+      'client_secret session sessionid session_id sid jwt code credential credentials policy ' +
+      'key-pair-id hdnts hdnea __token__ hmac otp ticket x-amz-signature x-amz-credential ' +
+      'x-amz-security-token x-goog-signature x-goog-credential x-goog-security-token';
+    for (const name of names.split(' ')) {
+      expect(redactUrl(`https://example.com/a?${name}=1`)).toBe(
+        `https://example.com/a?${name}=REDACTED`,
+      );
+    }
+  });
+
+  it.each([
+    'country_code=us',
+    'video_key=42',
+    'v=dQw4w9WgXcQ',
+    'keyword=music',
+    'st=30',
+    'hash=intro',
+    'design=dark',
+    'author=mia',
+  ])('keeps "%s", which identifies the page', (query) => {
+    expect(redactUrl(`https://example.com/watch?${query}`)).toBe(
+      `https://example.com/watch?${query}`,
+    );
+  });
+
+  it('redacts signatures that are part of the path', () => {
+    const jwt = 'eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ2aWRlbyJ9.c2lnbmF0dXJl';
+    expect(redactUrl(`https://stream.example.com/${jwt}/manifest/video.m3u8`)).toBe(
+      'https://stream.example.com/REDACTED/manifest/video.m3u8',
+    );
+    expect(redactUrl('https://cdn.example.com/exp=1700000000~acl=%2F*~hmac=0a1b2c/a/v.mp4')).toBe(
+      'https://cdn.example.com/exp=1700000000~acl=%2F*~hmac=REDACTED/a/v.mp4',
+    );
+    expect(redactUrl('https://cdn.example.com/bcdn_token=Ab-1&expires=17/a/playlist.m3u8')).toBe(
+      'https://cdn.example.com/bcdn_token=REDACTED&expires=17/a/playlist.m3u8',
+    );
+    expect(redactUrl('https://example.com/a=b/name~1.mp4')).toBe(
+      'https://example.com/a=b/name~1.mp4',
+    );
+  });
+
+  it('redacts the parts of an address inside another one', () => {
+    const inner = 'https://cdn.example.com/v.mp4?token=abc&w=1280';
+    expect(redactUrl(`https://example.com/get?url=${encodeURIComponent(inner)}&n=1`)).toBe(
+      `https://example.com/get?url=${encodeURIComponent(
+        'https://cdn.example.com/v.mp4?token=REDACTED&w=1280',
+      )}&n=1`,
+    );
+  });
+
   it('drops the fragment, which can carry OAuth tokens', () => {
     expect(redactUrl('https://example.com/a.png#access_token=xyz')).toBe(
       'https://example.com/a.png',
@@ -108,20 +182,6 @@ describe('redactUrl', () => {
 
   it('returns an empty string for invalid input', () => {
     expect(redactUrl('::::')).toBe('');
-  });
-});
-
-describe('hasSensitiveParams', () => {
-  it('detects signed URLs', () => {
-    expect(hasSensitiveParams('https://cdn.example.com/v.mp4?Signature=abc&Expires=1')).toBe(true);
-  });
-
-  it('is false for plain media URLs', () => {
-    expect(hasSensitiveParams('https://cdn.example.com/v.mp4?w=1280')).toBe(false);
-  });
-
-  it('is true when the URL embeds credentials', () => {
-    expect(hasSensitiveParams('https://a:b@example.com/v.mp4')).toBe(true);
   });
 });
 
