@@ -786,6 +786,22 @@ describe('TabStore pieces of a stream', () => {
     }
   });
 
+  it('knows them again when the player has left the page', () => {
+    const { store } = createStore();
+    store.startPage(1, page(1));
+    store.ingest(1, [manifest(), player(), ...pieces()], 0);
+    store.leave(1, [player()]);
+    // A new scan reads once more what the browser noted of the page's requests.
+    const timing = { method: 'resource-timing' as const, requestType: 'xmlhttprequest' };
+    const again = ['v_640_1.m4v', 'v_640_2.m4v', 'a_0.m4a', 'song_1.m4a'];
+    store.ingest(
+      1,
+      again.map((name) => classified(`https://cdn.test/${name}`, timing)),
+      0,
+    );
+    expect(listed(store)).toEqual(['https://cdn.test/song_1.m4a']);
+  });
+
   it('does not list what the browser fetches for a stream that it plays itself', () => {
     const { store } = createStore();
     store.startPage(1, page(1));

@@ -809,8 +809,8 @@ export class TabStore {
    * Some streams come as numbered files with the names and types of whole
    * videos. These play only when joined: where a script fetches them for a
    * player, or the browser for a stream it plays itself, they are counted, not
-   * listed. A file that the page itself shows, and a single file, may be
-   * anything else and stays.
+   * listed, also after the player has gone. A file that the page itself shows,
+   * and a single file, may be anything else and stays.
    */
   private foldPieces(tab: TabState): void {
     const records = Object.values(tab.records);
@@ -819,15 +819,15 @@ export class TabStore {
     const byBrowser = records.some(
       (r) => r.stream && r.domSources.some((s) => PLAYED_SOURCES.has(s)),
     );
-    if (!byScript && !byBrowser) return;
+    const known = (tab.pieces ??= []);
+    if (!byScript && !byBrowser && known.length === 0) return;
     const byName = new Map<string, MediaRecord[]>();
     for (const record of records) {
       if (record.methods.includes('dom') || !PIECE_FORMATS.has(record.container ?? '')) continue;
-      if (!(record.scripted ? byScript : byBrowser)) continue;
       const name = record.url.replace(/[?#].*$/, '').replace(/\d+/g, '0');
+      if (!(record.scripted ? byScript : byBrowser) && !known.includes(name)) continue;
       byName.set(name, [...(byName.get(name) ?? []), record]);
     }
-    const known = (tab.pieces ??= []);
     for (const [name, files] of byName) {
       const header = files.some((file) => file.size != null && file.size <= MAX_HEADER_BYTES);
       if ((header || files.length >= MIN_PIECES) && !known.includes(name)) known.push(name);
