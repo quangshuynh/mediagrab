@@ -536,21 +536,28 @@ class Detector implements DetectorHandle {
     }
   }
 
-  private processElements(elements: Element[], started = performance.now()): void {
+  /**
+   * Scans elements in small pieces, so that the page stays responsive. The first
+   * piece is due now and begins with the players: some pages take their players
+   * apart soon after loading, and the browser's next idle moment can be later.
+   */
+  private processElements(found: Element[], started = performance.now()): void {
+    const plays = (element: Element) => isMediaElement(element) || element.localName === 'track';
+    const elements = [...found.filter(plays), ...found.filter((element) => !plays(element))];
     let index = 0;
     let busy = performance.now() - started;
     const step = () => {
       if (this.stopped) return;
       const sliceStart = performance.now();
       const sliceFrom = index;
-      const found: RawItem[] = [];
+      const items: RawItem[] = [];
       while (index < elements.length && performance.now() - sliceStart < SLICE_BUDGET_MS) {
         const element = elements[index++];
-        if (element?.isConnected) found.push(...this.scan(element));
+        if (element?.isConnected) items.push(...this.scan(element));
       }
       busy += performance.now() - sliceStart;
       this.noteFrames(elements.slice(sliceFrom, index));
-      this.enqueue(found);
+      this.enqueue(items);
       if (index < elements.length) {
         schedule(step);
       } else {
@@ -559,7 +566,7 @@ class Detector implements DetectorHandle {
         if (this.queue.length === 0 && this.isTop) this.reportEmptyScan();
       }
     };
-    schedule(step);
+    step();
   }
 
   private noteFrames(elements: Element[]): void {

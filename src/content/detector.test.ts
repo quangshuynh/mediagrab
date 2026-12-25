@@ -127,6 +127,25 @@ describe('detector', () => {
     expect(reportedUrls()).toEqual(['https://cdn.test/first.mp4', 'https://cdn.test/second.mp4']);
   });
 
+  it('reads the players of a page before its scripts can take them apart', async () => {
+    document.body.innerHTML = `
+      <img src="https://cdn.test/photo.jpg" width="300" height="300">
+      <video controls>
+        <source src="https://cdn.test/talk.webm">
+        <track src="https://cdn.test/talk.vtt" srclang="en">
+      </video>`;
+    startDetector();
+    // MediaGrab's answer arrives. The page is still busy, so there is no idle moment yet.
+    await vi.advanceTimersByTimeAsync(0);
+    document.querySelector('video')?.remove();
+    await settle();
+    expect(reportedUrls()).toEqual([
+      'https://cdn.test/talk.webm',
+      'https://cdn.test/talk.vtt',
+      'https://cdn.test/photo.jpg',
+    ]);
+  });
+
   it('still notices videos and streams on a page that has loaded thousands of things', async () => {
     startDetector();
     for (let index = 0; index < 3200; index += 1) request(`https://cdn.test/piece-${index}.m4a`);
