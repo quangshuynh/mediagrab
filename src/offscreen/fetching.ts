@@ -22,7 +22,8 @@ function httpError(status: number, what: string, url: string): StreamError {
   );
 }
 
-function networkError(error: unknown, what: string, url: string): StreamError {
+/** `isReadable`: MediaGrab has read such things from this server before. */
+function networkError(error: unknown, what: string, url: string, isReadable: boolean): StreamError {
   if (error instanceof StreamError) return error;
   if (error instanceof DOMException && error.name === 'AbortError') {
     return new StreamError('Cancelled.', 'invalid');
@@ -30,7 +31,7 @@ function networkError(error: unknown, what: string, url: string): StreamError {
   return new StreamError(
     `Could not load ${what}. The server may block requests from extensions, or MediaGrab may need access to this site.`,
     'network',
-    { url, status: null, readable: readable.has(originKey(url)) },
+    { url, status: null, readable: isReadable },
   );
 }
 
@@ -50,7 +51,8 @@ const credentialsByOrigin = new Map<string, RequestCredentials>();
  * Servers that have sent pieces of streams. The browser reports a server that
  * MediaGrab may not read just like one that is out of reach: these can only be
  * out of reach. Playlists do not count: a server may let everyone read those,
- * but not the pieces.
+ * but not the pieces. For another playlist it is enough that the server has
+ * answered before (see `credentialsByOrigin`).
  */
 const readable = new Set<string>();
 
@@ -181,7 +183,7 @@ export async function fetchManifest(
     const text = await readText(connection.read(response), 'The manifest is too large.');
     return { text, url: response.url || url };
   } catch (error) {
-    throw networkError(error, 'the manifest', url);
+    throw networkError(error, 'the manifest', url, credentialsByOrigin.has(originKey(url)));
   } finally {
     connection.close();
   }
@@ -262,10 +264,11 @@ export async function* segmentChunks(
     } catch (error) {
       if (signal.aborted) throw new StreamError('Cancelled.');
       if (received === size) return; // It broke after the last byte.
-      const failure = networkError(error, 'a segment', ref.url);
+      const isReadable = readable.has(originKey(ref.url));
+      const failure = networkError(error, 'a segment', ref.url, isReadable);
       failures = received > before ? 1 : failures + 1;
       const { status = null } = failure.request ?? {};
-      const mayAnswer = status != null || readable.has(originKey(ref.url));
+      const mayAnswer = status != null || isReadable;
       if (failure.code !== 'network' || !mayAnswer || failures >= SEGMENT_ATTEMPTS) throw failure;
       await wait(500 * 2 ** (failures - 1), signal);
     } finally {

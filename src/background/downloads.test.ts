@@ -649,12 +649,20 @@ describe('DownloadManager stream files', () => {
     });
     const unanswered = failed({ url: `${PIECES}/1.ts?token=x`, status: null });
 
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
     /** MediaGrab may read the servers that `allow()` was called for. */
-    function setup() {
+    function setup(maxRetries = DEFAULT_SETTINGS.downloads.maxRetries) {
       fakeDownloads();
       const allowed = new Set<string>();
       const { manager, streams } = streamManager({
         hasAccess: (url) => Promise.resolve(allowed.has(new URL(url).origin)),
+        settings: () => ({
+          ...DEFAULT_SETTINGS,
+          downloads: { ...DEFAULT_SETTINGS.downloads, maxRetries },
+        }),
       });
       const allow = (origin: string) => {
         allowed.add(origin);
@@ -664,18 +672,32 @@ describe('DownloadManager stream files', () => {
     }
 
     it('asks for access to the server of its pieces, and goes on once it has it', async () => {
+      vi.useFakeTimers();
       const { manager, streams, allow, job } = setup();
-      await settle();
+      await vi.advanceTimersByTimeAsync(0);
+      // A connection that broke once looks just the same.
       await manager.onStreamEvent(unanswered);
-      expect(job()).toMatchObject({ state: 'failed', attempts: 1, missingAccess: PIECES });
+      expect(job()).toMatchObject({ state: 'queued', missingAccess: null });
+      expect(job()?.error).toBe('Could not load a segment.');
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(streams.start).toHaveBeenCalledTimes(2);
+      await manager.onStreamEvent(unanswered);
+      expect(job()).toMatchObject({ state: 'failed', attempts: 2, missingAccess: PIECES });
       expect(job()?.error).toBe('MediaGrab needs access to pieces.test to read this stream.');
 
       await allow('https://another.test');
       expect(job()?.state).toBe('failed');
       await allow(PIECES);
-      await settle();
+      await vi.advanceTimersByTimeAsync(0);
       expect(job()).toMatchObject({ state: 'downloading', missingAccess: null, error: null });
-      expect(streams.start).toHaveBeenCalledTimes(2);
+      expect(streams.start).toHaveBeenCalledTimes(3);
+    });
+
+    it('asks for access at once when the user wants no further attempts', async () => {
+      const { manager, job } = setup(0);
+      await settle();
+      await manager.onStreamEvent(unanswered);
+      expect(job()).toMatchObject({ state: 'failed', attempts: 1, missingAccess: PIECES });
     });
 
     it('asks for access to a server that refuses who is not signed in', async () => {

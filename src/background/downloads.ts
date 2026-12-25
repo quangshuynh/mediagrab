@@ -314,9 +314,11 @@ export class DownloadManager {
 
   /**
    * A stream may come from several servers. That MediaGrab may not read one of
-   * them shows only when the pieces are fetched, and trying again does not help.
+   * them shows only when the pieces are fetched. A connection that broke once
+   * looks the same, so this is tried once more before the user is asked.
    */
-  private async onStreamFailed({ id, url }: DownloadJob, failed: StreamFailed): Promise<void> {
+  private async onStreamFailed(job: DownloadJob, failed: StreamFailed): Promise<void> {
+    const { id, url, attempts, maxAttempts } = job;
     const start = this.starts.get(id);
     const failure = failureOf(failed, {
       access: await this.deps.hasAccess(failed.request?.url ?? url),
@@ -324,13 +326,14 @@ export class DownloadManager {
       now: this.deps.now(),
     });
     if (!this.isCurrent(id, start)) return;
-    const { origin } = failure;
-    if (origin && lacksAccess(failure)) {
+    const { origin, reason } = failure;
+    const retryable = failed.code === 'network' && this.deps.settings().downloads.maxRetries > 0;
+    const isGuess = reason === 'permission' && retryable && attempts === 1 && maxAttempts > 1;
+    if (origin && lacksAccess(failure) && !isGuess) {
       const error = describeFailure(failure, failed.error);
       this.apply(id, { type: 'fail', error, retryable: false, missingAccess: origin });
       return;
     }
-    const retryable = failed.code === 'network' && this.deps.settings().downloads.maxRetries > 0;
     this.apply(id, { type: 'fail', error: failed.error, retryable });
   }
 

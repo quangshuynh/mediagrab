@@ -192,7 +192,7 @@ test.describe('excluded sites', () => {
 });
 
 test.describe('a stream whose pieces come from a server that MediaGrab may not read', () => {
-  test('is asked for once, and goes on by itself when the user allows it', async ({ mg }) => {
+  test('is tried once more, and goes on by itself when the user allows it', async ({ mg }) => {
     const run = `run-${Date.now()}-${test.info().workerIndex}`;
     const folder = `${CDN}/site-only/${run}/media/hls/fmp4/`;
     const page = await mg.openPage('/empty.html');
@@ -229,11 +229,12 @@ test.describe('a stream whose pieces come from a server that MediaGrab may not r
           origin?.startsWith('chrome-extension://') === true,
       );
     };
-    // The first piece shows what is missing. Nothing else is asked for, also later on.
+    // The first piece shows what is missing. The connection may just have broken, so it is asked
+    // for a second time. Nothing else is, also later on.
     await popup.waitForTimeout(2500);
-    expect(await pieces()).toHaveLength(1);
+    expect(await pieces()).toHaveLength(2);
     expect((await mg.jobs()).map(({ state, attempts }) => [state, attempts])).toEqual([
-      ['failed', 1],
+      ['failed', 2],
     ]);
     await allow.click();
     await expectPendingRequest(popup, ['http://localhost/*']);

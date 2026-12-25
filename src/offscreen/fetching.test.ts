@@ -319,15 +319,31 @@ describe('fetchManifest', () => {
         (error: unknown) => (error instanceof StreamError ? error : null),
       );
     };
-    const refused = await failing(() => Promise.resolve(new Response('', { status: 403 })));
-    expect(refused).toMatchObject({ code: 'invalid', request: { url, status: 403 } });
     const broken = await failing(() => Promise.reject(new TypeError('Failed to fetch')));
     expect(broken).toMatchObject({ code: 'network', request: { url, status: null } });
     expect(broken?.request?.timedOut).toBeFalsy();
     expect(broken?.request?.readable).toBe(false);
+    const refused = await failing(() => Promise.resolve(new Response('', { status: 403 })));
+    expect(refused).toMatchObject({ code: 'invalid', request: { url, status: 403 } });
     const cutShort = new ReadableStream({ start: (body) => body.error(new TypeError('reset')) });
     const cut = await failing(() => Promise.resolve(new Response(cutShort)));
     expect(cut).toMatchObject({ code: 'network', request: { url, status: null, readable: true } });
+  });
+
+  it('knows a broken connection to a server that has sent playlists before', async () => {
+    vi.stubGlobal('fetch', cdnAllowingAnySiteWithoutCookies());
+    await fetchManifest('https://open-lists.test/master.m3u8');
+    vi.stubGlobal('fetch', () => Promise.reject(new TypeError('Failed to fetch')));
+    const readable = (url: string) =>
+      fetchManifest(url).catch((error: unknown) => (error as StreamError).request?.readable);
+    expect(await readable('https://open-lists.test/720p.m3u8')).toBe(true);
+    expect(await readable('https://other-lists.test/720p.m3u8')).toBe(false);
+    // It may let everyone read these, but not the pieces.
+    const pieces = segmentChunks(
+      { url: 'https://open-lists.test/1.ts', byteRange: null },
+      new AbortController().signal,
+    );
+    await expect(pieces.next()).rejects.toMatchObject({ request: { readable: false } });
   });
 
   it('tells a server that says nothing from one that cannot be reached', async () => {
