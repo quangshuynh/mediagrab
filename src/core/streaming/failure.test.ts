@@ -32,6 +32,11 @@ describe('failureOf', () => {
     expect(reason(answered(401))).toBe('refused');
   });
 
+  it('does not ask for access to a server that MediaGrab has just been reading', () => {
+    const broken = { url: address, status: null, readable: true };
+    expect(reason(broken, { access: false })).toBe('network');
+  });
+
   it('tells an address that has ended from one that never worked', () => {
     const until = (seconds: number) => `https://cdn.test/a.m3u8?expires=${seconds}&signature=x`;
     expect(reason(answered(403, until(now / 1000 - 60)))).toBe('expired');

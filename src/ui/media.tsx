@@ -17,8 +17,9 @@ import {
   formatSpeed,
 } from '../core/util/format';
 import { ext } from '../platform/browser';
+import { deliveryAccessPatterns, requestPatterns } from '../platform/permissions';
 import { CATEGORY_META } from './categories';
-import { cx, ProgressBar } from './components';
+import { Button, cx, ProgressBar } from './components';
 import { request } from './hooks';
 
 export function mediaName(record: MediaRecord): string {
@@ -346,6 +347,7 @@ export function JobStatus({ job, compact = false }: { job: DownloadJob; compact?
       </div>
     );
   }
+  if (job.missingAccess) return <MissingAccess job={job} server={job.missingAccess} />;
   if (job.state === 'failed' || job.state === 'cancelled') {
     return (
       <div className="mt-1 flex items-center gap-2 text-[12px]">
@@ -401,6 +403,24 @@ export function JobStatus({ job, compact = false }: { job: DownloadJob; compact?
           </span>
         ) : null}
       </div>
+    </div>
+  );
+}
+
+/** The browser asks the user, for which it closes the popup. The background does the rest. */
+function MissingAccess({ job, server }: { job: DownloadJob; server: string }) {
+  const patterns = deliveryAccessPatterns([{ url: server, pageUrl: job.media?.pageUrl ?? '' }]);
+  return (
+    <div className="mt-1 flex items-center gap-2 text-[12px]">
+      <span className="min-w-0 flex-1 text-danger">
+        {job.error} Once you allow access, the download starts again.
+      </span>
+      <Button
+        className="h-7 shrink-0 px-2.5 text-[12px]"
+        onClick={() => void requestPatterns(patterns).catch(() => false)}
+      >
+        Allow access
+      </Button>
     </div>
   );
 }

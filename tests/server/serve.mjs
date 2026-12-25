@@ -19,6 +19,9 @@
  *                                        a fixture file behind an arbitrary address, with Content-Type T
  *                                        and an attachment Content-Disposition named N, sent after MS
  *   /signed/<asset>.m3u8?token=T         a video service with signed addresses (see createSignedDelivery)
+ *   /site-only/<run>/<path>              playlists that any site may read, with pieces that only websites
+ *                                        may read, not extensions without access. Tests find their own
+ *                                        requests in the log by the name of the run
  *   /__log, /__reset                     request log for assertions, state reset
  *
  * Usage: node tests/server/serve.mjs [--port 4173] [--cdn-port 4174]
@@ -312,7 +315,13 @@ export function createFixtureServer({ name = 'site' } = {}) {
     request,
     response,
     absolute,
-    { cutAfterFraction = null, resumable = true, contentType = null, disposition = null } = {},
+    {
+      cutAfterFraction = null,
+      resumable = true,
+      contentType = null,
+      disposition = null,
+      allowedOrigin = '*',
+    } = {},
   ) {
     const stats = statSync(absolute);
     const size = stats.size;
@@ -337,7 +346,7 @@ export function createFixtureServer({ name = 'site' } = {}) {
             'Last-Modified': stats.mtime.toUTCString(),
           }
         : { 'Accept-Ranges': 'none' }),
-      'Access-Control-Allow-Origin': '*',
+      ...(allowedOrigin ? { 'Access-Control-Allow-Origin': allowedOrigin } : {}),
       'Cache-Control': 'no-cache',
       ...(range ? { 'Content-Range': `bytes ${start}-${end}/${size}` } : {}),
     });
@@ -434,6 +443,12 @@ export function createFixtureServer({ name = 'site' } = {}) {
     let pathname = url.pathname;
     let cutAfterFraction = null;
     let resumable = true;
+    let allowedOrigin = '*';
+    if (pathname.startsWith('/site-only/')) {
+      pathname = pathname.replace(/^\/site-only\/[^/]*/, '');
+      const { origin } = request.headers;
+      if (!pathname.endsWith('.m3u8')) allowedOrigin = origin?.startsWith('http') ? origin : null;
+    }
     if (pathname.startsWith('/flaky/')) {
       pathname = pathname.slice('/flaky'.length);
       const key = `${pathname}?${url.searchParams.get('key') ?? ''}`;
@@ -456,7 +471,7 @@ export function createFixtureServer({ name = 'site' } = {}) {
       response.end('Not found');
       return;
     }
-    sendFile(request, response, absolute, { cutAfterFraction, resumable });
+    sendFile(request, response, absolute, { cutAfterFraction, resumable, allowedOrigin });
   });
   return { server, log };
 }

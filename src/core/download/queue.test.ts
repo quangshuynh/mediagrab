@@ -20,6 +20,7 @@ function job(id: string, state: DownloadState, createdAt: number): DownloadJob {
     attempts: 0,
     maxAttempts: 3,
     error: null,
+    missingAccess: null,
     createdAt,
     startedAt: null,
     finishedAt: null,

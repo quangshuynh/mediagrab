@@ -191,6 +191,61 @@ test.describe('excluded sites', () => {
   });
 });
 
+test.describe('a stream whose pieces come from a server that MediaGrab may not read', () => {
+  test('is asked for once, and goes on by itself when the user allows it', async ({ mg }) => {
+    const run = `run-${Date.now()}-${test.info().workerIndex}`;
+    const folder = `${CDN}/site-only/${run}/media/hls/fmp4/`;
+    const page = await mg.openPage('/empty.html');
+    const tabId = await mg.tabId(page);
+    await mg.setInBrowser({ hostAccess: 'ON_CLICK' });
+    await page.bringToFront();
+    await page.addScriptTag({ url: '/assets/mini-player.js' });
+    await page.evaluate((url) => {
+      const video = document.createElement('video');
+      video.controls = true;
+      document.body.append(video);
+      const { MiniPlayer } = window as unknown as {
+        MiniPlayer: { playHls(video: HTMLVideoElement, url: string): Promise<void> };
+      };
+      void MiniPlayer.playHls(video, url);
+      // The server lets the player of the page read all of it.
+      return new Promise((playable) => video.addEventListener('canplay', playable));
+    }, `${folder}master.m3u8`);
+    await mg.triggerAction(page);
+    const popup = await openRecordingRequests(mg, `popup.html?tab=${tabId}`, POPUP_SIZE);
+    const stream = popup.getByRole('listitem').filter({ hasText: 'HLS' });
+    await stream.getByRole('button', { name: 'Download' }).click();
+
+    const allow = stream.getByRole('button', { name: 'Allow access' });
+    await expect(stream).toContainText('MediaGrab needs access to localhost to read this stream.');
+    await expect(stream.getByRole('button', { name: 'Retry' })).toHaveCount(0);
+    const pieces = async () => {
+      const response = await fetch(`${CDN}/__log`);
+      const log = (await response.json()) as Array<{ path: string; origin: string | null }>;
+      return log.filter(
+        ({ path, origin }) =>
+          path.startsWith(`/site-only/${run}/`) &&
+          !path.endsWith('.m3u8') &&
+          origin?.startsWith('chrome-extension://') === true,
+      );
+    };
+    // The first piece shows what is missing. Nothing else is asked for, also later on.
+    await popup.waitForTimeout(2500);
+    expect(await pieces()).toHaveLength(1);
+    expect((await mg.jobs()).map(({ state, attempts }) => [state, attempts])).toEqual([
+      ['failed', 1],
+    ]);
+    await allow.click();
+    await expectPendingRequest(popup, ['http://localhost/*']);
+
+    // A test cannot answer the browser's question, but it can allow it on the extensions page.
+    await mg.setInBrowser({ hostAccess: 'ON_ALL_SITES' });
+    const [job] = await mg.waitForJobs((jobs) => jobs.every(({ state }) => state === 'completed'));
+    expect(job?.finalPath).toMatch(/\.mp4$/);
+    await expect(allow).toHaveCount(0);
+  });
+});
+
 test.describe('an allowed player inside a page that is not allowed', () => {
   test('keeps the stream it found when the user opens MediaGrab on the page', async ({ mg }) => {
     const page = await mg.context.newPage();

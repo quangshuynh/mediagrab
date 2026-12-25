@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeBrowser } from 'wxt/testing/fake-browser';
 import { createJob } from '../core/download/state';
 import { DEFAULT_SETTINGS } from '../core/settings/settings';
+import type { FailedRequest } from '../core/streaming/failure';
 import { ext } from '../platform/browser';
 import { DownloadManager, START_TIMEOUT_MS, type DownloadDependencies } from './downloads';
 import type { StreamCoordinator } from './streams';
@@ -17,6 +18,8 @@ function createManager(overrides: Partial<DownloadDependencies> = {}) {
     onFailed: () => undefined,
     privateWindowOpen: () => Promise.resolve(true),
     latestAddress: (job) => job.url,
+    hasAccess: () => Promise.resolve(true),
+    online: () => true,
     ...overrides,
   });
 }
@@ -533,16 +536,8 @@ describe('DownloadManager stream files', () => {
       release: vi.fn(() => Promise.resolve()),
       isActive: () => Promise.resolve(true),
     };
-    const manager = new DownloadManager({
-      settings: () => DEFAULT_SETTINGS,
+    const manager = createManager({
       streams: streams as unknown as StreamCoordinator,
-      now: () => Date.now(),
-      recordHistory: () => Promise.resolve(),
-      recordInventory: () => Promise.resolve(),
-      notifyComplete: () => Promise.resolve(),
-      onFailed: () => undefined,
-      privateWindowOpen: () => Promise.resolve(true),
-      latestAddress: (job) => job.url,
       ...overrides,
     });
     const [job] = numbered(1, { kind: 'stream', maxAttempts: 3 });
@@ -597,6 +592,85 @@ describe('DownloadManager stream files', () => {
         stream: expect.objectContaining({ manifestUrl: latest }) as unknown,
       }),
     );
+  });
+
+  describe('that cannot be read', () => {
+    const PIECES = 'https://pieces.test';
+    const failed = (request: FailedRequest | null, code = 'network') => ({
+      target: 'background' as const,
+      type: 'stream/failed' as const,
+      jobId: 'job-1',
+      error: 'Could not load a segment.',
+      code,
+      request,
+    });
+    const unanswered = failed({ url: `${PIECES}/1.ts?token=x`, status: null });
+
+    /** MediaGrab may read the servers that `allow()` was called for. */
+    function setup() {
+      fakeDownloads();
+      const allowed = new Set<string>();
+      const { manager, streams } = streamManager({
+        hasAccess: (url) => Promise.resolve(allowed.has(new URL(url).origin)),
+      });
+      const allow = (origin: string) => {
+        allowed.add(origin);
+        return manager.accessChanged();
+      };
+      return { manager, streams, allow, job: () => manager.list()[0] };
+    }
+
+    it('asks for access to the server of its pieces, and goes on once it has it', async () => {
+      const { manager, streams, allow, job } = setup();
+      await settle();
+      await manager.onStreamEvent(unanswered);
+      expect(job()).toMatchObject({ state: 'failed', attempts: 1, missingAccess: PIECES });
+      expect(job()?.error).toBe('MediaGrab needs access to pieces.test to read this stream.');
+
+      await allow('https://another.test');
+      expect(job()?.state).toBe('failed');
+      await allow(PIECES);
+      await settle();
+      expect(job()).toMatchObject({ state: 'downloading', missingAccess: null, error: null });
+      expect(streams.start).toHaveBeenCalledTimes(2);
+    });
+
+    it('asks for access to a server that refuses who is not signed in', async () => {
+      const { manager, job } = setup();
+      await settle();
+      await manager.onStreamEvent(failed({ url: `${PIECES}/1.ts`, status: 403 }, 'invalid'));
+      expect(job()).toMatchObject({ state: 'failed', missingAccess: PIECES });
+      expect(job()?.error).toMatch(/refused the request \(HTTP 403\).*no access to this site/);
+    });
+
+    it('tries again by itself where access is not what is missing', async () => {
+      const { manager, allow, job } = setup();
+      await settle();
+      await manager.onStreamEvent(failed({ ...unanswered.request!, readable: true }));
+      expect(job()).toMatchObject({ state: 'queued', error: 'Could not load a segment.' });
+      await manager.action('job-1', 'cancel');
+      await manager.action('job-1', 'retry');
+      await allow(PIECES);
+      await settle();
+      await manager.onStreamEvent(unanswered);
+      expect(job()).toMatchObject({ state: 'queued', error: 'Could not load a segment.' });
+    });
+
+    it('leaves alone what the user has cancelled or started again meanwhile', async () => {
+      let answer: (access: boolean) => void = () => undefined;
+      fakeDownloads();
+      const { manager } = streamManager({
+        hasAccess: () => new Promise((resolve) => (answer = resolve)),
+      });
+      await settle();
+      const failing = manager.onStreamEvent(unanswered);
+      await manager.action('job-1', 'cancel');
+      await manager.action('job-1', 'retry');
+      await settle();
+      answer(false);
+      await failing;
+      expect(manager.list()[0]).toMatchObject({ state: 'downloading', error: null });
+    });
   });
 
   it('completes when every file of the stream is saved', async () => {

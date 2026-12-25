@@ -502,7 +502,7 @@ export class ExtensionSession {
 
   /** Changes what the user can set for the extension on the browser's own extensions page. */
   async setInBrowser(change: {
-    hostAccess?: 'ON_CLICK';
+    hostAccess?: 'ON_CLICK' | 'ON_ALL_SITES';
     incognitoAccess?: boolean;
   }): Promise<void> {
     const page = await this.extensionsPage();

@@ -232,6 +232,41 @@ describe('segmentChunks', () => {
     expect(ranges).toHaveLength(1);
   });
 
+  it('asks a server only once that has never answered: MediaGrab may have no access to it', async () => {
+    const fetch = vi.fn((_url: string, _init: RequestInit) =>
+      Promise.reject(new TypeError('Failed to fetch')),
+    );
+    vi.stubGlobal('fetch', fetch);
+    const url = 'https://members-only.test/1.ts';
+    await expect(finish(collect({ url }))).rejects.toMatchObject({
+      code: 'network',
+      request: { url, status: null, readable: false },
+    });
+    expect(fetch.mock.calls.map(([, { credentials }]) => credentials)).toEqual(['include', 'omit']);
+  });
+
+  it('knows a broken connection to a server that has answered before', async () => {
+    const answers = [() => Promise.resolve(new Response('one'))];
+    const fetch = vi.fn(
+      () => answers.shift()?.() ?? Promise.reject(new TypeError('Failed to fetch')),
+    );
+    vi.stubGlobal('fetch', fetch);
+    await finish(collect({ url: 'https://far-away.test/1.ts' }));
+    const url = 'https://far-away.test/2.ts';
+    await expect(finish(collect({ url }))).rejects.toMatchObject({
+      request: { url, status: null, readable: true },
+    });
+    // The first segment, and three attempts for the second, each with and without cookies.
+    expect(fetch).toHaveBeenCalledTimes(1 + 3 * 2);
+  });
+
+  it('asks again when a server that is busy answers so to the first request', async () => {
+    const answers = [new Response('', { status: 503 }), new Response('one')];
+    vi.stubGlobal('fetch', () => Promise.resolve(answers.shift()));
+    const bytes = await finish(collect({ url: 'https://busy.test/1.ts' }));
+    expect(String.fromCharCode(...bytes)).toBe('one');
+  });
+
   it('does not repeat a request the server refuses', async () => {
     const fetch = vi.fn(() => Promise.resolve(new Response('', { status: 403 })));
     vi.stubGlobal('fetch', fetch);
@@ -276,6 +311,10 @@ describe('fetchManifest', () => {
     const broken = await failing(() => Promise.reject(new TypeError('Failed to fetch')));
     expect(broken).toMatchObject({ code: 'network', request: { url, status: null } });
     expect(broken?.request?.timedOut).toBeFalsy();
+    expect(broken?.request?.readable).toBe(false);
+    const cutShort = new ReadableStream({ start: (body) => body.error(new TypeError('reset')) });
+    const cut = await failing(() => Promise.resolve(new Response(cutShort)));
+    expect(cut).toMatchObject({ code: 'network', request: { url, status: null, readable: true } });
   });
 
   it('tells a server that says nothing from one that cannot be reached', async () => {

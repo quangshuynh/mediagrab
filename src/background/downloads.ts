@@ -18,6 +18,7 @@ import { isExpired } from '../core/media/expiry';
 import type { DownloadAction } from '../core/messages';
 import type { OffscreenEvent } from '../core/offscreen-protocol';
 import type { Settings } from '../core/settings/settings';
+import { describeFailure, failureOf, lacksAccess } from '../core/streaming/failure';
 import { ext, lastErrorMessage, type Browser } from '../platform/browser';
 import { sessionGet, sessionSet } from '../platform/storage';
 import type { StreamCoordinator } from './streams';
@@ -51,9 +52,13 @@ export interface DownloadDependencies {
   privateWindowOpen: () => Promise<boolean>;
   /** The address under which a page has shown the job's media last. */
   latestAddress: (job: DownloadJob) => string;
+  /** Whether MediaGrab may read this address. */
+  hasAccess: (url: string) => Promise<boolean>;
+  online: () => boolean;
 }
 
 type StreamOutputs = Extract<OffscreenEvent, { type: 'stream/ready' }>['outputs'];
+type StreamFailed = Extract<OffscreenEvent, { type: 'stream/failed' }>;
 
 type DownloadDelta = Pick<
   Browser.downloads.DownloadDelta,
@@ -302,12 +307,39 @@ export class DownloadManager {
         await this.saveStreamOutputs(job, event.outputs);
         break;
       case 'stream/failed':
-        this.apply(job.id, {
-          type: 'fail',
-          error: event.error,
-          retryable: event.code === 'network' && this.deps.settings().downloads.maxRetries > 0,
-        });
+        await this.onStreamFailed(job, event);
         break;
+    }
+  }
+
+  /**
+   * A stream may come from several servers. That MediaGrab may not read one of
+   * them shows only when the pieces are fetched, and trying again does not help.
+   */
+  private async onStreamFailed({ id, url }: DownloadJob, failed: StreamFailed): Promise<void> {
+    const start = this.starts.get(id);
+    const failure = failureOf(failed, {
+      access: await this.deps.hasAccess(failed.request?.url ?? url),
+      online: this.deps.online(),
+      now: this.deps.now(),
+    });
+    if (!this.isCurrent(id, start)) return;
+    const { origin } = failure;
+    if (origin && lacksAccess(failure)) {
+      const error = describeFailure(failure, failed.error);
+      this.apply(id, { type: 'fail', error, retryable: false, missingAccess: origin });
+      return;
+    }
+    const retryable = failed.code === 'network' && this.deps.settings().downloads.maxRetries > 0;
+    this.apply(id, { type: 'fail', error: failed.error, retryable });
+  }
+
+  /** The user has allowed websites: the downloads that failed for want of access go on. */
+  async accessChanged(): Promise<void> {
+    for (const { id, missingAccess } of this.list().reverse()) {
+      if (missingAccess && (await this.deps.hasAccess(missingAccess))) {
+        await this.action(id, 'retry');
+      }
     }
   }
 

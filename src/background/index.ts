@@ -85,6 +85,8 @@ export function setupBackground(): void {
     onFailed: (job) => quickGrab.failed(job),
     privateWindowOpen: async () => (await ext.windows.getAll()).some((window) => window.incognito),
     latestAddress: (job) => latestAddress(job, store),
+    hasAccess: hasOriginAccess,
+    online: () => navigator.onLine,
   });
   const access = new GrantedAccess();
   const registration = new DetectorRegistration(() => settings);
@@ -333,6 +335,7 @@ export function setupBackground(): void {
     await access.refresh();
     stopDetectors(detection.applyRules());
     await analyzer.accessChanged();
+    await downloads.accessChanged();
     ports.allTabsChanged();
     await registration.sync();
   }

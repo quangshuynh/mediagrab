@@ -7,6 +7,8 @@ export interface FailedRequest {
   /** The status the server answered with; null when there was no answer to read. */
   status: number | null;
   timedOut?: boolean;
+  /** MediaGrab has just been reading from this server, so it may do so. */
+  readable?: boolean;
 }
 
 /** What went wrong, as the code that reads streams reports it. */
@@ -52,7 +54,10 @@ export function failureOf(failed: FailedAnalysis, context: FailureContext): Stre
   else if (request.status != null) {
     reason = reasonOfAnswer(request.status, request.url, context.now);
   } else if (request.timedOut) reason = 'timeout';
-  else reason = context.online && !context.access ? 'permission' : 'network';
+  else {
+    const isAllowed = context.access || request.readable === true;
+    reason = context.online && !isAllowed ? 'permission' : 'network';
+  }
   return {
     reason,
     status: request?.status ?? null,
@@ -63,14 +68,17 @@ export function failureOf(failed: FailedAnalysis, context: FailureContext): Stre
 }
 
 /**
- * The stream could not be read, and MediaGrab has no access to its server: with
- * access the answer may be another. A server that refuses may want the user's
- * sign-in, which the browser sends only to sites that an extension may read.
+ * MediaGrab has no access to the server that a request failed at: with access
+ * the answer may be another. A server that refuses may want the user's sign-in,
+ * which the browser sends only to sites that an extension may read.
  */
+export function lacksAccess({ access, reason }: StreamFailure): boolean {
+  return !access && (reason === 'permission' || reason === 'refused');
+}
+
+/** The stream could not be read for want of access to its server. */
 export function needsAccess(stream: StreamInfo | null | undefined): boolean {
-  const failure = stream?.state === 'failed' ? stream.failure : null;
-  if (!failure || failure.access) return false;
-  return failure.reason === 'permission' || failure.reason === 'refused';
+  return stream?.state === 'failed' && stream.failure != null && lacksAccess(stream.failure);
 }
 
 /** Nobody has read this stream, though it was tried, or tried with others of its server. */

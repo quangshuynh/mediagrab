@@ -30,7 +30,7 @@ function networkError(error: unknown, what: string, url: string): StreamError {
   return new StreamError(
     `Could not load ${what}. The server may block requests from extensions, or MediaGrab may need access to this site.`,
     'network',
-    { url, status: null },
+    { url, status: null, readable: readable.has(originKey(url)) },
   );
 }
 
@@ -45,6 +45,14 @@ function networkError(error: unknown, what: string, url: string): StreamError {
  * what it is: a broken connection.
  */
 const credentialsByOrigin = new Map<string, RequestCredentials>();
+
+/**
+ * Servers that have sent pieces of streams. The browser reports a server that
+ * MediaGrab may not read just like one that is out of reach: these can only be
+ * out of reach. Playlists do not count: a server may let everyone read those,
+ * but not the pieces.
+ */
+const readable = new Set<string>();
 
 function originKey(url: string): string {
   try {
@@ -107,6 +115,7 @@ class Connection {
           throw new StreamError(`The connection broke while loading ${this.what}.`, 'network', {
             url: this.url,
             status: null,
+            readable: true,
           });
         });
         if (done) return;
@@ -205,7 +214,8 @@ function bodyStart(response: Response, from: number): number {
  * Fetches a segment, or its byte range, piece by piece, so that it can be as
  * large as a whole film. When the connection breaks or falls silent, it goes
  * on where it stopped; it gives up only if several attempts in a row bring no
- * data. `onSize` receives the size of a whole file if the server states it.
+ * data, or if the server has never answered: it may be one that MediaGrab may
+ * not read. `onSize` receives the size of a whole file if the server states it.
  */
 export async function* segmentChunks(
   ref: SegmentRef,
@@ -227,6 +237,7 @@ export async function* segmentChunks(
       const response = await connection.open(
         from > 0 || ref.byteRange ? `bytes=${from}-${last}` : null,
       );
+      readable.add(originKey(ref.url));
       const current = response.headers.get('last-modified') ?? response.headers.get('etag');
       if (received > 0 && version && current && current !== version) {
         throw new StreamError('The file changed on the server during the download.', 'network');
@@ -253,7 +264,9 @@ export async function* segmentChunks(
       if (received === size) return; // It broke after the last byte.
       const failure = networkError(error, 'a segment', ref.url);
       failures = received > before ? 1 : failures + 1;
-      if (failure.code !== 'network' || failures >= SEGMENT_ATTEMPTS) throw failure;
+      const { status = null } = failure.request ?? {};
+      const mayAnswer = status != null || readable.has(originKey(ref.url));
+      if (failure.code !== 'network' || !mayAnswer || failures >= SEGMENT_ATTEMPTS) throw failure;
       await wait(500 * 2 ** (failures - 1), signal);
     } finally {
       connection.close();

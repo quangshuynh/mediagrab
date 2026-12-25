@@ -32,6 +32,20 @@ describe('JobStatus', () => {
     expect(html).not.toContain('aria-valuenow');
     expect(html).toContain('animate-pulse');
   });
+
+  it('offers what helps: access where that is missing, else another try', () => {
+    const buttons = (missingAccess?: string) => {
+      const failed = { type: 'fail' as const, error: 'It broke.', retryable: false };
+      const job = transition(queued, { ...failed, ...(missingAccess ? { missingAccess } : {}) }, 9);
+      const html = renderToStaticMarkup(<JobStatus job={job} />);
+      expect(html).toContain('It broke.');
+      return [...html.matchAll(/<button.*?>(?:<svg.*?<\/svg>)?(.*?)<\/button>/g)].map(
+        ([, label]) => label,
+      );
+    };
+    expect(buttons()).toEqual(['Retry']);
+    expect(buttons('https://pieces.test')).toEqual(['Allow access']);
+  });
 });
 
 const MB = 1024 * 1024;

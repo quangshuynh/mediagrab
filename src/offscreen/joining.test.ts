@@ -38,10 +38,10 @@ describe('joinSegments', () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it('writes segments in order whichever arrives first', async () => {
-    let answerFirst: (response: Response) => void = () => undefined;
+    let answerSecond: (response: Response) => void = () => undefined;
     const requested = serve({
-      a: () => new Promise<Response>((resolve) => (answerFirst = resolve)),
-      b: () => new Response('BB'),
+      a: () => new Response('A'),
+      b: () => new Promise<Response>((resolve) => (answerSecond = resolve)),
       c: () => new Response('CCC'),
     });
     const file = collector();
@@ -52,21 +52,32 @@ describe('joinSegments', () => {
     );
     await settle();
     expect(requested).toEqual(['a', 'b', 'c']);
-    expect(file.text()).toBe('');
-    answerFirst(new Response('A'));
+    expect(file.text()).toBe('A');
+    answerSecond(new Response('BB'));
     expect(await done).toEqual({ segmentStarts: [0, 1, 3], breaks: [1] });
     expect(file.text()).toBe('ABBCCC');
   });
 
+  it('asks for the first segment alone: a server that refuses it gets no more requests', async () => {
+    const requested = serve({});
+    const done = joinSegments(
+      ['a', 'b', 'c', 'd', 'e'].map((name) => segment(name)),
+      new AbortController().signal,
+      collector(),
+    );
+    await expect(done).rejects.toThrow('HTTP 404');
+    expect(requested).toEqual(['a']);
+  });
+
   it('fetches a few segments at a time', async () => {
     const names = Array.from({ length: 10 }, (_, index) => `s${index}`);
-    let answerFirst: (response: Response) => void = () => undefined;
+    let answerSecond: (response: Response) => void = () => undefined;
     const requested = serve(
       Object.fromEntries(
         names.map((name) => [
           name,
-          name === 's0'
-            ? () => new Promise<Response>((resolve) => (answerFirst = resolve))
+          name === 's1'
+            ? () => new Promise<Response>((resolve) => (answerSecond = resolve))
             : () => new Response(name.slice(1)),
         ]),
       ),
@@ -80,8 +91,9 @@ describe('joinSegments', () => {
       },
     );
     await settle();
-    expect(requested).toHaveLength(4);
-    answerFirst(new Response('0'));
+    // The first one is complete, and four are under way.
+    expect(requested).toEqual(names.slice(0, 5));
+    answerSecond(new Response('1'));
     await done;
     expect(file.text()).toBe('0123456789');
   });
@@ -89,9 +101,17 @@ describe('joinSegments', () => {
   it('does not collect large segments in memory before their turn', async () => {
     const MB = 1024 * 1024;
     let produced = 0;
-    let answerFirst: (response: Response) => void = () => undefined;
+    let endFirst: () => void = () => undefined;
     serve({
-      small: () => new Promise<Response>((resolve) => (answerFirst = resolve)),
+      small: () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new Uint8Array(1));
+              endFirst = () => controller.close();
+            },
+          }),
+        ),
       large: () =>
         new Response(
           new ReadableStream<Uint8Array>(
@@ -118,7 +138,7 @@ describe('joinSegments', () => {
     await settle();
     expect(produced * MB).toBeGreaterThan(0);
     expect(produced * MB).toBeLessThanOrEqual(READ_AHEAD_BYTES + 2 * MB);
-    answerFirst(new Response('x'));
+    endFirst();
     await done;
     expect(bytes).toBe(100 * MB + 1);
   });
@@ -143,6 +163,7 @@ describe('joinSegments', () => {
     const signals: AbortSignal[] = [];
     vi.stubGlobal('fetch', (url: string, init: RequestInit) => {
       if (init.signal) signals.push(init.signal);
+      if (url.endsWith('first')) return Promise.resolve(new Response('A'));
       return url.endsWith('missing')
         ? Promise.resolve(new Response('', { status: 404 }))
         : new Promise<Response>((_, reject) =>
@@ -152,11 +173,13 @@ describe('joinSegments', () => {
           );
     });
     await expect(
-      joinSegments([segment('missing'), segment('b'), segment('c')], new AbortController().signal, {
-        write: () => Promise.resolve(),
-      }),
+      joinSegments(
+        ['first', 'missing', 'b', 'c'].map((name) => segment(name)),
+        new AbortController().signal,
+        { write: () => Promise.resolve() },
+      ),
     ).rejects.toThrow('HTTP 404');
-    expect(signals.map((signal) => signal.aborted)).toEqual([true, true, true]);
+    expect(signals.map((signal) => signal.aborted)).toEqual([true, true, true, true]);
   });
 
   it('passes on a failure to write, such as a full disk', async () => {

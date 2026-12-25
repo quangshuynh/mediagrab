@@ -53,20 +53,23 @@ export async function joinSegments(
   const ahead: Array<ReadableStreamDefaultReader<Chunk>> = [];
   let requested = 0;
   let offset = 0;
+  const askUpTo = (count: number) => {
+    for (const next of refs.slice(requested, count)) {
+      const position = requested++;
+      ahead.push(readAhead(segmentChunks(next, fetching, (size) => sink.onSize?.(position, size))));
+    }
+  };
   try {
     for (const [index, ref] of refs.entries()) {
-      for (const next of refs.slice(requested, index + CONCURRENCY)) {
-        const position = requested++;
-        ahead.push(
-          readAhead(segmentChunks(next, fetching, (size) => sink.onSize?.(position, size))),
-        );
-      }
+      // The first one shows whether the server lets MediaGrab have them at all.
+      askUpTo(index === 0 ? 1 : index + CONCURRENCY);
       layout.segmentStarts.push(offset);
       if (ref.discontinuity) layout.breaks.push(offset);
       const reader = ahead.shift();
       for (;;) {
         const chunk = await reader?.read();
         if (!chunk || chunk.done) break;
+        askUpTo(index + CONCURRENCY);
         await sink.write(chunk.value);
         offset += chunk.value.byteLength;
         sink.onBytes?.(chunk.value.byteLength);

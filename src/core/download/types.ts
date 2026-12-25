@@ -77,6 +77,8 @@ export interface DownloadJob {
   attempts: number;
   maxAttempts: number;
   error: string | null;
+  /** The server that MediaGrab needs access to before this download can go on. */
+  missingAccess: string | null;
   createdAt: number;
   startedAt: number | null;
   finishedAt: number | null;
@@ -94,6 +96,6 @@ export type DownloadEvent =
   | { type: 'pause' }
   | { type: 'resume' }
   | { type: 'complete'; finalPath?: string | null; totalBytes?: number | null }
-  | { type: 'fail'; error: string; retryable: boolean }
+  | { type: 'fail'; error: string; retryable: boolean; missingAccess?: string }
   | { type: 'cancel' }
   | { type: 'retry' };

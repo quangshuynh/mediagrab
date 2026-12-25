@@ -154,6 +154,7 @@ export class StreamAssembler {
         jobId,
         error: failure.message,
         code: failure.code,
+        request: failure.request,
       };
     }
     job.running = false;
