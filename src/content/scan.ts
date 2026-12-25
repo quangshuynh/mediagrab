@@ -463,9 +463,11 @@ function scanMediaElement(
       if (!isMediaLink(url, facts.mime ?? null)) return [];
       return [item(url, 'lazy', { ...facts, ad: shared.ad ?? false })];
     }
-    // The player says more about it for as long as it is known to show it.
+    // The player says more about a stream for as long as it is known to show it. A file for other
+    // browsers is tied to no player, so it has the title from here.
     const { element: player = null, ad = false } = shared;
-    return [item(url, 'source', { ...facts, element: player, play, ad })];
+    const title = isPlaylist(url, facts.mime) ? null : (shared.title ?? null);
+    return [item(url, 'source', { ...facts, element: player, play, ad, title })];
   });
 
   const files = used.filter((url) => !isScripted(url));

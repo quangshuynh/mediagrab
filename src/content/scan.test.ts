@@ -154,11 +154,12 @@ describe('scanRoot', () => {
 
     it('plays the stream among them when a script feeds it, with the file for other browsers', () => {
       player('blob:https://site.test/1', STREAM + FILE);
-      // The title is that of the player, for as long as the stream is known to be its own.
+      // The stream has the title of the player, for as long as it is known to be its own. Nothing
+      // ties the file to a player: it needs the title itself, to be saved under that name.
       expect(found()).toEqual([
         ['1', 'video', 'Lesson 2', true],
         ['lesson-1.m3u8', 'source', null, true],
-        ['lesson-1.mp4', 'source', null, true],
+        ['lesson-1.mp4', 'source', 'Lesson 2', true],
       ]);
     });
 
