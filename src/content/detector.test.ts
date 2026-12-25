@@ -215,6 +215,19 @@ describe('detector', () => {
     expect(reportedUrls()).toEqual(['https://cdn.test/new.mp4', 'https://cdn.test/new.mp4']);
   });
 
+  it('tells of a player once, also when the browser notes the request for its file', async () => {
+    const url = 'https://cdn.test/talk.mp4';
+    addVideo(url);
+    startDetector();
+    await settle();
+    request(url);
+    await settle();
+    document.querySelector('video')?.dispatchEvent(new Event('loadedmetadata'));
+    request(url);
+    await settle();
+    expect(reported().map(({ source }) => source)).toEqual(['video', 'resource']);
+  });
+
   it('finds requests again that were made earlier when the user rescans', async () => {
     startDetector();
     await settle();

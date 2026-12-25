@@ -358,7 +358,11 @@ class Detector implements DetectorHandle {
     if (this.stopped) return;
     this.checkGone(performance.now());
     const requests = this.requests.splice(0).filter(({ at }) => at >= this.routeStartedAt);
-    this.add(requests.map(({ item }) => item));
+    // Remembered apart: the element that shows a file says more about it than its request.
+    this.add(
+      requests.map(({ item }) => item),
+      ({ url }) => `request:${url}`,
+    );
     this.notePlaylists();
     if (this.queue.length === 0 && this.gone.length === 0) return;
     // An image or a file may still be shown elsewhere on the page.
