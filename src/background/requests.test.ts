@@ -135,7 +135,11 @@ describe('startDownloads', () => {
     };
   });
 
-  const start = (tabId: number, files: string[], choice: { videoId?: string } = {}) =>
+  const start = (
+    tabId: number,
+    files: string[],
+    choice: { videoId?: string; saveAs?: boolean } = {},
+  ) =>
     startDownloads(
       files.map((file) => ({
         tabId,
@@ -145,7 +149,7 @@ describe('startDownloads', () => {
           ? { videoId: choice.videoId, audioId: null, subtitleId: null }
           : null,
       })),
-      false,
+      choice.saveAs ?? false,
       {
         store,
         settings: DEFAULT_SETTINGS,
@@ -153,6 +157,7 @@ describe('startDownloads', () => {
         newId: () => crypto.randomUUID(),
         language: 'en',
         read: (...stream) => read(...stream),
+        jobs: () => queued,
         enqueue: (jobs) => queued.push(...jobs),
       },
     );
@@ -217,6 +222,29 @@ describe('startDownloads', () => {
       );
     const { jobs } = await start(tab, ['a.test/clip.mp4', 'b.test/clip.mp4', STREAM]);
     expect(new Set(jobs.map((job) => job.filename)).size).toBe(3);
+  });
+
+  it('does not fetch the same thing twice at once', async () => {
+    const tab = await show(PAGE, [STREAM, 'https://cdn.test/a.mp4', 'https://cdn.test/b.mp4']);
+    await start(tab, ['a.mp4', STREAM]);
+    expect(queued).toHaveLength(2);
+    const again = await start(tab, ['a.mp4', 'b.mp4', STREAM]);
+    expect(again.jobs.map((job) => job.url)).toEqual(['https://cdn.test/b.mp4']);
+    expect(again.alreadyQueued).toHaveLength(2);
+    expect(again.errors).toEqual([]);
+    // Another quality is another file, and the user may want a second copy somewhere else.
+    await start(tab, [STREAM], { videoId: analysis.video[1]?.id ?? '' });
+    await start(tab, ['a.mp4'], { saveAs: true });
+    expect(queued).toHaveLength(5);
+  });
+
+  it('downloads again what has finished or failed', async () => {
+    const tab = await show(PAGE, ['https://cdn.test/a.mp4', 'https://cdn.test/b.mp4']);
+    await start(tab, ['a.mp4', 'b.mp4']);
+    queued = queued.map((job, index) => ({ ...job, state: index ? 'failed' : 'completed' }));
+    const { jobs, alreadyQueued } = await start(tab, ['a.mp4', 'b.mp4']);
+    expect(jobs).toHaveLength(2);
+    expect(alreadyQueued).toEqual([]);
   });
 
   it('knows the address that a page has shown the media under since', async () => {

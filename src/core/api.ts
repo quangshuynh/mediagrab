@@ -65,6 +65,8 @@ export type ScanResponse = { ok: true } | { ok: false; reason: ScanFailureReason
 
 export interface DownloadStartResponse {
   jobs: DownloadJob[];
+  /** Media that is being downloaded already, in the same quality: it is not added again. */
+  alreadyQueued: string[];
   errors: Array<{ mediaId: string; message: string }>;
 }
 

@@ -411,9 +411,18 @@ export async function startDownloads(
 }
 
 /** What became of a request for several downloads; `skipped` items were not asked for at all. */
-export function describeStart({ jobs, errors }: DownloadStartResponse, skipped = 0): string {
-  const added = `Added ${jobs.length} ${jobs.length === 1 ? 'download' : 'downloads'} to the queue.`;
+export function describeStart(
+  { jobs, alreadyQueued, errors }: DownloadStartResponse,
+  skipped = 0,
+): string {
+  const { length: already } = alreadyQueued;
   const failed = errors.length + skipped;
+  const added = [
+    ...(jobs.length > 0 || already === 0
+      ? [`Added ${jobs.length} ${jobs.length === 1 ? 'download' : 'downloads'} to the queue.`]
+      : []),
+    ...(already > 0 ? [`${already} ${already === 1 ? 'is' : 'are'} in the queue already.`] : []),
+  ].join(' ');
   if (failed === 0) return added;
   const [reason, ...others] = new Set(errors.map((error) => error.message));
   const why = !reason ? '' : others.length > 0 ? ` The first problem: ${reason}` : ` ${reason}`;

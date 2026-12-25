@@ -208,8 +208,9 @@ export function PopupApp() {
         [{ record, stream: options.stream ?? null }],
         options.saveAs ?? settings.downloads.saveAs,
       )
-        .then((response) => {
-          if (response.errors[0]) setNotice(response.errors[0].message);
+        .then(({ errors: [error], alreadyQueued }) => {
+          if (error) setNotice(error.message);
+          else if (alreadyQueued.length > 0) setNotice('This is already in the download queue.');
         })
         .catch((error: unknown) =>
           setNotice(error instanceof Error ? error.message : 'Download failed.'),

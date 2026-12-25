@@ -105,14 +105,30 @@ describe('describeStart', () => {
     messages.map((message, index) => ({ mediaId: `item-${index}`, message }));
 
   it('counts what was added', () => {
-    expect(describeStart({ jobs: [queued], errors: [] })).toBe('Added 1 download to the queue.');
+    expect(describeStart({ jobs: [queued], alreadyQueued: [], errors: [] })).toBe(
+      'Added 1 download to the queue.',
+    );
+  });
+
+  it('tells what was in the queue before', () => {
+    expect(describeStart({ jobs: [queued], alreadyQueued: ['a'], errors: [] })).toBe(
+      'Added 1 download to the queue. 1 is in the queue already.',
+    );
+    expect(describeStart({ jobs: [], alreadyQueued: ['a', 'b'], errors: [] })).toBe(
+      '2 are in the queue already.',
+    );
   });
 
   it('says why the rest could not be downloaded', () => {
     expect(
-      describeStart({ jobs: [queued, queued], errors: failed('No access.', 'No access.') }),
+      describeStart({
+        jobs: [queued, queued],
+        alreadyQueued: [],
+        errors: failed('No access.', 'No access.'),
+      }),
     ).toBe('Added 2 downloads to the queue. 2 could not be downloaded. No access.');
-    expect(describeStart({ jobs: [], errors: failed('No access.', 'It is live.') }, 1)).toBe(
+    const nothing = { jobs: [], alreadyQueued: [], errors: failed('No access.', 'It is live.') };
+    expect(describeStart(nothing, 1)).toBe(
       'Added 0 downloads to the queue. 3 could not be downloaded. The first problem: No access.',
     );
   });

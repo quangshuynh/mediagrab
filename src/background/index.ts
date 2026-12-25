@@ -186,6 +186,7 @@ export function setupBackground(): void {
           newId: () => crypto.randomUUID(),
           language: navigator.language,
           read: (tabId, mediaId) => analyzer.analyze(tabId, mediaId),
+          jobs: () => downloads.list(),
           enqueue: (jobs) => downloads.enqueue(jobs),
         });
       case 'download/action':

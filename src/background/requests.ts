@@ -7,7 +7,7 @@ import type {
 } from '../core/api';
 import { uniquePaths } from '../core/download/filename';
 import { buildDownloadPath, mediaInfoFromRecord } from '../core/download/history';
-import { createJob } from '../core/download/state';
+import { createJob, isTerminal } from '../core/download/state';
 import type { DownloadJob } from '../core/download/types';
 import { isWorthKeeping } from '../core/media/assets';
 import { canonicalKey, freshestUrl, playlistKey } from '../core/media/canonical';
@@ -168,27 +168,44 @@ export interface JobContext {
 export interface StartContext extends JobContext {
   /** Reads the manifest of a stream; the store holds the outcome afterwards. */
   read: (tabId: number, mediaId: string) => Promise<unknown>;
+  /** The queue, with what has finished. */
+  jobs: () => DownloadJob[];
   enqueue: (jobs: DownloadJob[]) => void;
+}
+
+/** Whether two jobs get the same file: the same media in the same quality. */
+function isSameDownload(a: DownloadJob, b: DownloadJob): boolean {
+  if (a.kind !== b.kind || a.media?.mediaId !== b.media?.mediaId) return false;
+  if (a.kind === 'direct') return canonicalKey(a.url) === canonicalKey(b.url);
+  return (['videoId', 'audioId', 'subtitleId'] as const).every(
+    (track) => a.stream?.[track] === b.stream?.[track],
+  );
 }
 
 /**
  * Queues downloads, or says for each why it cannot be downloaded. A stream
  * whose manifest has not been read, or could not be, is asked for first: the
- * user wants it now. Nothing else waits for that.
+ * user wants it now. Nothing else waits for that. What is on its way already
+ * is not fetched twice, unless the user picks a place for each file: that may
+ * be another one.
  */
 export async function startDownloads(
   items: DownloadItemRequest[],
   saveAs: boolean,
   context: StartContext,
 ): Promise<DownloadStartResponse> {
-  const response: DownloadStartResponse = { jobs: [], errors: [] };
+  const response: DownloadStartResponse = { jobs: [], alreadyQueued: [], errors: [] };
   const names = new Set<string>();
   const add = (ready: DownloadItemRequest[]) => {
     const jobs: DownloadJob[] = [];
+    const underway = saveAs ? [] : context.jobs().filter((job) => !isTerminal(job.state));
     for (const item of ready) {
+      const { mediaId } = item;
       const job = buildJob(item, saveAs, context);
-      if (typeof job === 'string') response.errors.push({ mediaId: item.mediaId, message: job });
-      else jobs.push(job);
+      if (typeof job === 'string') response.errors.push({ mediaId, message: job });
+      else if (underway.some((other) => isSameDownload(other, job))) {
+        response.alreadyQueued.push(mediaId);
+      } else jobs.push(job);
     }
     const paths = uniquePaths(
       jobs.map((job) => job.filename),
