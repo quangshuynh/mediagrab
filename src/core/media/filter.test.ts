@@ -417,9 +417,11 @@ describe('sortRecords', () => {
     const unknown = stream(600);
     const file = record({ domSources: ['video'], size: 900 });
     const linked = record({ domSources: ['link'], size: 9_000_000 });
-    const all = [linked, file, unknown, before, either, now, player];
+    // The page still names it for a player that has gone on.
+    const named = record({ domSources: ['source'], size: 800, playback: 'm2-0' });
+    const all = [linked, named, file, unknown, before, either, now, player];
     const sorted = sortAssets(groupAssets(all).assets, 'relevance', 'desc');
-    expect(primaries(sorted)).toEqual([now, either, file, before, unknown, linked]);
+    expect(primaries(sorted)).toEqual([now, either, file, before, unknown, linked, named]);
   });
 
   it('puts streams that cannot be had after those that can, and previews after both', () => {

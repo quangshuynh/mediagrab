@@ -2,7 +2,7 @@ import type { Settings } from '../settings/settings';
 import { isUnavailable } from '../streaming/failure';
 import { assetOf, durationOf, membersOf, type Asset, type AssetList } from './assets';
 import { isInterfaceSound, isPreviewClip, isScriptTrack } from './status';
-import { MEDIA_CATEGORIES, PLAYED_SOURCES, type MediaCategory, type MediaRecord } from './types';
+import { LOADED_SOURCES, MEDIA_CATEGORIES, type MediaCategory, type MediaRecord } from './types';
 
 export type CategoryFilter = 'all' | MediaCategory;
 export type SortKey =
@@ -191,9 +191,12 @@ function relevanceGroup(record: MediaRecord): number {
 }
 
 /** Whether the page plays it now, or may do so, rather than earlier or behind a link. */
-function isOnShow({ primary, player }: Asset): boolean {
-  if (primary.domSources.some((source) => PLAYED_SOURCES.has(source))) return true;
-  return primary.stream != null && (player != null || primary.shownBy?.by === null);
+function isOnShow({ primary, alternatives, player }: Asset): boolean {
+  if (primary.domSources.some((source) => LOADED_SOURCES.has(source))) return true;
+  const streams = [primary, ...alternatives].filter(({ stream }) => stream != null);
+  return (
+    streams.length > 0 && (player != null || streams.some(({ shownBy }) => shownBy?.by === null))
+  );
 }
 
 function compareRelevance(one: Asset, other: Asset): number {

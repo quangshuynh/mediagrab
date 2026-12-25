@@ -114,7 +114,7 @@ function schedule(callback: () => void): void {
 /** How many items may be reported already when one like this is added. */
 function limitOf({ player, source, url }: RawItem): number {
   const plays =
-    player != null || source === 'video' || source === 'audio' || PLAYLIST_PATTERN.test(url);
+    player != null || ['video', 'audio', 'source'].includes(source) || PLAYLIST_PATTERN.test(url);
   return plays ? MAX_ITEMS_PER_PAGE : MAX_MINOR_ITEMS_PER_PAGE;
 }
 
@@ -480,15 +480,17 @@ class Detector implements DetectorHandle {
    */
   private scan(element: Element, loadedAt: number | null = null): RawItem[] {
     const base = this.base();
-    const items = scanElement(element, base, this.ads);
     let since = this.changedAt.get(element) ?? null;
+    let content: Content | null = null;
     if (isMediaElement(element)) {
       const key = elementKeyOf(element);
       this.mediaElements.set(key, element);
       const at = loadedAt ?? since;
-      since = this.playback.noteElement(key, { ...playingOf(element, base), at }).startedAt;
+      content = this.playback.noteElement(key, { ...playingOf(element, base), at });
+      since = content.startedAt;
       this.playback.noteLoaded(key, isLoaded(element), performance.now());
     }
+    const items = scanElement(element, base, this.ads, content);
     const inherited = this.isTop && (since ?? this.startedAtRoute) < this.routeStartedAt;
     for (const found of items) {
       found.inherited = inherited;

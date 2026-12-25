@@ -428,6 +428,60 @@ describe('players and their streams', () => {
     ]);
   });
 
+  describe('whose page still names the video before', () => {
+    const FILE = 'https://cdn.test/lesson-1.mp4';
+    const STREAM = 'https://cdn.test/lesson-1/master.m3u8';
+    const NEXT = 'https://cdn.test/lesson-2/master.m3u8';
+    const played = () =>
+      reported().map((item) => [item.url.replace(/^.*\.test\//, ''), item.source, item.play]);
+    /** A script gives the element something else to play. Its sources stay in the markup. */
+    const give = (url: string) => {
+      const video = document.querySelector('video')!;
+      video.setAttribute('src', url);
+      video.dispatchEvent(new Event('loadstart'));
+    };
+
+    it('plays only the file that a script has given it', async () => {
+      document.body.innerHTML = `<video controls><source src="${FILE}"></video>`;
+      startDetector();
+      await settle();
+      expect(played()).toEqual([['lesson-1.mp4', 'video', 1]]);
+      sent = [];
+      give('https://cdn.test/lesson-2.mp4');
+      await settle();
+      expect(played()).toEqual([['lesson-2.mp4', 'video', 2]]);
+      // Nor is the video before one of the next page.
+      sent = [];
+      changeRoute('/lesson-3');
+      give('https://cdn.test/lesson-3.mp4');
+      await settle();
+      expect(played()).toEqual([['lesson-3.mp4', 'video', 3]]);
+    });
+
+    it('is tied to the stream that the page names, and then to the next one', async () => {
+      document.body.innerHTML = `<video controls title="Lesson 1"><source src="${STREAM}"></video>`;
+      startDetector();
+      await settle();
+      // The browser was to play it, until the page's player takes over.
+      give('blob:https://site.test/one');
+      request(STREAM);
+      await settle();
+      const tied = reported().filter((item) => item.play === 1);
+      expect(new Set(tied.map((item) => item.element)).size).toBe(1);
+      expect(played()).toContainEqual(['one', 'video', 1]);
+      expect(played()).toContainEqual(['lesson-1/master.m3u8', 'source', 1]);
+      sent = [];
+      document.querySelector('video')!.title = 'Lesson 2';
+      give('blob:https://site.test/two');
+      request(NEXT);
+      await settle();
+      expect(played()).toEqual([
+        ['two', 'video', 2],
+        ['lesson-2/master.m3u8', 'resource', 2],
+      ]);
+    });
+  });
+
   it('reports one playlist under its latest address, however often it is loaded', async () => {
     startDetector();
     await settle();

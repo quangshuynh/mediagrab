@@ -1,3 +1,4 @@
+import { isUnavailable } from '../streaming/failure';
 import { canonicalKey } from './canonical';
 import { isDownloadable, isInterfaceSound, isShowing } from './status';
 import { PLAYED_SOURCES, type MediaRecord } from './types';
@@ -76,29 +77,57 @@ const isPlayed = (record: MediaRecord): boolean =>
 /** Formats that nearly every device and program plays. */
 const UNIVERSAL_FORMATS = new Set(['mp4', 'm4v', 'm4a', 'mp3']);
 
-/** Of several formats of the same video or sound, the one that serves most people comes first. */
+/**
+ * Of several formats of the same video or sound, the one that serves most people
+ * comes first. A stream that a player shows comes before the files that the page
+ * names for other browsers: nothing but the page says that these are the same.
+ */
 function byPreference<R extends MediaRecord>(records: R[]): R[] {
-  const rank = (record: R) =>
-    record.capability !== 'direct' ? 2 : UNIVERSAL_FORMATS.has(record.container ?? '') ? 0 : 1;
+  const rank = ({ capability, stream, shownBy, container }: R) => {
+    if (capability === 'direct') return UNIVERSAL_FORMATS.has(container ?? '') ? 1 : 2;
+    return capability === 'stream' && shownBy?.by && !isUnavailable(stream) ? 0 : 3;
+  };
   const [first] = [...records].sort(
     (a, b) => rank(a) - rank(b) || (b.height ?? 0) - (a.height ?? 0),
   );
   return first ? [first, ...records.filter((record) => record !== first)] : [];
 }
 
-/** Lists the records that stand for themselves, each with other formats of the same thing. */
-function groupFormats<R extends MediaRecord>(records: readonly R[]): R[][] {
-  const groups: R[][] = [];
-  const byPlayback = new Map<string, R[]>();
+/** What a record is a format of; null when it stands for itself. */
+type FormatOf<R> = (record: R) => string | null;
+
+/**
+ * Tells which records are formats of the same video or sound: those that one
+ * element chooses from, named by what it plays. Pages also name one file for
+ * several videos, such as a clip that says that the browser is too old. Where
+ * two elements have files of their own beside it, it is not known to be a
+ * format of any.
+ */
+function formatsOf<R extends MediaRecord>(records: readonly R[]): FormatOf<R> {
+  const files = new Map<string, Set<R>>();
+  const playbacks = new Map<R, string[]>();
   for (const record of records) {
-    if (record.partOf || record.category === 'subtitle') continue;
-    const playbacks = isPlayed(record) ? playbacksOf(record) : [];
-    let group = playbacks.map((one) => byPlayback.get(one)).find((one) => one != null);
-    if (group) group.push(record);
-    else groups.push((group = [record]));
-    for (const one of playbacks) if (!byPlayback.has(one)) byPlayback.set(one, group);
+    if (record.partOf || record.category === 'subtitle' || !isPlayed(record)) continue;
+    const own = playbacksOf(record);
+    playbacks.set(record, own);
+    for (const playback of own) {
+      const others = files.get(playback);
+      if (others) others.add(record);
+      else files.set(playback, new Set([record]));
+    }
   }
-  return groups;
+  const filesOf = (playback: string) => files.get(playback) ?? new Set<R>();
+  return (record) => {
+    const byNumber = (playbacks.get(record) ?? []).sort(
+      (a, b) => filesOf(b).size - filesOf(a).size || (a < b ? -1 : 1),
+    );
+    const [most, ...rest] = byNumber;
+    const isShared = rest.some((playback, index) => {
+      const larger = filesOf(byNumber[index] ?? '');
+      return [...filesOf(playback)].some((file) => !larger.has(file));
+    });
+    return most == null || isShared ? null : most;
+  };
 }
 
 export function groupAssets<R extends MediaRecord>(records: readonly R[]): AssetList<R> {
@@ -106,16 +135,31 @@ export function groupAssets<R extends MediaRecord>(records: readonly R[]): Asset
   const unassigned: R[] = [];
   const byId = new Map(records.map((record) => [record.id, record]));
   const nested = new Set<string>();
-  for (const group of groupFormats(records)) {
+  const formatOf = formatsOf(records);
+  const groups: R[][] = [];
+  const byFormat = new Map<string, R[]>();
+  for (const record of records) {
+    if (record.partOf || record.category === 'subtitle') continue;
+    const format = formatOf(record);
+    const group = format == null ? undefined : byFormat.get(format);
+    if (group) {
+      group.push(record);
+      continue;
+    }
+    const own = [record];
+    groups.push(own);
+    if (format != null) byFormat.set(format, own);
+  }
+  for (const group of groups) {
     const [primary, ...alternatives] = byPreference(group);
     if (primary) assets.set(primary.id, { ...assetOf(primary), alternatives });
   }
 
   // The player of a stream, while it still shows that stream.
   for (const asset of assets.values()) {
-    const link = asset.primary.stream ? asset.primary.shownBy : null;
-    const player = link?.by ? byId.get(link.players[0] ?? '') : undefined;
-    if (!player || nested.has(player.id) || !isShowing(player, asset.primary)) continue;
+    const stream = [asset.primary, ...asset.alternatives].find((record) => record.shownBy?.by);
+    const player = byId.get(stream?.shownBy?.players[0] ?? '');
+    if (!stream || !player || nested.has(player.id) || !isShowing(player, stream)) continue;
     asset.player = player;
     nested.add(player.id);
   }
@@ -129,7 +173,7 @@ export function groupAssets<R extends MediaRecord>(records: readonly R[]): Asset
       [asset.primary, ...asset.alternatives].map((record) => [record.id, asset] as const),
     ),
   );
-  const files = entries.filter((asset) => isPlayed(asset.primary));
+  const files = entries.filter((asset) => formatOf(asset.primary) != null);
   for (const asset of [...files, ...entries]) {
     const { primary, alternatives } = asset;
     const link = primary.stream ? primary.shownBy : null;

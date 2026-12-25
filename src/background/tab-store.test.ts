@@ -474,6 +474,32 @@ describe('TabStore players', () => {
   });
 });
 
+describe('TabStore players that are fed by a script', () => {
+  it('stay beside the stream that their page names for them', () => {
+    const { store } = createStore();
+    store.startPage(1, page(1));
+    const player = classified('blob:https://site1.test/one', {
+      domSource: 'video',
+      elementKey: 'm1',
+      play: 1,
+      title: 'Lesson 1',
+      player: { started: true, encrypted: false, mediaSource: true, audio: false },
+    });
+    const named = classified('https://cdn.test/lesson-1/master.m3u8', {
+      domSource: 'source',
+      elementKey: 'm1',
+      play: 1,
+    });
+    // The two are not always reported together.
+    store.ingest(1, [player, named], 0);
+    store.ingest(1, [named], 0);
+    const [first, second] = store.records(1);
+    expect(store.records(1)).toHaveLength(2);
+    expect(second).toMatchObject({ title: 'Lesson 1', shownBy: { by: 'page' } });
+    expect(second?.shownBy?.players).toEqual([first?.id]);
+  });
+});
+
 describe('TabStore embedded players', () => {
   const address = 'https://player.video.test/embed/1';
   /** What the page around a player knows about it. */

@@ -17,6 +17,7 @@ export type DetectionMethod = 'dom' | 'network' | 'resource-timing';
 export const DOM_SOURCES = [
   'video',
   'audio',
+  /** Named for a media element, in which a script plays it. */
   'source',
   'img',
   'picture',
@@ -29,8 +30,10 @@ export const DOM_SOURCES = [
   'iframe',
 ] as const;
 export type DomSource = (typeof DOM_SOURCES)[number];
-/** Elements that play what they were found with. */
-export const PLAYED_SOURCES: ReadonlySet<DomSource> = new Set(['video', 'audio', 'source']);
+/** Media elements that load what they were found with themselves. */
+export const LOADED_SOURCES: ReadonlySet<DomSource> = new Set(['video', 'audio']);
+/** The same, and those in which a script plays it. */
+export const PLAYED_SOURCES: ReadonlySet<DomSource> = new Set([...LOADED_SOURCES, 'source']);
 
 export type StreamProtocol = 'hls' | 'dash';
 

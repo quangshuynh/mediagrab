@@ -25,7 +25,7 @@ import {
   type ProviderInfo,
 } from './providers';
 import {
-  PLAYED_SOURCES,
+  LOADED_SOURCES,
   type Capability,
   type DetectionMethod,
   type DomSource,
@@ -174,6 +174,7 @@ export function unsupported(code: UnsupportedInfo['code']): UnsupportedInfo {
 const ELEMENT_CATEGORY: Partial<Record<DomSource, MediaCategory>> = {
   video: 'video',
   audio: 'audio',
+  source: 'video',
   img: 'image',
   picture: 'image',
   lazy: 'image',
@@ -215,7 +216,7 @@ function classifyOfficial(
   documentTitle: string | null,
 ): ClassificationResult {
   const { domSource, elementKey } = candidate;
-  if (elementKey && domSource && PLAYED_SOURCES.has(domSource)) {
+  if (elementKey && domSource && LOADED_SOURCES.has(domSource)) {
     const audio = domSource === 'audio';
     const player = { started: true, encrypted: false, mediaSource: false, audio };
     const shown = { ...candidate, url: documentUrl, variants: [], player };

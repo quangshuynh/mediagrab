@@ -1,11 +1,16 @@
-import { identifiersIn } from '../core/media/canonical';
-import { extensionFromUrl, lookupExtension } from '../core/media/formats';
+import { canonicalKey, identifiersIn } from '../core/media/canonical';
+import {
+  extensionFromUrl,
+  lookupExtension,
+  lookupMime,
+  normalizeMime,
+} from '../core/media/formats';
 import { providerFromEmbedUrl } from '../core/media/providers';
 import type { RawItem } from '../core/messages';
 import { MAX_DATA_URL_LENGTH, MAX_PIXEL_SIZE, MAX_URL_LENGTH } from '../core/limits';
 import { classifyScheme, toAbsoluteUrl } from '../core/security/url';
 import { cleanText } from '../core/util/text';
-import type { Playing } from './playback';
+import { PlaybackLog, type Content, type Playing } from './playback';
 
 /**
  * DOM media scanning. Reads only publicly exposed media references
@@ -274,36 +279,80 @@ function showsCall(media: HTMLMediaElement): boolean {
   return typeof MediaStream === 'function' && media.srcObject instanceof MediaStream;
 }
 
-/** The addresses a media element plays from, or can choose from, and what the page says of each. */
-function sourcesOf(
-  element: Element,
-  base: string,
-): { urls: string[]; declared: Map<string, Partial<RawItem>> } {
+/** What a media element was given to play. */
+interface Sources {
+  /** What it has loaded, or chooses from. */
+  used: string[];
+  /** What the page names for it besides. */
+  offered: string[];
+  /** What the page says of a file. */
+  factsOf: (url: string) => Partial<RawItem>;
+  /** Whether it has loaded this one of them. */
+  isLoaded: (url: string) => boolean;
+}
+
+/** Blobs and objects are filled by a script: they do not say what is played. */
+const isScripted = (url: string) => /^(?:blob|object):/.test(url);
+
+/**
+ * What a media element plays, and what its page names for it besides. What it
+ * is given comes before its `<source>` elements, which browsers ignore then:
+ * these may still name the video before.
+ */
+function sourcesOf(element: Element, base: string): Sources {
   const media = element as HTMLMediaElement;
   const declared = new Map<string, Partial<RawItem>>();
-  const urls: string[] = [];
-  const addSources = (attribute: 'src' | 'data-src') => {
-    for (const source of sourceElementsIn(element)) {
-      const url = resolve(source.getAttribute(attribute), base, true);
-      if (!url) continue;
+  const addressesIn = (addressOf: (source: Element) => string | null) =>
+    sourceElementsIn(element).flatMap((source) => {
+      const url = addressOf(source);
+      if (!url || declared.has(url)) return [];
       declared.set(url, {
         mime: mimeOf(source.getAttribute('type')),
         width: dimension(Number(source.getAttribute('data-width'))),
         height: dimension(Number(source.getAttribute('data-height'))),
       });
-      urls.push(url);
-    }
+      return [url];
+    });
+  /** Pages that load a video only once it is in sight name its files here until then. */
+  const laterIn = (one: Element) => {
+    const url = resolve(laterAddress(one), base, true);
+    // Other attributes than this one also hold names and numbers.
+    const isAddress =
+      one.hasAttribute('data-src') || (url && isMediaLink(url, one.getAttribute('type')));
+    return isAddress ? url : null;
   };
-  addSources('src');
-  const current = resolve(
-    media.currentSrc || element.getAttribute('src') || element.getAttribute('data-src'),
-    base,
-    true,
+  const own = laterIn(element);
+  const named = addressesIn((source) => resolve(source.getAttribute('src'), base, true));
+  const later = [...new Set([...(own ? [own] : []), ...addressesIn(laterIn)])];
+
+  const given = media.srcObject
+    ? sourceObjectKey(media.srcObject)
+    : resolve(media.currentSrc || element.getAttribute('src'), base, true);
+  const isLoaded = (url: string) =>
+    given != null && (url === given || canonicalKey(url) === canonicalKey(given));
+  const used =
+    given == null
+      ? named.length > 0
+        ? named
+        : later
+      : ([named, later].find((urls) => urls.some(isLoaded)) ?? [given]);
+  return {
+    used,
+    offered: [...named, ...later].filter(
+      (url) => !used.includes(url) && !isLoaded(url) && !isScripted(url),
+    ),
+    factsOf: (url) => declared.get(url) ?? {},
+    isLoaded,
+  };
+}
+
+/** The address that a page keeps in an element for later. */
+function laterAddress(element: Element): string | null {
+  return (
+    element.getAttribute('data-src') ??
+    element.getAttribute('data-lazy-src') ??
+    element.getAttribute('data-original')
   );
-  if (current && !urls.includes(current)) urls.unshift(current);
-  // Pages that load a video only once it is in sight name its files here until then.
-  if (urls.length === 0 && !media.srcObject) addSources('data-src');
-  return { urls, declared };
 }
 
 /** The `<source>` elements that belong to a media element or a picture. */
@@ -342,19 +391,27 @@ function surroundings(element: Element): Element[] {
 
 /** What a media element plays, and which identifiers its page puts around it. */
 export function playingOf(element: HTMLMediaElement, base: string): Omit<Playing, 'at'> {
-  if (showsCall(element)) return { addresses: [], mediaSource: false, identifiers: [] };
-  const { urls } = sourcesOf(element, base);
-  const source = element.srcObject as object | null;
+  if (showsCall(element)) {
+    return { addresses: [], offered: [], mediaSource: false, identifiers: [] };
+  }
+  const { used, offered, factsOf } = sourcesOf(element, base);
   const identifiers = surroundings(element).flatMap((around) =>
     Array.from(around.attributes).flatMap(({ value }) =>
       identifiersIn(value.slice(0, MAX_ATTRIBUTE_LENGTH)),
     ),
   );
   return {
-    addresses: urls.length === 0 && source ? [sourceObjectKey(source)] : urls,
-    mediaSource: urls.length === 0 ? source != null : urls.every((url) => url.startsWith('blob:')),
+    addresses: used,
+    offered: offered.map((url) => ({ url, playlist: isPlaylist(url, factsOf(url).mime) })),
+    mediaSource: used.length > 0 && used.every(isScripted),
     identifiers: [...new Set(identifiers)],
   };
+}
+
+function isPlaylist(url: string, type: string | null | undefined): boolean {
+  const { mime } = normalizeMime(type ?? null);
+  const info = mime ? lookupMime(mime) : lookupExtension(extensionFromUrl(url) ?? '');
+  return info?.category === 'stream';
 }
 
 /** Whether it has all of its video or sound. Streams rarely begin at zero to the millisecond. */
@@ -369,11 +426,16 @@ function playsAsPreview(media: HTMLMediaElement): boolean {
   return media.loop || media.closest('a[href]') != null;
 }
 
-function scanMediaElement(element: Element, base: string, ads: AdContainerCache): RawItem[] {
+function scanMediaElement(
+  element: Element,
+  base: string,
+  ads: AdContainerCache,
+  content: Content | null,
+): RawItem[] {
   const kind = element.localName === 'audio' ? 'audio' : 'video';
   const media = element as HTMLMediaElement;
   if (showsCall(media)) return [];
-  const { urls, declared } = sourcesOf(element, base);
+  const { used, offered, factsOf, isLoaded } = sourcesOf(element, base);
 
   const rawDuration = typeof media.duration === 'number' ? media.duration : Number.NaN;
   const video = kind === 'video' ? (element as HTMLVideoElement) : null;
@@ -387,24 +449,40 @@ function scanMediaElement(element: Element, base: string, ads: AdContainerCache)
     element: elementKeyOf(element),
     preview: playsAsPreview(media),
   };
-  const files = urls.filter((url) => !url.startsWith('blob:'));
+  const { play, addresses, leftover } =
+    content ?? new PlaybackLog().noteElement('', { ...playingOf(media, base), at: null });
+  shared.play = play;
+  const others = offered.flatMap((url): RawItem[] => {
+    const facts = factsOf(url);
+    if (leftover.includes(url)) return [];
+    if (!addresses.includes(url)) {
+      // The page says nothing about it, not even whether it is the same video.
+      if (!isMediaLink(url, facts.mime ?? null)) return [];
+      return [item(url, 'lazy', { ...facts, ad: shared.ad ?? false })];
+    }
+    // The player says more about it for as long as it is known to show it.
+    const { element: player = null, ad = false } = shared;
+    return [item(url, 'source', { ...facts, element: player, play, ad })];
+  });
+
+  const files = used.filter((url) => !isScripted(url));
   if (files.length > 0) {
-    const loaded = resolve(media.currentSrc || element.getAttribute('src'), base, true);
     const formatOf = (url: string) =>
-      declared.get(url)?.mime?.split(';')[0] ?? extensionFromUrl(url) ?? url;
+      factsOf(url).mime?.split(';')[0] ?? extensionFromUrl(url) ?? url;
     // Sources in different formats show the same picture. Several in one format are
     // qualities, and each has a size of its own.
     const isSamePicture =
-      files.some((url) => url === loaded) && new Set(files.map(formatOf)).size === files.length;
-    return files.map((url) => {
-      const own = declared.get(url);
-      const isKnown = picture.width != null && (url === loaded || (isSamePicture && !own?.width));
-      return item(url, kind, { ...shared, ...own, ...(isKnown ? picture : {}) });
+      files.some(isLoaded) && new Set(files.map(formatOf)).size === files.length;
+    const played = files.map((url) => {
+      const facts = factsOf(url);
+      const isKnown = picture.width != null && (isLoaded(url) || (isSamePicture && !facts.width));
+      return item(url, kind, { ...shared, ...facts, ...(isKnown ? picture : {}) });
     });
+    return [...played, ...others];
   }
   // No file address: a Media Source player, or one that has not loaded anything yet.
-  const blobUrl = urls[0] ?? null;
-  const mediaSource = blobUrl != null || media.srcObject != null;
+  const blobUrl = used.find((url) => url.startsWith('blob:')) ?? null;
+  const mediaSource = used.length > 0;
   if (!mediaSource && !isVisiblePlayer(element, media)) return [];
   const documentUrl = resolve(element.ownerDocument.URL, base);
   const url = blobUrl ?? documentUrl;
@@ -420,6 +498,7 @@ function scanMediaElement(element: Element, base: string, ads: AdContainerCache)
         audio: kind === 'audio',
       },
     }),
+    ...others,
   ];
 }
 
@@ -480,9 +559,7 @@ function scanImage(element: Element, base: string, ads: AdContainerCache): RawIt
   const picture = element.parentElement?.localName === 'picture' ? element.parentElement : null;
   const offers = [element, ...(picture ? sourceElementsIn(picture) : [])];
   const lazy =
-    element.getAttribute('data-src') ??
-    element.getAttribute('data-lazy-src') ??
-    element.getAttribute('data-original') ??
+    laterAddress(element) ??
     offers.flatMap((offer) => parseSrcset(offer.getAttribute('data-srcset') ?? '', base))[0]?.url;
   if (lazy && (!url || isPlaceholder(url))) {
     url = resolve(lazy, base);
@@ -613,29 +690,30 @@ function scanEmbed(element: Element, base: string, ads: AdContainerCache): RawIt
 }
 
 function scanLazy(element: Element, base: string, ads: AdContainerCache): RawItem[] {
-  // What the sources of a picture offer is reported with its image.
-  const picture = element.localName === 'source' ? element.closest('picture') : null;
-  if (picture?.querySelector('img')) return [];
-  const raw =
-    element.getAttribute('data-src') ??
-    element.getAttribute('data-lazy-src') ??
-    element.getAttribute('data-original');
+  // What the sources of a player or a picture offer is reported with it.
+  const parent = element.localName === 'source' ? element.parentElement : null;
+  if (parent && isMediaElement(parent)) return [];
+  if (parent?.localName === 'picture' && parent.querySelector('img')) return [];
   const variants = parseSrcset(element.getAttribute('data-srcset') ?? '', base);
-  const url = resolve(raw, base) ?? variants[0]?.url ?? null;
+  const url = resolve(laterAddress(element), base) ?? variants[0]?.url ?? null;
   if (!url || !isMediaLink(url, null)) return [];
   return [item(url, 'lazy', { variants, ad: ads.isInAdContainer(element) })];
 }
 
-/** Scans one element (not its descendants). */
+/**
+ * Scans one element (not its descendants). `content` is what a media element
+ * plays, as noted before; without it the element counts as new to the page.
+ */
 export function scanElement(
   element: Element,
   base: string,
   ads = new AdContainerCache(),
+  content: Content | null = null,
 ): RawItem[] {
   switch (element.localName) {
     case 'video':
     case 'audio':
-      return scanMediaElement(element, base, ads);
+      return scanMediaElement(element, base, ads, content);
     case 'iframe':
       return scanFrame(element, base, ads);
     case 'img':

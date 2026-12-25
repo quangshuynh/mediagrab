@@ -21,7 +21,7 @@ import {
   recordId,
 } from '../core/media/records';
 import {
-  PLAYED_SOURCES,
+  LOADED_SOURCES,
   type MediaCategory,
   type MediaRecord,
   type PageMeta,
@@ -234,7 +234,7 @@ function isPlayedFile(record: MediaRecord): boolean {
     !record.likelyAd &&
     record.capability === 'direct' &&
     (record.category === 'video' || record.category === 'audio') &&
-    record.domSources.some((source) => PLAYED_SOURCES.has(source))
+    record.domSources.some((source) => LOADED_SOURCES.has(source))
   );
 }
 
@@ -630,7 +630,7 @@ export class TabStore {
         noteRejected(tab, 'tracking-pixel');
         continue;
       }
-      if (!item.player && item.elementKey && item.domSource && PLAYED_SOURCES.has(item.domSource)) {
+      if (!item.player && item.elementKey && item.domSource && LOADED_SOURCES.has(item.domSource)) {
         // The element now has a media file of its own: it is no longer just a player.
         const player = playerKey(item.frameUrl, item.elementKey);
         delete tab.records[recordId(tabId, player)];
@@ -928,7 +928,7 @@ export class TabStore {
     const byScript =
       records.some((record) => record.stream) && records.some((r) => r.player?.mediaSource);
     const byBrowser = records.some(
-      (r) => r.stream && r.domSources.some((s) => PLAYED_SOURCES.has(s)),
+      (r) => r.stream && r.domSources.some((s) => LOADED_SOURCES.has(s)),
     );
     const known = (tab.pieces ??= []);
     if (!byScript && !byBrowser && known.length === 0) return 0;

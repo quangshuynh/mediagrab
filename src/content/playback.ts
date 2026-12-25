@@ -24,7 +24,12 @@ export interface Content {
   /** When it was seen to have all of its video. */
   loadedAt: number | null;
   mediaSource: boolean;
+  /** Its own address, or all that the page names for the same video. */
   addresses: string[];
+  /** What the page named besides when this began. */
+  offered: string[];
+  /** Those of them that it had named already for what the element played before. */
+  leftover: string[];
   /** Identifiers of the video near the element, and the keys of its own addresses. */
   identifiers: Set<string>;
 }
@@ -32,6 +37,8 @@ export interface Content {
 /** What a media element shows at the moment. */
 export interface Playing {
   addresses: string[];
+  /** Other files and streams that the page names for the element. */
+  offered: Array<{ url: string; playlist: boolean }>;
   mediaSource: boolean;
   identifiers: string[];
   /** When this began, if the detector knows. */
@@ -75,29 +82,37 @@ export class PlaybackLog {
   /** Notes what an element plays. Sharing an address with what it played before, it is the same. */
   noteElement(element: string, now: Playing): Content {
     const known = this.current.get(element);
+    const isEmpty = known?.addresses.length === 0;
+    const takenOver = known != null && takesOver(known, now);
     const same =
       known != null &&
       (now.addresses.length === 0 ||
-        known.addresses.length === 0 ||
+        isEmpty ||
+        takenOver ||
         now.addresses.some((address) => known.addresses.includes(address)));
     if (known && same) {
-      if (known.addresses.length === 0 && now.addresses.length > 0) known.startedAt = now.at;
-      if (now.addresses.length > 0) known.addresses = now.addresses;
+      if (now.addresses.length > 0) {
+        if (isEmpty) Object.assign(known, beginning(now, []));
+        else known.addresses = [...now.addresses, ...namedFor(known, now)];
+      }
+      if (takenOver) known.startedAt = now.at ?? known.startedAt;
       known.mediaSource = now.mediaSource || (now.addresses.length === 0 && known.mediaSource);
       known.endedAt = null;
-      for (const identifier of identifiersOf(now)) known.identifiers.add(identifier);
+      for (const identifier of identifiersOf(now, known.addresses)) {
+        known.identifiers.add(identifier);
+      }
       return known;
     }
     if (known) known.endedAt ??= now.at ?? known.startedAt ?? 0;
+    const begun = beginning(now, known ? [...known.addresses, ...known.offered] : []);
     const content: Content = {
       element,
       play: (known?.play ?? 0) + 1,
-      startedAt: now.at,
+      ...begun,
       endedAt: null,
       loadedAt: null,
       mediaSource: now.mediaSource,
-      addresses: now.addresses,
-      identifiers: identifiersOf(now),
+      identifiers: identifiersOf(now, begun.addresses),
     };
     this.current.set(element, content);
     this.contents.push(content);
@@ -177,7 +192,20 @@ export class PlaybackLog {
     );
     if (named.length > 0) {
       const then = named.filter((content) => began(content, at) || mayLast(content, at));
-      if (then.length === 0) return { content: named.at(-1) ?? null, possible: [] };
+      if (then.every((content) => isOver(content, at))) {
+        // Asked for once more when its element began anew, and nothing else since: it goes on there.
+        const next = this.playersAt(at).find(
+          (content) =>
+            began(content, at) &&
+            !named.includes(content) &&
+            named.some(({ element }) => element === content.element),
+        );
+        const first = next && !others.some((other) => other.content === next);
+        if (first) return { content: next, possible: [] };
+      }
+      if (then.length === 0) {
+        return { content: before?.content ?? named.at(-1) ?? null, possible: [] };
+      }
       const owner = among(then, at);
       if (owner.content) return owner;
       // All of these show the video. Pages also put a new player in the place of the one before.
@@ -211,9 +239,40 @@ export class PlaybackLog {
   }
 }
 
-function identifiersOf(now: Playing): Set<string> {
-  const addresses = now.addresses.filter((address) => /^https?:/i.test(address));
-  return new Set([...now.identifiers, ...addresses.map(playlistKey)]);
+/**
+ * What an element plays from now on. A script that streams plays what the page
+ * names for the element, unless that was there for the video `before`. Where
+ * only files are named, it may as well play something else.
+ */
+function beginning(
+  now: Playing,
+  before: string[],
+): Pick<Content, 'startedAt' | 'addresses' | 'offered' | 'leftover'> {
+  const urls = now.offered.map(({ url }) => url);
+  const fresh = now.offered.filter(({ url }) => !before.includes(url));
+  const isStream = now.mediaSource && fresh.some(({ playlist }) => playlist);
+  return {
+    startedAt: now.at,
+    addresses: [...now.addresses, ...(isStream ? fresh.map(({ url }) => url) : [])],
+    offered: urls,
+    leftover: urls.filter((url) => before.includes(url)),
+  };
+}
+
+/** What the page still names of the files that an element plays. */
+function namedFor({ addresses }: Content, now: Playing): string[] {
+  return now.offered.flatMap(({ url }) => (addresses.includes(url) ? [url] : []));
+}
+
+/** Whether a script plays from now on what the browser was to play: a stream that the page names. */
+function takesOver(known: Content, now: Playing): boolean {
+  if (known.mediaSource || !now.mediaSource) return false;
+  return now.offered.some(({ url, playlist }) => playlist && known.addresses.includes(url));
+}
+
+function identifiersOf({ identifiers }: Playing, addresses: string[]): Set<string> {
+  const files = addresses.filter((address) => /^https?:/i.test(address));
+  return new Set([...identifiers, ...files.map(playlistKey)]);
 }
 
 /**
@@ -235,6 +294,11 @@ function began(content: Content, at: number): boolean {
     Math.abs(content.startedAt - at) <= NEAR_MS &&
     (content.endedAt ?? Infinity) > at
   );
+}
+
+/** Whether it had ended by then, or was just being replaced. */
+function isOver({ endedAt }: Content, at: number): boolean {
+  return endedAt != null && endedAt <= at + NOTICED_MS;
 }
 
 /** Whether it was there then, as far as the detector can tell. */

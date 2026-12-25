@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { PlaybackLog } from './playback';
+import { PlaybackLog, type Playing } from './playback';
 
 const LESSON_1 = 'b7Kq02mZxW9sLessonOne';
 const LESSON_2 = 'd4Lp91cYtV5rLessonTwo';
@@ -10,12 +10,22 @@ const master = (id: string) => `https://stream.video.test/${id}.m3u8?token=t${++
 const rendition = (ticket: string) =>
   `https://manifest.video.test/v1/${ticket.padEnd(24, 'x7')}/rendition.m3u8`;
 
+/** An element without anything to play. */
+const NOTHING = {
+  addresses: [],
+  offered: [],
+  mediaSource: false,
+  identifiers: [],
+  at: null,
+} satisfies Playing;
+
 describe('PlaybackLog', () => {
   let log: PlaybackLog;
   /** An element streams through Media Source from `at` on (null: before the detector looked). */
   const plays = (element: string, blob: string, at: number | null, identifiers: string[] = []) =>
     log.noteElement(element, {
       addresses: [`blob:https://course.test/${blob}`],
+      offered: [],
       mediaSource: true,
       identifiers,
       at,
@@ -38,7 +48,7 @@ describe('PlaybackLog', () => {
 
   describe('contents', () => {
     const files = (...addresses: string[]) =>
-      log.noteElement('m1', { addresses, mediaSource: false, identifiers: [], at: 1 }).play;
+      log.noteElement('m1', { ...NOTHING, addresses, at: 1 }).play;
 
     it('counts what an element plays, one after the other', () => {
       expect([files('a.webm', 'a.mp4'), files('a.mp4', 'a.webm'), files('b.mp4')]).toEqual([
@@ -60,8 +70,116 @@ describe('PlaybackLog', () => {
     });
 
     it('begins a content when it loads, not when its element appears', () => {
-      log.noteElement('m1', { addresses: [], mediaSource: false, identifiers: [], at: 100 });
+      log.noteElement('m1', { ...NOTHING, at: 100 });
       expect(plays('m1', 'one', 9000).startedAt).toBe(9000);
+    });
+  });
+
+  describe('files that the page names for an element', () => {
+    const STREAM = 'https://cdn.test/lesson-1/master.m3u8';
+    const FILE = 'https://cdn.test/lesson-1.mp4';
+    const NEXT = 'https://cdn.test/lesson-2/master.m3u8';
+    const offer = (...urls: string[]) =>
+      urls.map((url) => ({ url, playlist: url.endsWith('.m3u8') }));
+    const chooses = (addresses: string[], at: number | null = null) =>
+      log.noteElement('m1', { ...NOTHING, addresses, at });
+    /** A script feeds the element, whose page still names other files. */
+    const streams = (blob: string, offered: string[], at: number | null = null) =>
+      log.noteElement('m1', {
+        ...NOTHING,
+        addresses: [`blob:https://course.test/${blob}`],
+        offered: offer(...offered),
+        mediaSource: true,
+        at,
+      });
+
+    it('belong to what a script plays there, if there is a stream among them', () => {
+      expect(streams('one', [STREAM, FILE])).toMatchObject({
+        addresses: ['blob:https://course.test/one', STREAM, FILE],
+        leftover: [],
+      });
+      // Read again, nothing changes.
+      expect(streams('one', [STREAM, FILE]).addresses).toHaveLength(3);
+    });
+
+    it('may be of another video when they are files only, or a file plays instead', () => {
+      expect(streams('one', [FILE])).toMatchObject({
+        addresses: ['blob:https://course.test/one'],
+        leftover: [],
+      });
+      log = new PlaybackLog();
+      const file = { ...NOTHING, addresses: ['https://cdn.test/lesson-2.mp4'] };
+      const content = log.noteElement('m1', { ...file, offered: offer(STREAM, FILE) });
+      expect(content).toMatchObject({ addresses: file.addresses, leftover: [] });
+    });
+
+    it('are left over from the video before once the element goes on', () => {
+      chooses([FILE]);
+      const next = { ...NOTHING, addresses: ['https://cdn.test/lesson-2.mp4'], at: 5000 };
+      const content = log.noteElement('m1', { ...next, offered: offer(FILE) });
+      expect(content).toMatchObject({ play: 2, addresses: next.addresses, leftover: [FILE] });
+      const last = { ...NOTHING, addresses: ['https://cdn.test/lesson-3.mp4'], at: 9000 };
+      const third = log.noteElement('m1', { ...last, offered: offer(FILE) });
+      expect(third).toMatchObject({ play: 3, leftover: [FILE] });
+    });
+
+    it('go on when a script takes the stream over that the browser was to play', () => {
+      expect(chooses([STREAM, FILE], 100).play).toBe(1);
+      const content = streams('one', [STREAM, FILE], 900);
+      expect(content).toMatchObject({ play: 1, startedAt: 900, mediaSource: true, leftover: [] });
+      expect(content.addresses).toContain(FILE);
+      const next = streams('two', [STREAM, FILE], 60_000);
+      expect(next).toMatchObject({
+        play: 2,
+        addresses: ['blob:https://course.test/two'],
+        leftover: [STREAM, FILE],
+      });
+    });
+
+    it('belong to the next video when they were changed while the one before still played', () => {
+      streams('one', [STREAM], 100);
+      expect(streams('one', [NEXT]).play).toBe(1);
+      expect(streams('two', [NEXT], 60_000)).toMatchObject({
+        play: 2,
+        addresses: ['blob:https://course.test/two', NEXT],
+        leftover: [],
+      });
+    });
+
+    it('tie the stream to the element, and the next one by the time when it began', () => {
+      streams('one', [STREAM], null);
+      log.noteRequest(STREAM, 50);
+      streams('two', [STREAM], 60_000);
+      log.noteRequest(NEXT, 60_010);
+      const shown = log.playlists().map(({ url, content }) => [url, content?.play]);
+      expect(shown).toEqual([
+        [STREAM, 1],
+        [NEXT, 2],
+      ]);
+    });
+
+    it('are played by a script also when that takes the address off the element', () => {
+      chooses([STREAM], 100);
+      log.noteRequest(STREAM, 110);
+      streams('one', [], 900);
+      log.noteRequest(STREAM, 905);
+      expect(log.playlists()).toMatchObject([{ url: STREAM, content: { play: 2 } }]);
+    });
+
+    it('are played once more by the next player, unless that asked for something else', () => {
+      streams('one', [STREAM], 100);
+      log.noteRequest(STREAM, 110);
+      streams('two', [STREAM], 60_000);
+      log.noteRequest(STREAM, 59_990);
+      expect(log.playlists()).toMatchObject([{ url: STREAM, content: { play: 2 } }]);
+      streams('three', [STREAM], 90_000);
+      log.noteRequest(NEXT, 90_010);
+      log.noteRequest(STREAM, 91_000);
+      const shown = log.playlists().map(({ url, content }) => [url, content?.play]);
+      expect(shown).toEqual([
+        [NEXT, 3],
+        [STREAM, 2],
+      ]);
     });
   });
 

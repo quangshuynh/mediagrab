@@ -61,6 +61,34 @@ const outline = ({ primary, player, alternatives, subtitles, cover, parts }: Ass
 });
 const outlines = (records: MediaRecord[]) => groupAssets(records).assets.map(outline);
 
+const ANALYSIS: StreamAnalysis = {
+  protocol: 'hls',
+  live: false,
+  encrypted: false,
+  encryption: null,
+  duration: 600,
+  video: [
+    {
+      id: 'v1',
+      type: 'video',
+      label: '720p',
+      uri: 'https://manifest-east.video.test/one/rendition.m3u8?signature=1',
+      width: 1280,
+      height: 720,
+      bitrate: 1_000_000,
+      codecs: null,
+      mime: 'video/mp4',
+      language: null,
+      hasMuxedAudio: true,
+      audioGroupId: null,
+      estimatedSize: 75_000_000,
+      isDefault: true,
+    },
+  ],
+  audio: [],
+  subtitles: [],
+};
+
 const LESSON = 'b7Kq02mZxW9sLessonOne';
 const NEXT = 'd4Lp91cYtV5rLessonTwo';
 
@@ -129,6 +157,97 @@ describe('groupAssets', () => {
         ]);
       }
     }
+  });
+
+  describe('a file that several videos name', () => {
+    const STAND_IN = 'https://a.test/not-supported.mp4';
+    const shared = (...elements: string[]) =>
+      elements
+        .slice(1)
+        .reduce(
+          (record, element) => mergeRecord(record, classified(STAND_IN, element), 2),
+          played(STAND_IN, elements[0]!),
+        );
+    const video = (name: string, element: string) => played(`https://a.test/${name}`, element);
+
+    it('stands for itself, as it tells nothing about any of them', () => {
+      const records = [
+        shared('m1', 'm2', 'm3'),
+        video('one.webm', 'm1'),
+        track('https://a.test/one.vtt', 'm1'),
+        video('two.webm', 'm2'),
+        video('two.ogv', 'm2'),
+        video('three.webm', 'm3'),
+      ];
+      expect(outlines(records)).toEqual([
+        { primary: 'not-supported.mp4' },
+        { primary: 'one.webm', subtitles: ['one.vtt'] },
+        { primary: 'two.webm', alternatives: ['two.ogv'] },
+        { primary: 'three.webm' },
+      ]);
+    });
+
+    it('is one of them when the others offer no other file, or the same ones', () => {
+      expect(outlines([shared('m1', 'm2', 'm3'), video('one.webm', 'm2')])).toEqual([
+        { primary: 'not-supported.mp4', alternatives: ['one.webm'] },
+      ]);
+      const both = mergeRecord(
+        video('one.webm', 'm2'),
+        classified('https://a.test/one.webm', 'm1'),
+        2,
+      );
+      for (const records of [
+        [shared('m1', 'm2'), both],
+        [both, shared('m1', 'm2')],
+      ]) {
+        expect(outlines(records)).toEqual([
+          { primary: 'not-supported.mp4', alternatives: ['one.webm'] },
+        ]);
+      }
+    });
+  });
+
+  describe('a stream that a script plays, named by the page with a file for other browsers', () => {
+    const named = () => [
+      player('m1', 'Lesson 1'),
+      played('https://a.test/lesson-1.mp4', 'm1', { domSource: 'source' }),
+      played(`https://stream.video.test/${LESSON}.m3u8`, 'm1', { domSource: 'source' }),
+    ];
+    const read = (one: MediaRecord, changes: Partial<StreamAnalysis>) =>
+      applyStreamAnalysis(one, { ...ANALYSIS, ...changes });
+
+    it('stands for the file, as it is what the player shows', () => {
+      expect(outlines(tied(...named()))).toEqual([
+        { primary: 'Lesson 1', player: 'Lesson 1', alternatives: ['lesson-1.mp4'] },
+      ]);
+    });
+
+    it('gives way to the file when the server refuses it', () => {
+      const [shows, file, lesson] = tied(...named()) as [MediaRecord, MediaRecord, MediaRecord];
+      const failure = {
+        reason: 'refused',
+        status: 403,
+        origin: null,
+        access: true,
+        at: 1,
+      } as const;
+      const refused: MediaRecord = {
+        ...lesson,
+        stream: { ...lesson.stream!, state: 'failed', error: 'Refused', failure },
+      };
+      expect(outlines([shows, file, refused])).toEqual([
+        { primary: 'lesson-1.mp4', player: 'Lesson 1', alternatives: ['Lesson 1'] },
+      ]);
+    });
+
+    it('is another video when the player is longer, and so may the file be', () => {
+      const [shows, file, lesson] = named() as [MediaRecord, MediaRecord, MediaRecord];
+      const records = tied({ ...shows, duration: 845 }, file, read(lesson, { duration: 600 }));
+      expect(outlines(records)).toEqual([
+        { primary: 'Lesson 1' },
+        { primary: 'lesson-1.mp4', alternatives: [`${LESSON}.m3u8`] },
+      ]);
+    });
   });
 
   it('puts the format first that plays almost everywhere, then the larger picture', () => {
@@ -299,34 +418,6 @@ describe('groupAssets', () => {
 });
 
 describe('worthKeeping', () => {
-  const ANALYSIS: StreamAnalysis = {
-    protocol: 'hls',
-    live: false,
-    encrypted: false,
-    encryption: null,
-    duration: 600,
-    video: [
-      {
-        id: 'v1',
-        type: 'video',
-        label: '720p',
-        uri: 'https://manifest-east.video.test/one/rendition.m3u8?signature=1',
-        width: 1280,
-        height: 720,
-        bitrate: 1_000_000,
-        codecs: null,
-        mime: 'video/mp4',
-        language: null,
-        hasMuxedAudio: true,
-        audioGroupId: null,
-        estimatedSize: 75_000_000,
-        isDefault: true,
-      },
-    ],
-    audio: [],
-    subtitles: [],
-  };
-
   it('keeps a stream with its subtitles and facts, but not the addresses of its qualities', () => {
     const [lessonPlayer, lesson, subtitles, part] = tied(
       player('m1', 'Lesson 1'),

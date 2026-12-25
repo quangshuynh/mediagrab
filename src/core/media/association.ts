@@ -2,7 +2,13 @@ import { ownerDomain } from '../security/url';
 import { playlistIdentifier, playlistKey, playlistPath, playlistShape } from './canonical';
 import { askedAt, contentOf, elementOf } from './records';
 import { isPreviewClip } from './status';
-import { PLAYED_SOURCES, type MediaRecord, type PlayerLink, type StreamPart } from './types';
+import {
+  LOADED_SOURCES,
+  PLAYED_SOURCES,
+  type MediaRecord,
+  type PlayerLink,
+  type StreamPart,
+} from './types';
 
 /**
  * What belongs together on a page.
@@ -80,9 +86,11 @@ export function linkPlayers(records: readonly MediaRecord[]): Map<string, Player
   for (const stream of streams) {
     const player = tied.get(stream);
     if (player) {
-      // One that was loaded in advance may look the same: with several, the length has to agree.
+      // One that was loaded in advance may look the same: with several, the length has to
+      // agree, or the page has to name the stream for the player.
       const alone = tiedStreams.get(player) === 1;
-      if (alone || equallyLong(stream, player)) link(stream, player, 'page');
+      const named = stream.domSources.some((source) => PLAYED_SOURCES.has(source));
+      if (alone || named || equallyLong(stream, player)) link(stream, player, 'page');
       else open.push(stream);
       continue;
     }
@@ -287,7 +295,7 @@ function withPlayer(
   const own = borrowed ? null : stream.title;
   const lent = player?.player?.titleFromPage ? player.title : null;
   // Browsers that play streams themselves report the element with the address of the stream.
-  const itself = stream.domSources.some((source) => PLAYED_SOURCES.has(source));
+  const itself = stream.domSources.some((source) => LOADED_SOURCES.has(source));
   const shownBy = link && { ...link, named: own == null && lent != null };
   const next: MediaRecord = {
     ...stream,
