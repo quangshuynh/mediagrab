@@ -329,6 +329,33 @@ describe('sortRecords', () => {
     ]);
   });
 
+  it('puts what the page plays now before what it played earlier or only links to', () => {
+    const stream = (duration: number, shownBy: MediaRecord['shownBy'] = null) =>
+      record({
+        category: 'stream',
+        capability: 'stream',
+        duration,
+        stream: streamInfo(),
+        shownBy,
+      });
+    const link = { content: 'm2-1', named: false };
+    const player = record({ capability: 'none', playback: 'm2-1', unsupported: null });
+    const now = stream(25, { ...link, players: [player.id], by: 'page' });
+    const either = stream(20, {
+      players: [player.id, 'other'],
+      by: null,
+      content: null,
+      named: false,
+    });
+    const before = stream(900, { ...link, players: [player.id], by: 'page', content: 'm2-0' });
+    const unknown = stream(600);
+    const file = record({ domSources: ['video'], size: 900 });
+    const linked = record({ domSources: ['link'], size: 9_000_000 });
+    const all = [linked, file, unknown, before, either, now, player];
+    const sorted = sortAssets(groupAssets(all).assets, 'relevance', 'desc');
+    expect(primaries(sorted)).toEqual([now, either, file, before, unknown, linked]);
+  });
+
   it('puts streams that cannot be had after those that can, and previews after both', () => {
     const stream = (overrides: Partial<MediaRecord>, info: Partial<StreamInfo> = {}) =>
       record({

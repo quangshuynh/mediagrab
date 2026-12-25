@@ -2,7 +2,7 @@ import type { Settings } from '../settings/settings';
 import { isUnavailable } from '../streaming/failure';
 import { assetOf, membersOf, type Asset, type AssetList } from './assets';
 import { isInterfaceSound, isPreviewClip, isScriptTrack } from './status';
-import { MEDIA_CATEGORIES, type MediaCategory, type MediaRecord } from './types';
+import { MEDIA_CATEGORIES, PLAYED_SOURCES, type MediaCategory, type MediaRecord } from './types';
 
 export type CategoryFilter = 'all' | MediaCategory;
 export type SortKey =
@@ -175,7 +175,8 @@ function tieBreak(a: MediaRecord, b: MediaRecord): number {
 /**
  * Streams, videos and sounds that can be saved, then those that cannot, which
  * say why and where else to look, then previews and the sounds of the page's
- * interface, then pictures and subtitles.
+ * interface, then pictures and subtitles. Among these, what the page plays now
+ * comes first (see `isOnShow`).
  */
 function relevanceGroup(record: MediaRecord): number {
   const unavailable = record.capability === 'none' || isUnavailable(record.stream);
@@ -184,9 +185,18 @@ function relevanceGroup(record: MediaRecord): number {
   return unavailable ? 1 : 0;
 }
 
-function compareRelevance(a: MediaRecord, b: MediaRecord): number {
+/** Whether the page plays it now, or may do so, rather than earlier or behind a link. */
+function isOnShow({ primary, player }: Asset): boolean {
+  if (primary.domSources.some((source) => PLAYED_SOURCES.has(source))) return true;
+  return primary.stream != null && (player != null || primary.shownBy?.by === null);
+}
+
+function compareRelevance(one: Asset, other: Asset): number {
+  const [a, b] = [one.primary, other.primary];
   const group = relevanceGroup(a) - relevanceGroup(b);
   if (group !== 0) return group;
+  const onShow = Number(isOnShow(other)) - Number(isOnShow(one));
+  if (onShow !== 0) return onShow;
   const category = CATEGORY_RANK[a.category] - CATEGORY_RANK[b.category];
   if (category !== 0) return category;
   return compareValues(a.size, b.size, 'desc') || compareValues(a.duration, b.duration, 'desc');
@@ -198,10 +208,11 @@ export function sortAssets<R extends MediaRecord>(
   key: SortKey,
   direction: SortDirection,
 ): Asset<R>[] {
-  return [...assets].sort(({ primary: a }, { primary: b }) => {
+  return [...assets].sort((one, other) => {
+    const [a, b] = [one.primary, other.primary];
     const primary =
       key === 'relevance'
-        ? compareRelevance(a, b)
+        ? compareRelevance(one, other)
         : compareValues(sortValue(a, key), sortValue(b, key), direction);
     return primary !== 0 ? primary : tieBreak(a, b);
   });
