@@ -227,6 +227,26 @@ describe('StreamAnalyzer', () => {
     expect(stream(open)?.deferred).toBe(true);
   });
 
+  it('does so also when another server than that of the streams had refused', async () => {
+    const isQuality = (url: string) => url.includes('quality.test');
+    analyzer = new StreamAnalyzer({
+      store,
+      streams: { analyze },
+      hasAccess: (url) => Promise.resolve(access || !isQuality(url)),
+      online: () => online,
+      now: () => NOW,
+    });
+    access = false;
+    answer = (url) => refused(url.replace('school.test', 'quality.test'));
+    const ids = add(...[1, 2, 3].map((lesson) => `https://school.test/${lesson}.m3u8`));
+    for (const id of ids) await analyzer.analyze(1, id, { automatic: true });
+    expect(ids.map((id) => stream(id)?.deferred === true)).toEqual([false, false, true]);
+    access = true;
+    await analyzer.accessChanged();
+    expect(ids.map((id) => stream(id)?.state)).toEqual(['pending', 'pending', 'pending']);
+    expect(ids.map((id) => stream(id)?.deferred)).toEqual([false, false, false]);
+  });
+
   it('also reads streams of earlier pages when the user asks, and says where to go', async () => {
     const [id = ''] = add('https://cdn.test/one.m3u8');
     store.startPage(1, {

@@ -60,6 +60,19 @@ describe('request', () => {
     expect(credentials.at(-1)).toBe('include');
   });
 
+  it('tries with cookies again after a refusal: the user may have given access since', async () => {
+    let access = false;
+    vi.stubGlobal('fetch', (_url: string, init?: RequestInit) => {
+      if (init?.credentials === 'omit') return Promise.resolve(new Response('', { status: 403 }));
+      return access
+        ? Promise.resolve(new Response('for members'))
+        : Promise.reject(new TypeError('Failed to fetch'));
+    });
+    expect((await request('https://club.test/lesson.m3u8')).status).toBe(403);
+    access = true;
+    expect((await request('https://club.test/lesson.m3u8')).status).toBe(200);
+  });
+
   it('does not repeat timeouts or cancellations', async () => {
     const timeout = new DOMException('The operation timed out.', 'TimeoutError');
     const fetch = vi.fn(() => Promise.reject(timeout));

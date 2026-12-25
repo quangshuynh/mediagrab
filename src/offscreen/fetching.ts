@@ -39,10 +39,10 @@ function networkError(error: unknown, what: string, url: string): StreamError {
  * own player may. Many video CDNs let any site read their files, but only
  * without cookies (Access-Control-Allow-Origin: *), which the browser enforces
  * when MediaGrab has no access to the CDN's site. Such a request fails before
- * reaching the server; it is repeated without cookies, and later requests to
- * that origin go without them straight away. This sends less, never more,
- * than the first attempt. Where cookies worked before, a failure is taken for
- * what it is: a broken connection.
+ * reaching the server; it is repeated without cookies, and once that worked,
+ * later requests to that origin go without them straight away. This sends less,
+ * never more, than the first attempt. Where cookies worked before, a failure is
+ * taken for what it is: a broken connection.
  */
 const credentialsByOrigin = new Map<string, RequestCredentials>();
 
@@ -78,7 +78,7 @@ export async function request(url: string, init: RequestInit = {}): Promise<Resp
     }
     const response = await fetch(url, { ...init, credentials: 'omit' });
     if (known === 'include' && !response.ok) throw error;
-    credentialsByOrigin.set(origin, known ?? 'omit');
+    if (response.ok) credentialsByOrigin.set(origin, known ?? 'omit');
     return response;
   }
 }

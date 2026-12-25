@@ -82,17 +82,17 @@ export class StreamAnalyzer {
   /** Streams that waited for access to their server are to be checked again. */
   async accessChanged(): Promise<void> {
     const records = this.deps.store.allRecords();
+    const serverOf = ({ tabId, url }: MediaRecord) => `${tabId} ${originOf(url)}`;
     const opened = new Set<string>();
     for (const record of records) {
       const origin = record.stream?.failure?.origin;
       if (!origin || !needsAccess(record.stream) || !(await this.deps.hasAccess(origin))) continue;
       this.reset(record);
-      opened.add(`${record.tabId} ${origin}`);
+      opened.add(serverOf(record));
     }
-    // Others were not asked for because the server refused these.
+    // Others of the same servers were not asked for because these were refused.
     for (const record of records) {
-      const isOpened = opened.has(`${record.tabId} ${originOf(record.url)}`);
-      if (record.stream?.deferred && isOpened) this.reset(record);
+      if (record.stream?.deferred && opened.has(serverOf(record))) this.reset(record);
     }
   }
 
