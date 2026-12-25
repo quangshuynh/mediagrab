@@ -143,6 +143,19 @@ test.describe("the browser's menu", () => {
     await mg.waitForJobs((jobs) => jobs[0]?.state === 'downloading');
     await pick(mg, page, onLink(link));
     await popupSaying(mg, 'This is already in the download queue.');
+    // The window of this test is low: what is at the popup's end has to be in sight there, too.
+    const popup = await mg.realPopup();
+    const [end, room] = await until(
+      () =>
+        popup.evaluate<[number, number]>(
+          '[document.querySelector("[role=status]").getBoundingClientRect().bottom, innerHeight]',
+        ),
+      ([bottom, height]) => bottom <= height,
+      { what: 'the notice to be in sight' },
+    );
+    expect(end).toBeLessThanOrEqual(room);
+    expect(room).toBeGreaterThan(300);
+    popup.close();
     const jobs = await mg.jobs();
     expect(jobs).toHaveLength(1);
     await mg.send({ type: 'download/action', jobId: jobs[0]?.id, action: 'cancel' });

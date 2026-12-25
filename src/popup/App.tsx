@@ -87,6 +87,7 @@ import {
 } from '../ui/media';
 import { openExternal, PlayerNotice } from '../ui/players';
 import { StreamAccessNotice, StreamControls, useStreamChecks } from '../ui/streams';
+import { useFittingHeight } from './height';
 
 const SORT_OPTIONS: ReadonlyArray<{ value: SortKey; label: string }> = [
   { value: 'relevance', label: 'Best first' },
@@ -134,6 +135,7 @@ export function PopupApp() {
     { kind: 'preview' | 'details'; record: MediaRecord } | { kind: 'diagnostics' } | null
   >(null);
   const [notice, setNotice] = useState<Notice | null>(null);
+  const height = useFittingHeight();
 
   useEffect(() => {
     void resolveTabId().then(setTabId);
@@ -253,7 +255,7 @@ export function PopupApp() {
     scan.status === 'scanning' || (scan.status === 'done' && scan.result.ok && !tabState?.scanned);
 
   return (
-    <div className="flex h-[580px] w-[420px] flex-col bg-canvas text-[13px] text-ink">
+    <div className="flex w-[420px] flex-col bg-canvas text-[13px] text-ink" style={{ height }}>
       <header className="flex items-center gap-2 border-b border-line bg-surface px-3 py-2">
         <Logo className="size-6" />
         <span className="flex-1 text-[15px] font-semibold tracking-tight">MediaGrab</span>
