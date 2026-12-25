@@ -58,7 +58,11 @@ export function playerGuidance(record: MediaRecord, status: PlayerStatus): Playe
       }
       return {
         ...base,
-        text: `${name ?? 'This site'} does not allow downloading videos from its player. Open the video there to see the options it offers.`,
+        text: `${name ?? 'This site'} does not allow downloading videos from its player. ${
+          record.player?.kind === 'element' && record.frameUrl == null
+            ? 'Look for the options that it offers on this page.'
+            : 'Open the video there to see the options it offers.'
+        }`,
       };
     case 'protected':
       return {

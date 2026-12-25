@@ -664,4 +664,51 @@ describe('classifyCandidate: providers and official-only media', () => {
       ),
     ).toEqual({ kind: 'ignore', reason: 'official-platform' });
   });
+
+  it.each([
+    'https://player.twitch.tv/?video=106400740&parent=site.test',
+    'https://www.twitch.tv/videos/106400740',
+    'https://www.tiktok.com',
+    'https://www.facebook.com/plugins/video.php?href=x',
+  ])('offers nothing that the player of such a platform loads: %s', (documentUrl) => {
+    for (const url of ['https://d2x.cloudfront.test/index-dvr.m3u8', 'https://d2x.test/a.mp4']) {
+      for (const method of ['network', 'resource-timing'] as const) {
+        expect(
+          classifyCandidate(candidate(url, { method, requestType: 'media' }), { documentUrl }),
+        ).toEqual({ kind: 'ignore', reason: 'official-platform' });
+      }
+    }
+  });
+
+  it('names the player that shows such a file, without its address', () => {
+    const documentUrl = 'https://clips.twitch.tv/embed?clip=SomeClip&parent=site.test';
+    const clip = candidate('https://d2x.cloudfront.test/clip.mp4?token=fixture-token-1', {
+      domSource: 'video',
+      elementKey: 'm1',
+      play: 1,
+      width: 1280,
+      height: 720,
+      duration: 30,
+    });
+    const result = media(classifyCandidate(clip, { documentUrl }));
+    expect(result).toMatchObject({
+      category: 'video',
+      capability: 'none',
+      unsupported: { code: 'official-download' },
+      provider: 'twitch',
+      width: 1280,
+      duration: 30,
+      player: { kind: 'element', started: true, watchUrl: 'https://clips.twitch.tv/SomeClip' },
+    });
+    expect(JSON.stringify(result)).not.toContain('cloudfront');
+  });
+
+  it('still lists the pictures and links on their pages', () => {
+    const documentUrl = 'https://www.facebook.com/somepage';
+    const picture = candidate('https://cdn.test/photo.jpg', { domSource: 'img' });
+    const link = candidate('https://files.test/talk.mp4', { domSource: 'link' });
+    for (const found of [picture, link]) {
+      expect(media(classifyCandidate(found, { documentUrl })).capability).toBe('direct');
+    }
+  });
 });

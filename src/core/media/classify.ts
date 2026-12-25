@@ -16,6 +16,7 @@ import {
   type FormatCategory,
 } from './formats';
 import {
+  officialPlatform,
   providerFromEmbedUrl,
   providerFromMediaUrl,
   providerFromPageUrl,
@@ -23,17 +24,18 @@ import {
   type ProviderId,
   type ProviderInfo,
 } from './providers';
-import type {
-  Capability,
-  DetectionMethod,
-  DomSource,
-  MediaCategory,
-  PlayerDetails,
-  QualityVariant,
-  StreamInfo,
-  StreamProtocol,
-  SubtitleInfo,
-  UnsupportedInfo,
+import {
+  PLAYED_SOURCES,
+  type Capability,
+  type DetectionMethod,
+  type DomSource,
+  type MediaCategory,
+  type PlayerDetails,
+  type QualityVariant,
+  type StreamInfo,
+  type StreamProtocol,
+  type SubtitleInfo,
+  type UnsupportedInfo,
 } from './types';
 
 export interface ClassifiedMedia {
@@ -87,8 +89,8 @@ export interface ClassifyOptions {
   maxDataUrlLength?: number;
   /**
    * Address of the document the observation came from (the frame, or the top
-   * page). A player on a provider's own page (a YouTube watch page) belongs to
-   * that provider.
+   * page), or only its origin when no more is known. A player on a provider's own
+   * page (a YouTube watch page) belongs to that provider.
    */
   documentUrl?: string | null;
   /** Title of that document: on a provider's page for one video, the video's title. */
@@ -196,7 +198,36 @@ export function classifyCandidate(
   if (scheme === 'data-media') {
     return classifyDataUrl(candidate, options.maxDataUrlLength ?? DEFAULT_MAX_DATA_URL_LENGTH);
   }
-  return classifyHttp(candidate);
+  const { documentUrl, documentTitle } = options;
+  return documentUrl && officialPlatform(documentUrl)
+    ? classifyOfficial(candidate, documentUrl, documentTitle ?? null)
+    : classifyHttp(candidate);
+}
+
+/**
+ * What a page or player of a platform loads that offers downloads only through
+ * its own tools. No video, sound or stream of it is offered: the player is
+ * listed instead, and says so. Pictures, subtitles and links are as elsewhere.
+ */
+function classifyOfficial(
+  candidate: MediaCandidate,
+  documentUrl: string,
+  documentTitle: string | null,
+): ClassificationResult {
+  const { domSource, elementKey } = candidate;
+  if (elementKey && domSource && PLAYED_SOURCES.has(domSource)) {
+    const audio = domSource === 'audio';
+    const player = { started: true, encrypted: false, mediaSource: false, audio };
+    const shown = { ...candidate, url: documentUrl, variants: [], player };
+    return classifyPlayer(shown, documentUrl, documentTitle);
+  }
+  const found = classifyHttp(candidate);
+  const listed =
+    found.kind !== 'media' ||
+    domSource === 'link' ||
+    found.category === 'image' ||
+    found.category === 'subtitle';
+  return listed ? found : { kind: 'ignore', reason: 'official-platform' };
 }
 
 function classifyBlob(candidate: MediaCandidate): ClassificationResult {

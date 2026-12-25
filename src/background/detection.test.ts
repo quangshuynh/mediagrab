@@ -559,6 +559,78 @@ describe('page boundaries', () => {
   });
 });
 
+describe('platforms that offer downloads only through their own tools', () => {
+  const embed = 'https://clips.twitch.tv/embed?clip=SomeClip&parent=school.test';
+  const file = 'https://d2x.cloudfront.test/clip.mp4?token=fixture-token-1';
+  /** A lesson that embeds the platform's player, in whose frame a detector runs. */
+  const open = () => {
+    const { store, detection } = setup();
+    const page = 'https://site.test/next';
+    const lesson = topHello({ pageUrl: page, frameUrl: page });
+    const frame = frameHello({ pageUrl: embed, frameUrl: embed, topOrigin: 'https://site.test' });
+    const player = { started: null, encrypted: false, mediaSource: false, audio: false };
+    const report = (hello: Hello, items: Report['items']): Report => ({
+      ...reportOf(hello, file),
+      items,
+    });
+    detection.handleHello(lesson, topSender({ documentId: 'doc-new' }));
+    detection.handleReport(
+      report(lesson, [item(embed, 'iframe', { title: 'Recap', player })]),
+      topSender({ documentId: 'doc-new' }),
+    );
+    detection.handleHello(frame, frameSender({ url: embed }));
+    detection.handleReport(
+      report(frame, [
+        item(file, 'video', { element: 'm1', play: 1, width: 1280, height: 720, duration: 30 }),
+        item(file, 'resource'),
+      ]),
+      frameSender({ url: embed }),
+    );
+    return { store, detection };
+  };
+
+  it('are listed with their player alone, which leads to them', async () => {
+    const { store, detection } = open();
+    for (const initiator of ['https://clips.twitch.tv', 'null', undefined]) {
+      await detection.handleNetwork(
+        response({ url: file, frameId: 3, documentId: 'doc-frame', initiator }),
+      );
+    }
+    expect(store.records(tabId)).toEqual([
+      expect.objectContaining({
+        title: 'Recap',
+        capability: 'none',
+        provider: 'twitch',
+        width: 1280,
+        duration: 30,
+        unsupported: expect.objectContaining({ code: 'official-download' }) as unknown,
+        player: expect.objectContaining({
+          kind: 'embed',
+          watchUrl: 'https://clips.twitch.tv/SomeClip',
+        }) as unknown,
+      }),
+    ]);
+    expect(JSON.stringify(store.records(tabId))).not.toContain('cloudfront');
+  });
+
+  it('are known by the origin of a request alone when no detector runs in the frame', async () => {
+    const { store, detection } = setup();
+    const from = { frameId: 5, documentId: 'doc-other' };
+    await detection.handleNetwork(response({ ...from, initiator: 'https://www.tiktok.com' }));
+    expect(store.records(tabId)).toEqual([]);
+    await detection.handleNetwork(response({ ...from, initiator: 'https://site.test' }));
+    expect(store.records(tabId)).toHaveLength(1);
+  });
+
+  it('say nothing about a file that a link on their pages opens in a tab', async () => {
+    const { store, detection } = setup();
+    await detection.handleNetwork(
+      response({ type: 'main_frame', initiator: 'https://www.facebook.com' }),
+    );
+    expect(store.records(tabId)).toHaveLength(1);
+  });
+});
+
 describe('DetectionService pages that are left', () => {
   const lesson = topHello();
   const urls = (records: MediaRecord[]) => records.map((record) => record.url);

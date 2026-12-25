@@ -64,7 +64,7 @@ export class DetectionService {
 
   private classify(
     candidates: MediaCandidate[],
-    documentUrl: string | null = null,
+    documentUrl: string | null | undefined = null,
     documentTitle: string | null = null,
   ): { media: ClassifiedMedia[]; segments: number; rejected: Record<string, number> } {
     const media: ClassifiedMedia[] = [];
@@ -339,9 +339,15 @@ export class DetectionService {
     const documentId = details.documentId ?? null;
     const inherited =
       tab && documentId && !newTopDocument ? this.isFromEarlierRoute(tab, documentId) : false;
-    const { media, segments, rejected } = this.classify([
-      { ...candidate, documentId, inherited: inherited || null },
-    ]);
+    // A file that a tab opens is a page of its own, whatever page led there.
+    const askedFrom =
+      details.type === 'main_frame'
+        ? null
+        : this.store.get(details.tabId)?.detectors[documentId ?? '']?.origin || details.initiator;
+    const { media, segments, rejected } = this.classify(
+      [{ ...candidate, documentId, inherited: inherited || null }],
+      askedFrom,
+    );
     this.store.ingest(details.tabId, media, segments, { fromNetwork: true, requestedUrl });
     if (Object.keys(rejected).length > 0) this.store.noteDiagnostics(details.tabId, { rejected });
   }
