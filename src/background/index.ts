@@ -23,7 +23,8 @@ import {
   hasNotificationsPermission,
   hasOriginAccess,
 } from '../platform/permissions';
-import { openPopup } from '../platform/pages';
+import { openManager, openPopup } from '../platform/pages';
+import { COMMANDS } from '../platform/shortcuts';
 import { loadSettings, SessionPersistence } from '../platform/storage';
 import { StreamAnalyzer } from './analysis';
 import { BadgeUpdater } from './badge';
@@ -280,6 +281,11 @@ export function setupBackground(): void {
       // Without a tab, the menu was opened in one of the browser's own panels.
       return clicked && tab?.id != null ? quickGrab.save(tab.id, clicked) : undefined;
     }),
+  );
+  ext.commands.onCommand.addListener(
+    afterReady((command: string) =>
+      command === COMMANDS.downloads ? openManager('downloads') : undefined,
+    ),
   );
   ext.runtime.onConnect.addListener((port) => ports.connect(port));
   ext.tabs.onRemoved.addListener(afterReady((tabId: number) => store.removeTab(tabId)));

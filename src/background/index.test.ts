@@ -73,10 +73,19 @@ function fakeApis() {
       done();
     },
   };
-  Object.assign(ext, { permissions, scripting, downloads, action, webRequest, contextMenus });
+  const commands = { onCommand: fakeEvent() };
+  Object.assign(ext, {
+    permissions,
+    scripting,
+    downloads,
+    action,
+    webRequest,
+    contextMenus,
+    commands,
+  });
   Object.assign(ext.runtime, { onConnect: fakeEvent(), getContexts: () => Promise.resolve([]) });
   Object.assign(ext.tabs, { onReplaced: fakeEvent() });
-  return { permissions, downloads, contextMenus };
+  return { permissions, downloads, contextMenus, commands };
 }
 
 const settle = () => vi.advanceTimersByTimeAsync(300);
@@ -213,6 +222,18 @@ describe('background', () => {
     });
     await ask({ type: 'tab/note-seen', tabId });
     expect(await ask({ type: 'tab/state', tabId })).toMatchObject({ note: null });
+  });
+
+  it('opens the download manager on its shortcut', async () => {
+    const { commands } = fakeApis();
+    const opened = vi.spyOn(fakeBrowser.tabs, 'create').mockResolvedValue({} as never);
+    setupBackground();
+    await settle();
+    commands.onCommand.happens('something-else');
+    commands.onCommand.happens('open-downloads');
+    await settle();
+    expect(opened).toHaveBeenCalledTimes(1);
+    expect(opened.mock.calls[0]?.[0].url).toMatch(/manager\.html#downloads$/);
   });
 
   it('forgets media after the chosen time while it keeps running', async () => {

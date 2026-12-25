@@ -72,10 +72,21 @@ function updatePackage(folder: string): string {
   return next;
 }
 
+/** Checks that MediaGrab's items in the browser's menu exist, and that its shortcuts are set. */
+async function expectQuickGrab(mg: ExtensionSession): Promise<void> {
+  await expect.poll(() => mg.menuItems()).toEqual(['save-media', 'save-link']);
+  const commands = await mg.worker.evaluate(() => chrome.commands.getAll());
+  expect(commands.map(({ name, shortcut }) => [name, shortcut !== ''])).toEqual([
+    ['_execute_action', true],
+    ['open-downloads', true],
+  ]);
+}
+
 /** Checks that the browser runs the new version, not the background script it has in its cache. */
 async function expectToRun(mg: ExtensionSession, updated: string): Promise<void> {
   expect(await mg.worker.evaluate(() => chrome.runtime.getManifest().version)).toBe(updated);
   expect(mg.worker.url()).toBe(mg.extensionUrl(`background-${version}.js`));
+  await expectQuickGrab(mg);
 }
 
 /** Opens an extension page and collects its script errors from the start. */
@@ -166,6 +177,7 @@ test.describe('release package', () => {
         await page.close();
       }
       expect(errors).toEqual([]);
+      await expectQuickGrab(mg);
 
       // The toolbar click grants access to this tab only, for this visit.
       await saveFixtureVideo(mg);
@@ -284,6 +296,8 @@ test.describe('release package', () => {
       expect((await mg.worker.evaluate(() => chrome.permissions.getAll())).origins).toEqual([]);
       const settings = await mg.extensionPage('manager.html#settings');
       await expect(settings.getByRole('switch', ALL_WEBSITES)).not.toBeChecked();
+      // The browser has kept the menu's items: they are made only when MediaGrab is updated.
+      await expectQuickGrab(mg);
     } finally {
       await mg.close();
     }

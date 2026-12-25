@@ -68,6 +68,15 @@ export default defineConfig({
     action: {
       default_title: 'MediaGrab',
     },
+    // Suggestions: the user can change or remove them on the browser's page for shortcuts.
+    commands: {
+      // Opens the popup, which scans the page.
+      _execute_action: { suggested_key: { default: 'Alt+Shift+G' } },
+      'open-downloads': {
+        suggested_key: { default: 'Alt+Shift+D' },
+        description: 'Open the download manager',
+      },
+    },
     incognito: 'spanning',
   }),
   zip: {

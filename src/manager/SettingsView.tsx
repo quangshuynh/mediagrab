@@ -24,6 +24,7 @@ import {
   siteAccess,
   type SiteAccess,
 } from '../platform/permissions';
+import { COMMANDS, openShortcutSettings, readShortcuts, type Command } from '../platform/shortcuts';
 import { CATEGORY_META } from '../ui/categories';
 import { Button, buttonClass, cx, Notice, Select, Switch } from '../ui/components';
 import { request } from '../ui/hooks';
@@ -611,6 +612,15 @@ function NotificationSwitch({
   );
 }
 
+const SHORTCUT_ROWS: Array<{ command: Command; label: string; description?: string }> = [
+  {
+    command: COMMANDS.scan,
+    label: 'Open MediaGrab and scan the page',
+    description: 'The browser calls it "Activate the extension".',
+  },
+  { command: COMMANDS.downloads, label: 'Open the download manager' },
+];
+
 function QuickGrabSection({
   settings,
   save,
@@ -618,6 +628,14 @@ function QuickGrabSection({
   settings: Settings;
   save: (patch: (current: Settings) => Settings) => void;
 }) {
+  const [shortcuts, setShortcuts] = useState<Record<Command, string> | null>(null);
+  useEffect(() => {
+    // Again whenever the user comes back: they are changed on a page of the browser.
+    const load = () => void readShortcuts().then(setShortcuts);
+    load();
+    window.addEventListener('focus', load);
+    return () => window.removeEventListener('focus', load);
+  }, []);
   return (
     <Section
       id="quick-grab"
@@ -630,6 +648,23 @@ function QuickGrabSection({
         checked={settings.quickGrab.contextMenu}
         onChange={(value) => save((s) => ({ ...s, quickGrab: { contextMenu: value } }))}
       />
+      {SHORTCUT_ROWS.map(({ command, label, description }) => (
+        <Row key={command} label={label} description={description}>
+          {shortcuts?.[command] ? (
+            <kbd className="rounded border border-line-strong bg-raised px-1.5 py-0.5 font-sans text-[12px]">
+              {shortcuts[command]}
+            </kbd>
+          ) : (
+            <span className="text-[13px] text-muted">{shortcuts ? 'Not set' : ''}</span>
+          )}
+        </Row>
+      ))}
+      <Row
+        label="Keyboard shortcuts"
+        description="The browser manages them. It leaves one empty when another extension uses the same keys."
+      >
+        <Button onClick={() => void openShortcutSettings()}>Change shortcuts</Button>
+      </Row>
     </Section>
   );
 }

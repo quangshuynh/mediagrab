@@ -14,9 +14,9 @@ import {
 } from './harness';
 
 /**
- * Saving from the browser's own menu. The menu itself belongs to the browser,
- * and no test can click on it: these tests report the choice as the browser
- * does.
+ * Saving from the browser's own menu, and the keyboard shortcuts. The menu
+ * itself belongs to the browser, and no test can click on it: these tests
+ * report the choice as the browser does.
  */
 
 type Choice = Partial<Browser.contextMenus.OnClickData>;
@@ -176,5 +176,30 @@ test.describe('Quick Grab in Settings', () => {
     await expect.poll(() => mg.menuItems()).toEqual([]);
     await choice.click();
     await expect.poll(() => mg.menuItems()).toEqual(['save-media', 'save-link']);
+  });
+
+  test('shows the shortcuts that the browser has, and where to change them', async ({ mg }) => {
+    const settings = await mg.extensionPage('manager.html#settings');
+    const section = settings.getByRole('region', { name: 'Quick Grab' });
+    await expect(section.getByText('Alt+Shift+G')).toBeVisible();
+    await expect(section.getByText('Alt+Shift+D')).toBeVisible();
+    const opened = mg.context.waitForEvent('page');
+    await section.getByRole('button', { name: 'Change shortcuts' }).click();
+    const page = await opened;
+    await expect.poll(() => page.url()).toMatch(/^\w+:\/\/extensions\/shortcuts/);
+  });
+
+  test('the shortcut for the download manager goes to the one that is open', async ({ mg }) => {
+    const managers = () => mg.context.pages().filter((page) => page.url().includes('manager.html'));
+    expect(managers()).toHaveLength(1);
+    await mg.openPage('/empty.html');
+    await mg.worker.evaluate(() =>
+      (chrome.commands.onCommand as unknown as Dispatching<[string]>).dispatch('open-downloads'),
+    );
+    const [manager] = managers();
+    if (!manager) throw new Error('no manager');
+    await expect(manager.getByRole('heading', { name: 'Downloads', level: 1 })).toBeVisible();
+    expect(managers()).toHaveLength(1);
+    expect(await manager.evaluate(() => document.visibilityState)).toBe('visible');
   });
 });
