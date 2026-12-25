@@ -1095,6 +1095,50 @@ describe('players and their streams', () => {
     expect(names(gone())).not.toContain('master.m3u8');
   });
 
+  it('knows at once that a player was replaced by another that loads the same stream', async () => {
+    startDetector();
+    await settle();
+    const load = async () => {
+      await vi.advanceTimersByTimeAsync(8);
+      const now = performance.now();
+      request('https://cdn.test/film/master.m3u8', now, 'fetch', now + 120);
+      request('https://cdn.test/film/720p.m3u8', now + 122, 'fetch', now + 242);
+      await vi.advanceTimersByTimeAsync(292);
+    };
+    const first = addPlayer('0', 'The film');
+    await load();
+    // The page makes its player anew before it has calmed down.
+    first.remove();
+    addPlayer('1', 'The film');
+    await load();
+    await vi.advanceTimersByTimeAsync(2000);
+    sent = [];
+    changeRoute('/the-film-by-its-name');
+    await settle();
+    expect(names(reported())).toEqual(['The film', 'master.m3u8']);
+    expect(gone()).toEqual([]);
+  });
+
+  it('does not take a player for gone that the page only moved', async () => {
+    startDetector();
+    await settle();
+    const video = addPlayer('0', 'The film');
+    await vi.advanceTimersByTimeAsync(8);
+    request('https://cdn.test/film/master.m3u8', performance.now());
+    await vi.advanceTimersByTimeAsync(2000);
+    sent = [];
+    video.remove();
+    await vi.advanceTimersByTimeAsync(100);
+    document.body.append(video);
+    await vi.advanceTimersByTimeAsync(2000);
+    request('https://cdn.test/film/720p.m3u8', performance.now());
+    await settle();
+    expect(gone()).toEqual([]);
+    changeRoute('/the-film-in-another-place');
+    await settle();
+    expect(names(reported())).toContain('master.m3u8');
+  });
+
   it('does not list a stream of the page before that is loaded once more', async () => {
     startDetector();
     await settle();

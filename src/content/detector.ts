@@ -181,6 +181,8 @@ class Detector implements DetectorHandle {
   private readonly playback = new PlaybackLog();
   /** The media elements on the page, by key. */
   private readonly mediaElements = new Map<string, Element>();
+  /** When those left the page that were not looked for since. */
+  private readonly removedAt = new Map<Element, number>();
   /** When elements came to the page or changed. The others were there from the start. */
   private readonly changedAt = new WeakMap<Element, number>();
   /**
@@ -327,6 +329,7 @@ class Detector implements DetectorHandle {
     this.requests = [];
     this.pending.clear();
     this.mediaElements.clear();
+    this.removedAt.clear();
     this.inherited.clear();
     this.inheritedPlaylists.clear();
     this.inHead.clear();
@@ -658,17 +661,26 @@ class Detector implements DetectorHandle {
     for (const [key, element] of this.mediaElements) {
       if (element.isConnected) continue;
       this.mediaElements.delete(key);
-      this.playback.noteGone(key, at);
+      this.playback.noteGone(key, this.removedAt.get(element) ?? at);
       const player = this.players.get(`player:${key}`);
       const follows = this.inherited.get(element)?.some((found) => found.player);
       if (player && !follows) this.leave([player]);
       // A playlist may have gone with it.
       this.scheduleFlush();
     }
+    this.removedAt.clear();
     for (const [element, items] of this.inherited) {
       if (element.isConnected) continue;
       this.inherited.delete(element);
       this.leave(items);
+    }
+  }
+
+  /** What replaces a player asks for its stream long before the page has calmed down. */
+  private noteRemoved(at: number): void {
+    for (const element of this.mediaElements.values()) {
+      if (element.isConnected || this.removedAt.has(element)) continue;
+      this.removedAt.set(element, at);
     }
   }
 
@@ -738,6 +750,7 @@ class Detector implements DetectorHandle {
     this.observer = new MutationObserver((mutations) => {
       const now = performance.now();
       let isNews = false;
+      let hasLost = false;
       for (const { type, target, attributeName, addedNodes, removedNodes } of mutations) {
         const isName = attributeName != null && NAME_ATTRIBUTES.includes(attributeName);
         if (isName && !isPlayer(target as Element)) continue;
@@ -754,8 +767,10 @@ class Detector implements DetectorHandle {
             this.addPending(node as Element, now);
           }
           this.headChanged ||= [...addedNodes, ...removedNodes].some(mayNameMedia);
+          hasLost ||= removedNodes.length > 0;
         }
       }
+      if (hasLost) this.noteRemoved(now);
       if (isNews) this.scheduleMutationScan();
     });
     this.observer.observe(document.documentElement, MUTATION_OPTIONS);
