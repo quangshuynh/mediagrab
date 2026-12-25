@@ -116,6 +116,14 @@ export function filterAssets<R extends MediaRecord>(
   };
 }
 
+/** How many entries the user has hidden, or single files beneath entries that are still listed. */
+export function countHidden({ assets }: AssetList): number {
+  return assets.reduce((count, { primary, alternatives, subtitles, cover }) => {
+    const beneath = [...alternatives, ...subtitles, ...(cover ? [cover] : [])];
+    return count + (primary.hidden ? 1 : beneath.filter((record) => record.hidden).length);
+  }, 0);
+}
+
 /** How many entries each category would list. One may count in several, such as a video with subtitles. */
 export function countAssets(
   list: AssetList,

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { assetOf, groupAssets, type Asset } from './assets';
 import {
   countAssets,
+  countHidden,
   DEFAULT_FILTER,
   filterAssets,
   sortAssets,
@@ -251,6 +252,17 @@ describe('filterAssets', () => {
     expect(unassigned({ query: 'lesson' })).toBe(0);
     // They are no entries of their own.
     expect(countByCategory([loose], filter()).all).toBe(0);
+  });
+});
+
+describe('countHidden', () => {
+  it('counts an entry once, and what is hidden beneath one that is shown', () => {
+    const { subtitles, all } = lesson();
+    expect(countHidden(groupAssets(all))).toBe(0);
+    const hiding = (isHidden: (one: MediaRecord) => boolean) =>
+      countHidden(groupAssets(all.map((one) => ({ ...one, hidden: isHidden(one) }))));
+    expect(hiding(() => true)).toBe(1);
+    expect(hiding((one) => one === subtitles)).toBe(1);
   });
 });
 

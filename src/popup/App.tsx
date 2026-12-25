@@ -25,6 +25,7 @@ import type { DownloadJob } from '../core/download/types';
 import { groupAssets, membersOf, type Asset } from '../core/media/assets';
 import {
   countAssets,
+  countHidden,
   filterAssets,
   filterOptionsFromSettings,
   sortAssets,
@@ -214,7 +215,7 @@ export function PopupApp() {
     shown.assets.map((asset) => asset.primary).filter((record) => !record.earlier),
   );
   const isEmpty = shown.assets.length === 0 && shown.unassigned.length === 0;
-  const hiddenCount = list.assets.filter((asset) => asset.primary.hidden).length;
+  const hiddenCount = countHidden(list);
   const jobsByMedia = useMemo(() => latestJobsByMedia(jobs), [jobs]);
   const summary = useMemo(() => (tabState ? summarizeDiagnostics(tabState) : null), [tabState]);
   const context = useMemo(() => (tabState ? statusContext(tabState) : null), [tabState]);
