@@ -168,10 +168,6 @@ function compareValues(a: SortValue, b: SortValue, direction: SortDirection): nu
   return direction === 'asc' ? result : -result;
 }
 
-function tieBreak(a: MediaRecord, b: MediaRecord): number {
-  return a.detectedAt - b.detectedAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-}
-
 /**
  * Streams, videos and sounds that can be saved, then those that cannot, which
  * say why and where else to look, then previews and the sounds of the page's
@@ -199,10 +195,17 @@ function compareRelevance(one: Asset, other: Asset): number {
   if (onShow !== 0) return onShow;
   const category = CATEGORY_RANK[a.category] - CATEGORY_RANK[b.category];
   if (category !== 0) return category;
-  return compareValues(a.size, b.size, 'desc') || compareValues(a.duration, b.duration, 'desc');
+  return (
+    compareValues(a.size, b.size, 'desc') ||
+    compareValues(a.duration, b.duration, 'desc') ||
+    compareValues(sortValue(a, 'resolution'), sortValue(b, 'resolution'), 'desc')
+  );
 }
 
-/** Returns a sorted copy. Unknown values always sort last. */
+/**
+ * Returns a sorted copy. Unknown values always sort last. What is equal keeps
+ * its order: the one in which it was found, which is that of the page.
+ */
 export function sortAssets<R extends MediaRecord>(
   assets: Asset<R>[],
   key: SortKey,
@@ -214,7 +217,7 @@ export function sortAssets<R extends MediaRecord>(
       key === 'relevance'
         ? compareRelevance(one, other)
         : compareValues(sortValue(a, key), sortValue(b, key), direction);
-    return primary !== 0 ? primary : tieBreak(a, b);
+    return primary || a.detectedAt - b.detectedAt;
   });
 }
 

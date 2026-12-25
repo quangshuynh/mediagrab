@@ -329,6 +329,36 @@ describe('sortRecords', () => {
     ]);
   });
 
+  it('puts larger pictures first when the sizes of the files are not known', () => {
+    const picture = (width: number | null, height = width) =>
+      record({ category: 'image', width, height });
+    const [icon, unknown, photo, small] = [
+      picture(24),
+      picture(null),
+      picture(1280, 720),
+      picture(320, 180),
+    ] as const;
+    const known = record({ category: 'image', size: 900 });
+    expect(sortRecords([icon, unknown, photo, small, known], 'relevance', 'desc')).toEqual([
+      known,
+      photo,
+      small,
+      icon,
+      unknown,
+    ]);
+  });
+
+  it('keeps the order of the page when nothing else decides', () => {
+    const names = ['now.ogg', 'version-3.ogg', 'version-2.ogg', 'version-1.ogg', 'cover.ogg'];
+    // Their ids, which are made from their addresses, say nothing.
+    const files = names.map((filename, index) =>
+      record({ id: `r${9 - index}`, category: 'audio', filename, detectedAt: 5 }),
+    );
+    for (const key of ['relevance', 'size', 'detected'] as const) {
+      expect(sortRecords(files, key, 'desc').map((one) => one.filename)).toEqual(names);
+    }
+  });
+
   it('puts what the page plays now before what it played earlier or only links to', () => {
     const stream = (duration: number, shownBy: MediaRecord['shownBy'] = null) =>
       record({
