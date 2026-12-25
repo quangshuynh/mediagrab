@@ -47,9 +47,11 @@ const MANUAL_SCAN_WINDOW_MS = 10_000;
 const CLOCK_TOLERANCE_MS = 10;
 /** A click that leads to another page may load its media this long before the address changes. */
 const MAX_LEAD_MS = 10_000;
-/** A length that keeps changing is read again after 1, 2, 4… seconds, at last every few minutes. */
-const LENGTH_CHECK_MS = 1000;
-const MAX_LENGTH_DOUBLINGS = 8;
+/** What may change without a word is read again after 1, 2, 4… seconds, at last every few minutes. */
+const NEXT_LOOK_MS = 1000;
+const MAX_LOOK_DOUBLINGS = 8;
+/** What the browser has turned to by itself for so long is what the page shows now. */
+const GONE_BACK_MS = 5000;
 /** New titles followed per route: some pages count down in their title, or make it blink. */
 const MAX_TITLE_UPDATES = 10;
 const OBSERVED_ATTRIBUTES = [
@@ -180,8 +182,8 @@ class Detector implements DetectorHandle {
   /** What the head of the page names, each with the address that was shown when it came there. */
   private inHead = new Map<string, { found: RawItem; page: string }>();
   private headChanged = false;
-  private readonly lengthChecks = new WeakMap<Content, number>();
-  private readonly lengthTimers = new Map<Content, ReturnType<typeof setTimeout>>();
+  private readonly looks = new WeakMap<Content, number>();
+  private readonly lookTimers = new Map<Content, ReturnType<typeof setTimeout>>();
   private mutationTimer: ReturnType<typeof setTimeout> | null = null;
   private mutationFirstAt = 0;
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
@@ -299,8 +301,8 @@ class Detector implements DetectorHandle {
     this.resourceObserver?.disconnect();
     if (this.mutationTimer) clearTimeout(this.mutationTimer);
     if (this.flushTimer) clearTimeout(this.flushTimer);
-    for (const timer of this.lengthTimers.values()) clearTimeout(timer);
-    this.lengthTimers.clear();
+    for (const timer of this.lookTimers.values()) clearTimeout(timer);
+    this.lookTimers.clear();
     for (const cleanup of this.cleanups.splice(0)) cleanup();
     for (const root of this.listeningTo.splice(0)) {
       for (const type of MEDIA_EVENTS) {
@@ -597,7 +599,10 @@ class Detector implements DetectorHandle {
       const key = elementKeyOf(element);
       this.mediaElements.set(key, element);
       const at = loadedAt ?? since;
-      content = this.playback.noteElement(key, { ...playingOf(element, base), at });
+      const playing = playingOf(element, base);
+      const chosen = playing.chosen || this.hasGoneBack(key);
+      content = this.playback.noteElement(key, { ...playing, chosen, at });
+      if (isLeftOver(content)) this.lookAgain(element);
       since = content.startedAt;
       this.playback.noteLoaded(key, isLoaded(element), performance.now());
     }
@@ -621,6 +626,13 @@ class Detector implements DetectorHandle {
       this.leave(before.filter((found) => !now.has(reportKey(found))));
     }
     return items;
+  }
+
+  /** Whether an element has played what was left in the page for so long that the page means it. */
+  private hasGoneBack(element: string): boolean {
+    const content = this.playback.contentOf(element);
+    if (!content || !isLeftOver(content)) return false;
+    return performance.now() - (content.startedAt ?? 0) >= GONE_BACK_MS;
   }
 
   /** Notices what has left the page. */
@@ -837,7 +849,8 @@ class Detector implements DetectorHandle {
   private readonly onMediaEvent = (event: Event) => {
     const target = event.target as Element | null;
     if (!target || this.stopped) return;
-    if (event.type === 'durationchange') this.followLength(target);
+    // The length of a stream may become known little by little.
+    if (event.type === 'durationchange') this.lookAgain(target);
     else if (event.type === 'progress') {
       if (!isMediaElement(target)) return;
       this.playback.noteLoaded(elementKeyOf(target), isLoaded(target), event.timeStamp);
@@ -848,20 +861,20 @@ class Detector implements DetectorHandle {
     }
   };
 
-  /** The length of a stream may become known little by little. It is read again, ever more rarely. */
-  private followLength(element: Element): void {
+  /** Reads a media element again after a while, and ever more rarely as long as it plays the same. */
+  private lookAgain(element: Element): void {
     const content = this.playback.contentOf(elementKeyOf(element));
-    if (!content || this.lengthTimers.has(content)) return;
-    const checks = this.lengthChecks.get(content) ?? 0;
-    this.lengthChecks.set(content, checks + 1);
+    if (!content || this.lookTimers.has(content)) return;
+    const looks = this.looks.get(content) ?? 0;
+    this.looks.set(content, looks + 1);
     const timer = setTimeout(
       () => {
-        this.lengthTimers.delete(content);
+        this.lookTimers.delete(content);
         if (element.isConnected) this.enqueue(this.scan(element));
       },
-      LENGTH_CHECK_MS * 2 ** Math.min(checks, MAX_LENGTH_DOUBLINGS),
+      NEXT_LOOK_MS * 2 ** Math.min(looks, MAX_LOOK_DOUBLINGS),
     );
-    this.lengthTimers.set(content, timer);
+    this.lookTimers.set(content, timer);
   }
 
   /** The background tells detectors to stop when their site is no longer allowed. */

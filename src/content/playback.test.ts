@@ -16,6 +16,7 @@ const NOTHING = {
   offered: [],
   mediaSource: false,
   identifiers: [],
+  chosen: false,
   at: null,
 } satisfies Playing;
 
@@ -28,6 +29,7 @@ describe('PlaybackLog', () => {
       offered: [],
       mediaSource: true,
       identifiers,
+      chosen: true,
       at,
     });
   const owners = () =>
@@ -129,6 +131,7 @@ describe('PlaybackLog', () => {
         addresses: [`blob:https://course.test/${blob}`],
         offered: offer(...offered),
         mediaSource: true,
+        chosen: true,
         at,
       });
 
@@ -270,6 +273,19 @@ describe('PlaybackLog', () => {
         streams('two', [STREAM], 60_040);
         log.noteRequest(STREAM, script);
         expect(shown()).toEqual([[STREAM, 2]]);
+      });
+
+      it('are what the element plays when the page wants them, as after an advertisement', () => {
+        chooses([FILE]);
+        for (const [play, ad] of [1000, 90_000].entries()) {
+          streams(`ad${ad}`, [FILE], ad);
+          const film = { play: 2 * play + 3, startedAt: ad + 20_000 };
+          expect(chooses([FILE], ad + 20_000)).toMatchObject({ ...film, leftover: [FILE] });
+          const wanted = { ...NOTHING, addresses: [FILE], chosen: true, at: ad + 21_000 };
+          expect(log.noteElement('m1', wanted)).toMatchObject({ ...film, leftover: [] });
+          // It remains so when the video is paused.
+          expect(chooses([FILE])).toMatchObject({ ...film, leftover: [] });
+        }
       });
 
       it('go on in an element that the page gives their address', () => {

@@ -45,6 +45,8 @@ export interface Playing {
   offered: Array<{ url: string; playlist: boolean }>;
   mediaSource: boolean;
   identifiers: string[];
+  /** The page wants this played. Otherwise the browser may only have turned to what is left there. */
+  chosen: boolean;
   /** When this began, if the detector knows. */
   at: number | null;
 }
@@ -122,6 +124,8 @@ export class PlaybackLog {
         else known.addresses = [...now.addresses, ...namedFor(known, now)];
       }
       if (takenOver) known.startedAt = now.at ?? known.startedAt;
+      if (now.chosen)
+        known.leftover = known.leftover.filter((url) => !known.addresses.includes(url));
       known.mediaSource ||= now.mediaSource;
       known.endedAt = null;
       for (const identifier of identifiersOf(now, known.addresses)) {
@@ -402,9 +406,10 @@ function beginning(
 ): Pick<Content, 'startedAt' | 'addresses' | 'offered' | 'leftover'> {
   const before = known ? [...known.addresses, ...known.offered] : [];
   // When a script lets go of the element, the browser turns to what is left in the page.
-  const left = known?.mediaSource
-    ? now.addresses.filter((address) => known.leftover.includes(address))
-    : [];
+  const left =
+    known?.mediaSource && !now.chosen
+      ? now.addresses.filter((address) => known.leftover.includes(address))
+      : [];
   const urls = now.offered.map(({ url }) => url);
   const fresh = now.offered.filter(({ url }) => !before.includes(url));
   const isStream = now.mediaSource && fresh.some(({ playlist }) => playlist);

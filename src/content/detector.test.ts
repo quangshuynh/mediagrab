@@ -661,6 +661,57 @@ describe('players and their streams', () => {
       });
     });
 
+    describe('and goes back to that after an advertisement', () => {
+      const AD = 'https://ads.test/a1/master.m3u8';
+      /** The advertisement takes the element before the film has played. */
+      const open = async (attributes = '') => {
+        document.body.innerHTML = `<video controls title="The Film" ${attributes}><source src="${FILE}"></video>`;
+        startDetector();
+        await settle();
+        give('blob:https://site.test/ad');
+        request(AD);
+        await settle();
+        sent = [];
+        return document.querySelector('video')!;
+      };
+      /** The script lets go of the element, and the browser turns to the file of the page. */
+      const letGo = (video: HTMLVideoElement) => {
+        video.removeAttribute('src');
+        Object.defineProperty(video, 'currentSrc', { value: FILE, configurable: true });
+        Object.defineProperty(video, 'duration', { value: 5400, configurable: true });
+        video.dispatchEvent(new Event('loadstart'));
+      };
+      const film = ['lesson-1.mp4', 'video', 3];
+
+      it('shows it at once when a script has it played', async () => {
+        const video = await open();
+        letGo(video);
+        await video.play();
+        video.dispatchEvent(new Event('loadedmetadata'));
+        await settle();
+        expect(played()).toEqual([film]);
+        expect(reported()).toMatchObject([{ title: 'The Film', duration: 5400 }]);
+      });
+
+      it('shows it at once when a script gives the element its address', async () => {
+        await open();
+        give(FILE);
+        await settle();
+        expect(played()).toEqual([film]);
+      });
+
+      it.each(['', 'autoplay'])('shows it when it stays there (%s)', async (attributes) => {
+        const video = await open(attributes);
+        letGo(video);
+        // The browser itself starts what is to play automatically: that says nothing yet.
+        if (attributes) await video.play();
+        await vi.advanceTimersByTimeAsync(3000);
+        expect(played()).toEqual([]);
+        await vi.advanceTimersByTimeAsync(6000);
+        expect(played()).toEqual([film]);
+      });
+    });
+
     it('is tied to the stream that the page names, and then to the next one', async () => {
       document.body.innerHTML = `<video controls title="Lesson 1"><source src="${STREAM}"></video>`;
       startDetector();

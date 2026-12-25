@@ -163,6 +163,28 @@ test.describe('streams played by the browser', () => {
   });
 });
 
+test.describe('an advertisement in the player of a film', () => {
+  test('comes after the film as soon as that plays', async ({ mg }) => {
+    const page = await mg.openPage('/players/preroll.html');
+    const tabId = await mg.tabId(page);
+    await mg.waitForRecords(tabId, (records) => records.some(({ title }) => title === 'The Film'));
+    const popup = await mg.popupFor(page);
+    const entries = popup.getByRole('list', { name: 'Detected media' }).locator(':scope > li');
+    const inPlayer = entries.filter({ hasText: "Shown in the page's player." });
+
+    await page.click('#play');
+    await expect(inPlayer.filter({ hasText: 'HLS' })).toHaveCount(1);
+    await expect(entries).toHaveCount(2);
+
+    await page.click('#skip');
+    await expect(inPlayer).toHaveCount(0);
+    await expect(entries).toHaveCount(2);
+    for (const fact of ['The Film', 'MP4', '480×270', '0:03']) {
+      await expect(entries.first()).toContainText(fact);
+    }
+  });
+});
+
 test.describe('redirected files', () => {
   test('lists a file under the address of the page, not of the server it leads to', async ({
     mg,

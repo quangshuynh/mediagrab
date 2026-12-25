@@ -393,7 +393,7 @@ function surroundings(element: Element): Element[] {
 /** What a media element plays, and which identifiers its page puts around it. */
 export function playingOf(element: HTMLMediaElement, base: string): Omit<Playing, 'at'> {
   if (showsCall(element)) {
-    return { addresses: [], offered: [], mediaSource: false, identifiers: [] };
+    return { addresses: [], offered: [], mediaSource: false, identifiers: [], chosen: false };
   }
   const { used, offered, factsOf } = sourcesOf(element, base);
   const identifiers = surroundings(element).flatMap((around) =>
@@ -406,6 +406,7 @@ export function playingOf(element: HTMLMediaElement, base: string): Omit<Playing
     offered: offered.map((url) => ({ url, playlist: isPlaylist(url, factsOf(url).mime) })),
     mediaSource: used.length > 0 && used.every(isScripted),
     identifiers: [...new Set(identifiers)],
+    chosen: element.hasAttribute('src') || (!element.paused && !element.autoplay),
   };
 }
 
