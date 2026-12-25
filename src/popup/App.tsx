@@ -22,11 +22,12 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { ScanResponse, TabStateResponse } from '../core/api';
 import { statusContext, summarizeDiagnostics, type DiagnosticsSummary } from '../core/diagnostics';
 import type { DownloadJob } from '../core/download/types';
+import { groupAssets, membersOf, type Asset } from '../core/media/assets';
 import {
-  countByCategory,
+  countAssets,
+  filterAssets,
   filterOptionsFromSettings,
-  filterRecords,
-  sortRecords,
+  sortAssets,
   type CategoryFilter,
   type SortKey,
 } from '../core/media/filter';
@@ -42,6 +43,14 @@ import type { Settings } from '../core/settings/settings';
 import { formatSpeed } from '../core/util/format';
 import { ext } from '../platform/browser';
 import { requestSiteAccess } from '../platform/permissions';
+import {
+  AssetExtras,
+  PlayerNote,
+  playerNote,
+  shownRecord,
+  UnassignedPlaylists,
+  useRowLimit,
+} from '../ui/assets';
 import { CATEGORY_META } from '../ui/categories';
 import {
   Button,
@@ -149,15 +158,16 @@ export function PopupApp() {
     () => filterOptionsFromSettings(settings, { category, query, showHidden }),
     [settings, category, query, showHidden],
   );
-  const records = tabState?.records ?? [];
-  const counts = countByCategory(records, { ...filterOptions, category: 'all' });
-  const visible = sortRecords(
-    filterRecords(records, filterOptions),
-    sort,
-    sort === 'name' ? 'asc' : 'desc',
-  );
-  const checking = useStreamChecks(visible);
-  const hiddenCount = records.filter((record) => record.hidden).length;
+  const list = useMemo(() => groupAssets(tabState?.records ?? []), [tabState]);
+  const counts = useMemo(() => countAssets(list, filterOptions), [list, filterOptions]);
+  const shown = useMemo(() => {
+    const { assets, unassigned } = filterAssets(list, filterOptions);
+    return { assets: sortAssets(assets, sort, sort === 'name' ? 'asc' : 'desc'), unassigned };
+  }, [list, filterOptions, sort]);
+  const [rowLimit, moreRows] = useRowLimit(shown.assets.length);
+  const checking = useStreamChecks(shown.assets.map((asset) => asset.primary));
+  const isEmpty = shown.assets.length === 0 && shown.unassigned.length === 0;
+  const hiddenCount = list.assets.filter((asset) => asset.primary.hidden).length;
   const jobsByMedia = useMemo(() => latestJobsByMedia(jobs), [jobs]);
   const summary = useMemo(() => (tabState ? summarizeDiagnostics(tabState) : null), [tabState]);
   const context = useMemo(() => (tabState ? statusContext(tabState) : null), [tabState]);
@@ -179,8 +189,14 @@ export function PopupApp() {
     [settings.downloads.saveAs],
   );
 
-  const hide = useCallback((record: MediaRecord, hidden: boolean) => {
-    void request({ type: 'media/set-hidden', tabId: record.tabId, mediaIds: [record.id], hidden });
+  const hide = useCallback((asset: Asset, hidden: boolean) => {
+    const mediaIds = membersOf(asset).map((record) => record.id);
+    void request({
+      type: 'media/set-hidden',
+      tabId: asset.primary.tabId,
+      mediaIds,
+      hidden,
+    });
   }, []);
 
   const scanning =
@@ -284,8 +300,8 @@ export function PopupApp() {
           onRetry={runScan}
         />
       );
-    if (scanning && records.length === 0) return <LoadingList />;
-    if (records.length === 0 || (visible.length === 0 && !query && category === 'all')) {
+    if (scanning && isEmpty && !query && category === 'all') return <LoadingList />;
+    if (isEmpty && !query && category === 'all') {
       return (
         <EmptyState
           icon={Search}
@@ -330,31 +346,38 @@ export function PopupApp() {
           </label>
           <Select label="Sort" value={sort} onChange={setSort} options={SORT_OPTIONS} />
         </div>
-        <StreamAccessNotice records={visible} />
-        {visible.length === 0 ? (
+        <StreamAccessNotice records={[...shown.assets.flatMap(membersOf), ...shown.unassigned]} />
+        {isEmpty ? (
           <EmptyState icon={Search} title="Nothing matches">
             Try another search or category.
           </EmptyState>
         ) : (
-          <ul
-            className="min-h-0 flex-1 divide-y divide-line overflow-y-auto bg-surface"
-            aria-label="Detected media"
-          >
-            {visible.map((record) => (
-              <MediaRow
-                key={record.id}
-                record={record}
-                status={context ? playerStatus(record, context) : null}
-                checking={checking.has(record.id)}
-                job={jobsByMedia.get(record.id) ?? null}
-                settings={settings}
-                onDownload={download}
-                onHide={hide}
-                onOpen={(kind) => setSheet({ kind, record })}
-                onRescan={runScan}
-              />
-            ))}
-          </ul>
+          <div className="min-h-0 flex-1 overflow-y-auto bg-surface">
+            <ul className="divide-y divide-line" aria-label="Detected media">
+              {shown.assets.slice(0, rowLimit).map((asset) => (
+                <MediaRow
+                  key={asset.id}
+                  asset={asset}
+                  status={context ? playerStatus(asset.player ?? asset.primary, context) : null}
+                  note={playerNote(asset, (id) => tabState?.records.find((one) => one.id === id))}
+                  checking={checking.has(asset.id)}
+                  jobs={jobsByMedia}
+                  settings={settings}
+                  onDownload={download}
+                  onHide={hide}
+                  onOpen={(kind) => setSheet({ kind, record: asset.primary })}
+                  onRescan={runScan}
+                />
+              ))}
+            </ul>
+            {moreRows}
+            <UnassignedPlaylists
+              records={shown.unassigned}
+              settings={settings}
+              jobs={jobsByMedia}
+              onDownload={download}
+            />
+          </div>
         )}
         {hiddenCount > 0 ? (
           <button
@@ -514,33 +537,42 @@ function CategoryLanes({
   );
 }
 
+/** What a player says itself, even when the stream that it shows is listed. */
+const SPEAKS_FOR_ITSELF = new Set<PlayerStatus>(['protected', 'official-download']);
+
 function MediaRow({
-  record,
+  asset,
   status,
+  note,
   checking,
-  job,
+  jobs,
   settings,
   onDownload,
   onHide,
   onOpen,
   onRescan,
 }: {
-  record: MediaRecord;
-  /** Set for players: what MediaGrab can tell about the video they show. */
+  asset: Asset;
+  /** Set when there is a player: what MediaGrab can tell about the video it shows. */
   status: PlayerStatus | null;
+  /** Which player shows the stream. */
+  note: string | null;
   checking: boolean;
-  job: DownloadJob | null;
+  jobs: ReadonlyMap<string, DownloadJob>;
   settings: Settings;
   onDownload: (
     record: MediaRecord,
     options?: { saveAs?: boolean; stream?: StreamSelection },
   ) => void;
-  onHide: (record: MediaRecord, hidden: boolean) => void;
+  onHide: (asset: Asset, hidden: boolean) => void;
   onOpen: (kind: 'preview' | 'details') => void;
   onRescan: () => void;
 }) {
   const [copied, copy] = useCopy();
-  const watchUrl = record.player?.watchUrl ?? null;
+  const record = shownRecord(asset);
+  const player = asset.player ?? record;
+  const watchUrl = player.player?.watchUrl ?? null;
+  const job = jobs.get(record.id);
   const meta = CATEGORY_META[record.category];
   const url = copyableUrl(record);
   const unsupported = record.capability === 'none';
@@ -577,11 +609,12 @@ function MediaRow({
           <p className="mt-0.5 text-[11px] text-warning">Likely advertisement</p>
         ) : null}
         {record.hidden ? <p className="mt-0.5 text-[11px] text-muted">Hidden</p> : null}
-        {status ? (
-          <PlayerNotice record={record} status={status} onRescan={onRescan} />
+        {status && (!asset.player || SPEAKS_FOR_ITSELF.has(status)) ? (
+          <PlayerNotice record={player} status={status} onRescan={onRescan} />
         ) : (
           <UnsupportedReason record={record} />
         )}
+        {note ? <PlayerNote note={note} shown={asset.player != null} /> : null}
         {record.capability === 'stream' ? (
           <StreamControls
             record={record}
@@ -591,6 +624,7 @@ function MediaRow({
           />
         ) : null}
         {job ? <JobStatus job={job} /> : null}
+        <AssetExtras asset={asset} settings={settings} jobs={jobs} onDownload={onDownload} />
         {copied ? <p className="mt-0.5 text-[11px] text-success">Copied</p> : null}
       </div>
       <div className="flex shrink-0 items-start gap-0.5">
@@ -647,8 +681,8 @@ function MediaRow({
             },
             { label: 'Details', icon: Info, onSelect: () => onOpen('details') },
             record.hidden
-              ? { label: 'Show again', icon: Eye, onSelect: () => onHide(record, false) }
-              : { label: 'Hide', icon: EyeOff, onSelect: () => onHide(record, true) },
+              ? { label: 'Show again', icon: Eye, onSelect: () => onHide(asset, false) }
+              : { label: 'Hide', icon: EyeOff, onSelect: () => onHide(asset, true) },
           ]}
         />
       </div>

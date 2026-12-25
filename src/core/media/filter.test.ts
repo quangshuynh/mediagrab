@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest';
+import { assetOf, groupAssets, type Asset } from './assets';
 import {
-  countByCategory,
+  countAssets,
   DEFAULT_FILTER,
-  filterRecords,
-  sortRecords,
+  filterAssets,
+  sortAssets,
   type FilterOptions,
+  type SortDirection,
+  type SortKey,
 } from './filter';
-import type { MediaRecord } from './types';
+import type { MediaRecord, StreamInfo } from './types';
 
 let sequence = 0;
 function record(overrides: Partial<MediaRecord>): MediaRecord {
@@ -57,6 +60,44 @@ const filter = (overrides: Partial<FilterOptions> = {}): FilterOptions => ({
   ...DEFAULT_FILTER,
   ...overrides,
 });
+
+const primaries = (assets: Asset[]) => assets.map((asset) => asset.primary);
+/** Records that nothing ties together: lists of entries read like lists of records. */
+const filterRecords = (records: MediaRecord[], options: FilterOptions) =>
+  primaries(filterAssets(groupAssets(records), options).assets);
+const countByCategory = (records: MediaRecord[], options: FilterOptions) =>
+  countAssets(groupAssets(records), options);
+const sortRecords = (records: MediaRecord[], key: SortKey, direction: SortDirection) =>
+  primaries(sortAssets(records.map(assetOf), key, direction));
+
+const streamInfo = (overrides: Partial<StreamInfo> = {}): StreamInfo => ({
+  protocol: 'hls',
+  state: 'pending',
+  error: null,
+  analysis: null,
+  observedSegments: 0,
+  ...overrides,
+});
+/** A lesson as the store ties it together: its stream, player, subtitles and a quality. */
+function lesson(overrides: Partial<MediaRecord> = {}) {
+  const player = record({ title: 'Lesson 1', playback: 'm1-1', capability: 'none' });
+  const stream = record({
+    category: 'stream',
+    capability: 'stream',
+    title: 'Lesson 1',
+    stream: streamInfo(),
+    shownBy: { players: [player.id], by: 'page', content: 'm1-1', named: true },
+    ...overrides,
+  });
+  const subtitles = record({ category: 'subtitle', filename: 'deutsch.vtt', playback: 'm1-1' });
+  const quality = record({
+    category: 'stream',
+    capability: 'stream',
+    stream: streamInfo(),
+    partOf: { stream: stream.id },
+  });
+  return { player, stream, subtitles, quality, all: [player, stream, subtitles, quality] };
+}
 
 describe('filterRecords', () => {
   it('filters by category', () => {
@@ -114,6 +155,69 @@ describe('filterRecords', () => {
         }),
       ),
     ).toEqual([video]);
+  });
+});
+
+describe('filterAssets', () => {
+  const ids = (records: MediaRecord[], options: FilterOptions) =>
+    filterRecords(records, options).map((one) => one.id);
+
+  it('finds an entry by anything beneath it', () => {
+    const { stream, all } = lesson();
+    const other = record({ title: 'Lesson 2' });
+    expect(ids([...all, other], filter({ query: 'lesson deutsch' }))).toEqual([stream.id]);
+  });
+
+  it('lists what is beneath an entry when its own category is asked for', () => {
+    const { stream, subtitles, all } = lesson();
+    expect(ids(all, filter({ category: 'subtitle' }))).toEqual([subtitles.id]);
+    expect(ids(all, filter({ category: 'stream' }))).toEqual([stream.id]);
+    // The video that the page shows is the stream.
+    expect(ids(all, filter({ category: 'video' }))).toEqual([stream.id]);
+    expect(countByCategory(all, filter())).toMatchObject({
+      all: 1,
+      video: 1,
+      stream: 1,
+      subtitle: 1,
+      audio: 0,
+    });
+  });
+
+  it('hides an entry with everything beneath it', () => {
+    const { all } = lesson({ hidden: true });
+    expect(ids(all, filter())).toEqual([]);
+    expect(ids(all, filter({ category: 'subtitle' }))).toEqual([]);
+    expect(ids(all, filter({ showHidden: true }))).toHaveLength(1);
+  });
+
+  it('keeps the player and subtitles of a stream when streams are turned off', () => {
+    const { player, subtitles, all } = lesson();
+    const enabledCategories = { ...DEFAULT_FILTER.enabledCategories, stream: false };
+    expect(ids(all, filter({ enabledCategories }))).toEqual([player.id, subtitles.id]);
+  });
+
+  it('leaves out subtitles beneath an entry when subtitles are turned off', () => {
+    const { all } = lesson();
+    const enabledCategories = { ...DEFAULT_FILTER.enabledCategories, subtitle: false };
+    const [asset] = filterAssets(groupAssets(all), filter({ enabledCategories })).assets;
+    expect(asset).toMatchObject({ subtitles: [], parts: [{}] });
+  });
+
+  it('filters the playlists that belong to no known stream like streams', () => {
+    const loose = record({
+      category: 'stream',
+      stream: streamInfo(),
+      partOf: { stream: null },
+      url: 'https://cdn.test/9c1/rendition.m3u8',
+    });
+    const unassigned = (options: Partial<FilterOptions>) =>
+      filterAssets(groupAssets([loose]), filter(options)).unassigned.length;
+    expect(unassigned({})).toBe(1);
+    expect(unassigned({ category: 'video' })).toBe(0);
+    expect(unassigned({ query: 'rendition' })).toBe(1);
+    expect(unassigned({ query: 'lesson' })).toBe(0);
+    // They are no entries of their own.
+    expect(countByCategory([loose], filter()).all).toBe(0);
   });
 });
 
@@ -200,6 +304,24 @@ describe('sortRecords', () => {
       click,
       icon,
     ]);
+  });
+
+  it('puts streams that cannot be had after those that can, and previews after both', () => {
+    const stream = (overrides: Partial<MediaRecord>, info: Partial<StreamInfo> = {}) =>
+      record({
+        category: 'stream',
+        capability: 'stream',
+        stream: streamInfo(info),
+        ...overrides,
+      });
+    const failure = { status: 403, origin: null, access: true, at: 1 };
+    const refused = stream({}, { state: 'failed', failure: { ...failure, reason: 'refused' } });
+    // The user can do something about this one.
+    const waiting = stream({}, { state: 'failed', failure: { ...failure, reason: 'permission' } });
+    const preview = stream({ preview: true, duration: 5 });
+    const [short, long] = [stream({ duration: 60 }), stream({ duration: 900 })];
+    const sorted = sortRecords([refused, preview, short, waiting, long], 'relevance', 'desc');
+    expect(sorted).toEqual([long, short, waiting, refused, preview]);
   });
 
   it('does not mutate the input array', () => {

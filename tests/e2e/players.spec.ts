@@ -161,7 +161,9 @@ test.describe('player guidance and diagnostics in the popup', () => {
 
     await page.getByRole('link', { name: '1. Welcome' }).click();
     await expect(status).toHaveText('Stream detected');
-    await expect(list.getByText(/listed separately/)).toBeVisible();
+    // The stream and the player that shows it are one entry.
+    await expect(list.getByRole('listitem')).toHaveCount(1);
+    await expect(list.locator('[data-player-status="stream"]')).toBeVisible();
   });
 
   test('shows diagnostics and exports them without page addresses, titles or tokens', async ({

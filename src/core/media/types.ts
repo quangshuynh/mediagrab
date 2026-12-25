@@ -260,6 +260,8 @@ export interface MediaRecord {
    * its subtitles share this until the element goes on to something else.
    */
   playback?: string | null;
+  /** What other media elements share with it that play the same file. */
+  playedAlso?: string[];
   /** It plays without sound and controls, over and over or on a link, as previews do. */
   preview?: boolean;
   /** Streams: the player that shows it, or the players that may. */

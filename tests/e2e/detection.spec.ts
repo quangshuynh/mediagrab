@@ -172,12 +172,13 @@ test.describe('automatic detection', () => {
     expect(state.records).toEqual([]);
   });
 
-  test('shows the number of downloadable items on the toolbar badge', async ({ mg }) => {
+  test('shows the number of downloadable entries on the toolbar badge', async ({ mg }) => {
     const page = await mg.openPage('/audio.html');
     const tabId = await mg.tabId(page);
     await mg.waitForRecords(tabId, (items) => items.length >= 7);
     await expect
       .poll(() => mg.worker.evaluate((id) => chrome.action.getBadgeText({ tabId: id }), tabId))
-      .toBe('7');
+      // Two of the seven files are the same sound in two formats.
+      .toBe('6');
   });
 });

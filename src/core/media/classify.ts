@@ -423,6 +423,8 @@ function classifyHttp(candidate: MediaCandidate): ClassificationResult {
     codecs,
     width: best?.width ?? base.width,
     height: best ? null : base.height,
+    // The size of a playlist says nothing about the media that it lists.
+    size: category === 'stream' ? null : base.size,
     capability,
     unsupported: unsupportedInfo,
     filename,

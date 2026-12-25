@@ -199,6 +199,11 @@ describe('pageStatus', () => {
     ['nothing', [], 'no-media'],
     ['a direct video', [record()], 'media'],
     ['a stream with its player', [stream(), player({ kind: 'element', started: true })], 'stream'],
+    [
+      'a refused stream among playlists that are probably its qualities',
+      [failedStream({}), { ...stream(), partOf: { stream: null } }],
+      'stream-unavailable',
+    ],
     ['only images', [record({ category: 'image', container: 'jpg' })], 'media'],
     [
       'an unreadable embed and a YouTube player',

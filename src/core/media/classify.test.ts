@@ -208,6 +208,10 @@ describe('classifyCandidate: direct files', () => {
     expect(
       media(classifyCandidate(candidate('https://x.test/a.mp4', { size: 1048576 }))).size,
     ).toBe(1048576);
+    // This is the size of the playlist, not of the video that it lists.
+    expect(
+      media(classifyCandidate(candidate('https://x.test/a.m3u8', { size: 1638 }))).size,
+    ).toBeNull();
   });
 
   it('marks infinite durations as live and does not store them as a duration', () => {

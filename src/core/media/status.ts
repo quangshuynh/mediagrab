@@ -60,8 +60,19 @@ export function isInterfaceSound(record: MediaRecord): boolean {
   );
 }
 
+/** Longer ones may be the video itself, on a page that mutes and repeats it. */
+const MAX_PREVIEW_SECONDS = 60;
+
+/** A short clip that plays by itself without sound or controls, as pages show it in place of a picture. */
+export function isPreviewClip(record: MediaRecord): boolean {
+  return (
+    record.preview === true && (record.duration == null || record.duration <= MAX_PREVIEW_SECONDS)
+  );
+}
+
+/** Playlists that are only parts of streams say nothing about whether a stream can be had. */
 function isStream(record: MediaRecord): boolean {
-  return record.capability === 'stream' && !record.likelyAd;
+  return record.capability === 'stream' && !record.likelyAd && !record.partOf;
 }
 
 /** A stream that can be saved, or that nothing is known to stand in the way of. */

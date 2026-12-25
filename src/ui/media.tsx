@@ -4,6 +4,7 @@ import type { DownloadStartResponse } from '../core/api';
 import { isTerminal } from '../core/download/state';
 import type { DownloadJob } from '../core/download/types';
 import { PROVIDERS } from '../core/media/providers';
+import { isPreviewClip } from '../core/media/status';
 import type { MediaRecord } from '../core/media/types';
 import type { StreamSelection } from '../core/messages';
 import { classifyScheme, safeExternalUrl } from '../core/security/url';
@@ -21,7 +22,7 @@ import { cx, ProgressBar } from './components';
 import { request } from './hooks';
 
 export function mediaName(record: MediaRecord): string {
-  return record.title ?? record.filename;
+  return record.title ?? (isPreviewClip(record) ? 'Preview clip' : record.filename);
 }
 
 export function formatLabel(record: MediaRecord): string {
@@ -77,6 +78,8 @@ export function MediaThumb({
   );
 }
 
+const PREVIEW_REASON = 'A short clip that the page plays by itself, without sound or controls.';
+
 /** Known metadata only; nothing is shown for values MediaGrab does not know. */
 export function MediaFacts({ record }: { record: MediaRecord }) {
   const facts: string[] = [];
@@ -98,6 +101,11 @@ export function MediaFacts({ record }: { record: MediaRecord }) {
       <span className="rounded bg-sunken px-1.5 py-px text-[11px] font-medium tracking-wide text-ink">
         {formatLabel(record)}
       </span>
+      {isPreviewClip(record) ? (
+        <span title={PREVIEW_REASON} data-preview>
+          Preview
+        </span>
+      ) : null}
       {facts.map((fact) => (
         <span key={fact}>{fact}</span>
       ))}
@@ -231,6 +239,7 @@ export function DetailsView({ record, actions }: { record: MediaRecord; actions?
         ['Detected by', methodLabel(record)],
         ['Detected at', new Date(record.detectedAt).toLocaleString()],
         ['Likely advertisement', record.likelyAd ? 'Yes' : 'No'],
+        ['Likely preview', isPreviewClip(record) ? `Yes. ${PREVIEW_REASON}` : 'No'],
         [
           'Media URL',
           <span className="break-all">

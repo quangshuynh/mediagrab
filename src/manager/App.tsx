@@ -6,7 +6,9 @@ import {
   SlidersHorizontal,
   type LucideIcon,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { groupAssets } from '../core/media/assets';
+import { countAssets, filterOptionsFromSettings } from '../core/media/filter';
 import { cx } from '../ui/components';
 import { useBackground, useSettings, useTheme } from '../ui/hooks';
 import { Logo } from '../ui/Logo';
@@ -50,8 +52,13 @@ export function ManagerApp({ initialView = 'library' }: { initialView?: ManagerV
   }, [view]);
 
   const activeDownloads = background.jobs.filter(isActiveJob).length;
+  const { library } = background;
+  const detected = useMemo(
+    () => countAssets(groupAssets(library), filterOptionsFromSettings(settings)).all,
+    [library, settings],
+  );
   const counts: Partial<Record<ManagerView, number>> = {
-    library: background.library.filter((record) => !record.hidden).length,
+    library: detected,
     downloads: activeDownloads,
   };
 

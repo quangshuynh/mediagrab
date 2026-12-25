@@ -1,3 +1,4 @@
+import type { Page } from '@playwright/test';
 import { type MediaRecord } from '../../src/core/media/types';
 import { CDN, expect, type ExtensionSession, test, until } from './harness';
 
@@ -13,6 +14,9 @@ interface LogEntry {
   status: number | null;
   referer: string | null;
 }
+
+/** A name by which a test finds its own requests, also when the server has served tests before. */
+const newRun = (name: string) => `${name}-${Date.now().toString(36)}`;
 
 /** What the video service was asked for in one test, found by the run in its signed addresses. */
 async function requestsOf(run: string) {
@@ -65,11 +69,12 @@ test.describe('a course page with signed streams', () => {
   test('ties the lesson, its preview and their qualities together without asking the service', async ({
     mg,
   }) => {
-    const page = await mg.openPage('/players/course.html?again=4&preview&run=tied');
+    const run = newRun('tied');
+    const page = await mg.openPage(`/players/course.html?again=4&preview&run=${run}`);
     const records = await settled(mg, await mg.tabId(page));
     const player = records.find((record) => record.player && !record.preview);
     // The page asked five times for the lesson, with a new address each time.
-    const pageRequests = (await requestsOf('tied')).filter((request) => request.kind === 'stream');
+    const pageRequests = (await requestsOf(run)).filter((request) => request.kind === 'stream');
     expect(pageRequests).toHaveLength(6);
     expect(streamOf(records, lesson(1))).toMatchObject({
       title: 'Lesson 1: Welcome',
@@ -81,7 +86,7 @@ test.describe('a course page with signed streams', () => {
     const others = records.filter((record) => record.stream && !record.partOf);
     expect(others).toHaveLength(2);
     expect(parts(records).length).toBeGreaterThanOrEqual(5);
-    expect(await askedByMediaGrab('tied')).toEqual([]);
+    expect(await askedByMediaGrab(run)).toEqual([]);
   });
 
   for (const [name, option] of [
@@ -149,5 +154,92 @@ test.describe('a course page with signed streams', () => {
       shownBy: { by: 'length' },
     });
     expect(streamOf(read, PREVIEW)).toMatchObject({ preview: true, shownBy: { by: 'length' } });
+  });
+});
+
+test.describe('the course page in the popup', () => {
+  const listOf = (popup: Page) => popup.getByRole('list', { name: 'Detected media' });
+  /** The entries themselves, without what opens beneath them. */
+  const entries = (popup: Page) => listOf(popup).locator(':scope > li');
+  const statusOf = (popup: Page) => popup.locator('span[data-page-status]');
+
+  test('lists the lesson and its preview once each, and asks for each only once', async ({
+    mg,
+  }) => {
+    const run = newRun('popup');
+    const page = await mg.openPage(`/players/course.html?again=4&preview&run=${run}`);
+    await settled(mg, await mg.tabId(page));
+    const popup = await mg.popupFor(page);
+    await expect(statusOf(popup)).toHaveText('Stream detected');
+    await expect(entries(popup)).toHaveCount(2);
+    const [first, second] = [entries(popup).nth(0), entries(popup).nth(1)];
+    await expect(first).toContainText('Lesson 1: Welcome');
+    await expect(first.getByRole('combobox', { name: 'Video quality' })).toBeVisible();
+    await expect(first.locator('[data-player-status="stream"]')).toBeVisible();
+    // The short clip is told apart from the lesson, and comes after it.
+    await expect(second).toContainText('Preview clip');
+    await expect(second.locator('[data-preview]')).toBeVisible();
+
+    const more = popup.locator('[data-unassigned]');
+    await expect(more).toContainText(/more playlists/);
+    await more.getByRole('button').click();
+    await expect(more).toContainText('The page does not say of which one.');
+    // The master playlist of each stream, and one of its qualities: nothing else, and nothing twice.
+    const asked = await askedByMediaGrab(run);
+    expect(asked.map((request) => request.kind).sort()).toEqual([
+      'quality',
+      'quality',
+      'stream',
+      'stream',
+    ]);
+  });
+
+  test('says that the service refuses a lesson, and leaves the service alone', async ({ mg }) => {
+    const run = newRun('refused');
+    const page = await mg.openPage(`/players/course.html?again=4&restricted&run=${run}`);
+    await settled(mg, await mg.tabId(page));
+    const popup = await mg.popupFor(page);
+    await expect(entries(popup)).toHaveCount(1);
+    await expect(popup.locator('[data-stream-failure="refused"]')).toContainText('HTTP 403');
+    await expect(statusOf(popup)).toHaveText('Stream found, but not available');
+    // MediaGrab may read this server: no permission would help.
+    await expect(popup.locator('[data-access-notice]')).toHaveCount(0);
+    expect(await askedByMediaGrab(run)).toHaveLength(1);
+    await popup.getByRole('button', { name: 'Check again' }).click();
+    await expect
+      .poll(async () => (await askedByMediaGrab(run)).map((request) => request.status))
+      .toEqual([403, 403]);
+  });
+
+  test('says when the address of a lesson has expired, without asking for it', async ({ mg }) => {
+    const run = newRun('expired');
+    const page = await mg.openPage(`/players/course.html?ttl=3&run=${run}`);
+    const tabId = await mg.tabId(page);
+    const [found] = (await settled(mg, tabId)).filter((record) => record.stream);
+    const claims = new URL(found?.url ?? '').searchParams.get('token')?.split('.')[1] ?? '';
+    const { exp } = JSON.parse(Buffer.from(claims, 'base64url').toString()) as { exp: number };
+    await page.waitForTimeout(Math.max(0, exp * 1000 - Date.now()) + 1100);
+    const popup = await mg.popupFor(page);
+    await expect(popup.locator('[data-stream-failure="expired"]')).toContainText('Reload the page');
+    expect(await askedByMediaGrab(run)).toEqual([]);
+    // As the message says, the page brings a new address.
+    await page.reload();
+    await expect(entries(popup).getByRole('combobox', { name: 'Video quality' })).toBeVisible();
+  });
+});
+
+test.describe('the course page when MediaGrab may read only the page', () => {
+  test.use({ build: 'standard' });
+
+  test('asks once for the servers of its streams', async ({ mg }) => {
+    const page = await mg.openPage('/players/course.html?again=4&preview&restricted&run=access');
+    await mg.triggerAction(page);
+    await settled(mg, await mg.tabId(page));
+    const popup = await mg.popupFor(page);
+    await expect(popup.locator('[data-access-notice]')).toContainText('localhost');
+    await expect(popup.getByRole('button', { name: /^Allow/ })).toHaveCount(1);
+    await expect(popup.locator('span[data-page-status]')).toHaveText(
+      'Additional site permission required',
+    );
   });
 });

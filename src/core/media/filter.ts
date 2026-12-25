@@ -1,5 +1,7 @@
 import type { Settings } from '../settings/settings';
-import { isInterfaceSound } from './status';
+import { isUnavailable } from '../streaming/failure';
+import { assetOf, membersOf, type Asset, type AssetList } from './assets';
+import { isInterfaceSound, isPreviewClip } from './status';
 import { MEDIA_CATEGORIES, type MediaCategory, type MediaRecord } from './types';
 
 export type CategoryFilter = 'all' | MediaCategory;
@@ -32,11 +34,8 @@ export const DEFAULT_FILTER: FilterOptions = {
   minFileSize: 0,
 };
 
-function isVisible(record: MediaRecord, options: FilterOptions, ignoreCategory: boolean): boolean {
-  if (!options.enabledCategories[record.category]) return false;
-  if (!ignoreCategory && options.category !== 'all' && record.category !== options.category) {
-    return false;
-  }
+/** Whether a record is listed at all, its category aside. */
+function isListed(record: MediaRecord, options: FilterOptions): boolean {
   if (record.hidden && !options.showHidden) return false;
   if (record.likelyAd && !options.showAds) return false;
   if (record.thumbnailOf && !options.showThumbnails) return false;
@@ -44,50 +43,94 @@ function isVisible(record: MediaRecord, options: FilterOptions, ignoreCategory: 
     if (record.width != null && record.width < options.minImageWidth) return false;
     if (record.height != null && record.height < options.minImageHeight) return false;
   }
-  if (record.size != null && !record.sizeIsEstimate && record.size < options.minFileSize) {
-    return false;
-  }
-  return matchesQuery(record, options.query);
+  return record.size == null || record.sizeIsEstimate || record.size >= options.minFileSize;
 }
 
-function matchesQuery(record: MediaRecord, query: string): boolean {
+/** Whether each word of a search is found in one of the records. */
+function matchesQuery(records: MediaRecord[], query: string): boolean {
   const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
   if (terms.length === 0) return true;
-  const haystack = [
-    record.filename,
-    record.title ?? '',
-    record.url.startsWith('data:') ? '' : record.url,
-    record.mime ?? '',
-    record.container ?? '',
-    record.pageTitle,
-  ]
+  const haystack = records
+    .flatMap((record) => [
+      record.filename,
+      record.title ?? '',
+      record.url.startsWith('data:') ? '' : record.url,
+      record.mime ?? '',
+      record.container ?? '',
+      record.pageTitle,
+    ])
     .join('\n')
     .toLowerCase();
   return terms.every((term) => haystack.includes(term));
 }
 
-export function filterRecords(records: MediaRecord[], options: FilterOptions): MediaRecord[] {
-  return records.filter((record) => isVisible(record, options, false));
+/**
+ * What an entry shows under a category: all of it when the category is that of
+ * the media or of its player, otherwise what lies beneath it of that category.
+ */
+function under<R extends MediaRecord>(
+  asset: Asset<R>,
+  category: CategoryFilter,
+  options: FilterOptions,
+): Asset<R>[] {
+  const { primary } = asset;
+  if (!isListed(primary, options)) return [];
+  const keep = (record: R) =>
+    options.enabledCategories[record.category] && isListed(record, options);
+  const isAskedFor = (record: R | null) =>
+    record != null && (category === 'all' || record.category === category);
+  const [, ...beneath] = membersOf(asset);
+  const single = () =>
+    beneath.filter((record) => !record.partOf && keep(record) && isAskedFor(record)).map(assetOf);
+  if (!options.enabledCategories[primary.category]) return single();
+  const player = asset.player && keep(asset.player) ? asset.player : null;
+  if (!isAskedFor(primary) && !isAskedFor(player)) return single();
+  return [
+    {
+      ...asset,
+      player,
+      alternatives: asset.alternatives.filter(keep),
+      subtitles: asset.subtitles.filter(keep),
+      cover: asset.cover && keep(asset.cover) ? asset.cover : null,
+      parts: asset.parts.filter(keep),
+    },
+  ];
 }
 
-export function countByCategory(
-  records: MediaRecord[],
+/** The entries to list, and the playlists of unknown streams. */
+export function filterAssets<R extends MediaRecord>(
+  list: AssetList<R>,
+  options: FilterOptions,
+): AssetList<R> {
+  const { category, query, enabledCategories } = options;
+  const streams = enabledCategories.stream && (category === 'all' || category === 'stream');
+  return {
+    assets: list.assets
+      .flatMap((asset) => under(asset, category, options))
+      .filter((asset) => matchesQuery(membersOf(asset), query)),
+    unassigned: streams
+      ? list.unassigned.filter(
+          (record) => isListed(record, options) && matchesQuery([record], query),
+        )
+      : [],
+  };
+}
+
+/** How many entries each category would list. One may count in several, such as a video with subtitles. */
+export function countAssets(
+  list: AssetList,
   options: FilterOptions,
 ): Record<CategoryFilter, number> {
-  const counts: Record<CategoryFilter, number> = {
-    all: 0,
-    video: 0,
-    audio: 0,
-    image: 0,
-    subtitle: 0,
-    stream: 0,
+  const count = (category: CategoryFilter) =>
+    filterAssets(list, { ...options, category }).assets.length;
+  return {
+    all: count('all'),
+    video: count('video'),
+    audio: count('audio'),
+    image: count('image'),
+    subtitle: count('subtitle'),
+    stream: count('stream'),
   };
-  for (const record of records) {
-    if (!isVisible(record, options, true)) continue;
-    counts[record.category] += 1;
-    counts.all += 1;
-  }
-  return counts;
 }
 
 const CATEGORY_RANK: Record<MediaCategory, number> = Object.fromEntries(
@@ -131,13 +174,13 @@ function tieBreak(a: MediaRecord, b: MediaRecord): number {
 
 /**
  * Streams, videos and sounds that can be saved, then those that cannot, which
- * say why and where else to look, then the sounds of the page's interface,
- * then pictures and subtitles.
+ * say why and where else to look, then previews and the sounds of the page's
+ * interface, then pictures and subtitles.
  */
 function relevanceGroup(record: MediaRecord): number {
-  const unavailable = record.capability === 'none';
+  const unavailable = record.capability === 'none' || isUnavailable(record.stream);
   if (record.category === 'image' || record.category === 'subtitle') return unavailable ? 4 : 3;
-  if (isInterfaceSound(record)) return 2;
+  if (isInterfaceSound(record) || isPreviewClip(record)) return 2;
   return unavailable ? 1 : 0;
 }
 
@@ -146,16 +189,16 @@ function compareRelevance(a: MediaRecord, b: MediaRecord): number {
   if (group !== 0) return group;
   const category = CATEGORY_RANK[a.category] - CATEGORY_RANK[b.category];
   if (category !== 0) return category;
-  return compareValues(a.size, b.size, 'desc');
+  return compareValues(a.size, b.size, 'desc') || compareValues(a.duration, b.duration, 'desc');
 }
 
 /** Returns a sorted copy. Unknown values always sort last. */
-export function sortRecords(
-  records: MediaRecord[],
+export function sortAssets<R extends MediaRecord>(
+  assets: Asset<R>[],
   key: SortKey,
   direction: SortDirection,
-): MediaRecord[] {
-  return [...records].sort((a, b) => {
+): Asset<R>[] {
+  return [...assets].sort(({ primary: a }, { primary: b }) => {
     const primary =
       key === 'relevance'
         ? compareRelevance(a, b)

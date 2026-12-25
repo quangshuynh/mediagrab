@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { formatBitrate, formatBytes, formatDuration, formatEta, formatResolution } from './format';
+import {
+  formatBitrate,
+  formatBytes,
+  formatDuration,
+  formatEta,
+  formatList,
+  formatResolution,
+} from './format';
 
 describe('formatBytes', () => {
   it.each([
@@ -61,5 +68,17 @@ describe('formatEta', () => {
     [null, ''],
   ])('%s -> %s', (seconds, expected) => {
     expect(formatEta(seconds)).toBe(expected);
+  });
+});
+
+describe('formatList', () => {
+  it.each([
+    [[], ''],
+    [['A'], 'A'],
+    [['A', 'B'], 'A and B'],
+    [['A', 'B', 'C'], 'A, B and C'],
+    [['A', 'B', 'C', 'D', 'E'], 'A, B, C and 2 more'],
+  ])('%j -> %s', (names, expected) => {
+    expect(formatList(names)).toBe(expected);
   });
 });

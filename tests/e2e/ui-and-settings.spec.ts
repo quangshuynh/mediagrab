@@ -67,7 +67,13 @@ test.describe('popup', () => {
     const page = await mg.openPage('/video.html');
     const popup = await mg.popupFor(page);
     const list = popup.getByRole('list', { name: 'Detected media' });
-    await expect(list.getByRole('listitem')).toHaveCount(8);
+    // One entry for the video that the page offers in two formats, with two subtitle files.
+    await expect(list.getByRole('listitem')).toHaveCount(5);
+    await list
+      .getByRole('button', { name: /Also as WEBM.*Subtitles: English and Deutsch/ })
+      .click();
+    await expect(list.getByRole('button', { name: 'Download sample.webm' })).toBeVisible();
+    await expect(list.getByRole('button', { name: 'Download English' })).toBeVisible();
 
     await popup.getByRole('button', { name: /^Subtitles/ }).click();
     await expect(list.getByRole('listitem')).toHaveCount(4);

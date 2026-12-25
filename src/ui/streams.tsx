@@ -6,7 +6,7 @@ import type { StreamSelection } from '../core/messages';
 import { siteDomain } from '../core/security/url';
 import type { Settings } from '../core/settings/settings';
 import { needsAccess } from '../core/streaming/failure';
-import { formatBytes } from '../core/util/format';
+import { formatBytes, formatList } from '../core/util/format';
 import { deliveryAccessPatterns, requestPatterns, sitesOfPatterns } from '../platform/permissions';
 import { Button, Select, Spinner } from './components';
 import { request } from './hooks';
@@ -47,13 +47,6 @@ export function useStreamChecks(records: MediaRecord[]): ReadonlySet<string> {
   return new Set(first.map((record) => record.id));
 }
 
-function listed(names: string[]): string {
-  const shown = names.slice(0, 3);
-  const rest = names.length - shown.length;
-  const all = rest > 0 ? [...shown, `${rest} more`] : shown;
-  return all.length > 1 ? `${all.slice(0, -1).join(', ')} and ${all.at(-1)}` : (all[0] ?? '');
-}
-
 /** One question for access to all servers whose streams MediaGrab cannot read without it. */
 export function StreamAccessNotice({ records }: { records: MediaRecord[] }) {
   const waiting = records.filter((record) => needsAccess(record.stream));
@@ -72,7 +65,7 @@ export function StreamAccessNotice({ records }: { records: MediaRecord[] }) {
       <Globe className="size-4 shrink-0 text-warning" aria-hidden />
       <p className="min-w-0 flex-1 leading-snug">
         MediaGrab needs access to{' '}
-        <span className="font-medium">{listed(sitesOfPatterns(patterns))}</span> to read{' '}
+        <span className="font-medium">{formatList(sitesOfPatterns(patterns))}</span> to read{' '}
         {waiting.length === 1 ? 'a stream' : `${waiting.length} streams`} listed here.
       </p>
       <Button

@@ -57,3 +57,10 @@ export function formatSpeed(bytesPerSecond: number | null): string {
   if (bytesPerSecond == null || !Number.isFinite(bytesPerSecond) || bytesPerSecond <= 0) return '';
   return `${formatBytes(bytesPerSecond)}/s`;
 }
+
+/** "A, B and C"; from the fourth name on "A, B, C and 2 more". */
+export function formatList(names: string[], most = 3): string {
+  const rest = names.length - most;
+  const all = rest > 0 ? [...names.slice(0, most), `${rest} more`] : names;
+  return all.length > 1 ? `${all.slice(0, -1).join(', ')} and ${all.at(-1)}` : (all[0] ?? '');
+}

@@ -128,10 +128,29 @@ export function mergeRecord(
     player: mergePlayer(existing.player, incoming.player),
     scripted: existing.scripted === true && incoming.scripted,
     documentId: existing.documentId ?? incoming.documentId,
-    playback: incoming.playback ?? existing.playback,
+    ...mergePlaybacks(existing, incoming.playback),
     preview: incoming.preview ?? existing.preview,
     // Once it is seen as part of the current route, it stays that.
     inherited: existing.inherited === true && incoming.inherited !== false,
+  };
+}
+
+/** Pages rarely show one file in more places than this. */
+const MAX_PLACES = 8;
+
+/** Several media elements may play the same file: the latest content of each is kept. */
+function mergePlaybacks(
+  existing: MediaRecord,
+  incoming: string | null,
+): Pick<MediaRecord, 'playback' | 'playedAlso'> {
+  if (incoming == null) return {};
+  const elementOf = (playback: string) => playback.replace(/-\d+$/, '');
+  const others = [existing.playback, ...(existing.playedAlso ?? [])].filter(
+    (known): known is string => known != null && elementOf(known) !== elementOf(incoming),
+  );
+  return {
+    playback: incoming,
+    ...(others.length > 0 ? { playedAlso: others.slice(0, MAX_PLACES) } : {}),
   };
 }
 

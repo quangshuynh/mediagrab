@@ -1,5 +1,6 @@
 import { ownerDomain } from '../security/url';
 import { playlistIdentifier, playlistPath, playlistShape } from './canonical';
+import { isPreviewClip } from './status';
 import { PLAYED_SOURCES, type MediaRecord, type PlayerLink, type StreamPart } from './types';
 
 /**
@@ -269,7 +270,7 @@ function withPlayer(
   const next: MediaRecord = {
     ...stream,
     title: own ?? lent,
-    preview: player?.preview ?? (itself && stream.preview === true),
+    preview: player ? isPreviewClip(player) : itself && stream.preview === true,
     likelyAd: stream.likelyAd || (link?.by !== 'only' && player?.likelyAd === true),
     shownBy,
   };
