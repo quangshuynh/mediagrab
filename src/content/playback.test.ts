@@ -105,6 +105,70 @@ describe('PlaybackLog', () => {
     expect(owners()).toEqual({ b7Kq: ['m1-1', 'm2-1'] });
   });
 
+  describe('a player that has all of its video', () => {
+    const possible = (name: string) => (owners() as Record<string, unknown>)[name];
+    const finished = () =>
+      log.playlists().map(({ finished: players }) => players.map(({ element }) => element));
+
+    it('did not ask for more, so another one did', () => {
+      plays('m1', 'one', 100);
+      plays('m2', 'two', 1000);
+      log.noteRequest(rendition('one'), 1100);
+      expect(possible('one')).toEqual(['m1-1', 'm2-1']);
+      log.noteLoaded('m1', true, 600);
+      expect(possible('one')).toBe('m2-1');
+      expect(finished()).toEqual([['m1']]);
+    });
+
+    it('may have asked before it had it', () => {
+      plays('m1', 'one', 100);
+      plays('m2', 'two', 120);
+      log.noteRequest(rendition('one'), 130);
+      log.noteLoaded('m1', true, 600);
+      expect(possible('one')).toEqual(['m1-1', 'm2-1']);
+      expect(finished()).toEqual([[]]);
+    });
+
+    it('is told apart also when another one asks long after it began', () => {
+      plays('m1', 'one', 100);
+      plays('m2', 'two', 120);
+      log.noteLoaded('m1', true, 600);
+      log.noteRequest(rendition('one'), 30_000);
+      // The page may have loaded something in advance: it is no more than possible.
+      expect(possible('one')).toEqual(['m2-1']);
+      expect(finished()).toEqual([['m1']]);
+    });
+
+    it('asks again when it goes on to something else, or gives up what it had', () => {
+      plays('m1', 'one', 100);
+      log.noteLoaded('m1', true, 600);
+      plays('m1', 'two', 5000);
+      log.noteRequest(rendition('one'), 5100);
+      expect(possible('one')).toBe('m1-2');
+      log.noteLoaded('m1', true, 6000);
+      log.noteLoaded('m1', false, 9000);
+      log.noteRequest(rendition('two'), 9100);
+      expect(possible('two')).toEqual(['m1-2']);
+    });
+
+    it('is not ruled out when no other player is left', () => {
+      plays('m1', 'one', 100);
+      log.noteLoaded('m1', true, 600);
+      log.noteRequest(rendition('one'), 900);
+      expect(possible('one')).toBe('m1-1');
+      expect(finished()).toEqual([[]]);
+    });
+  });
+
+  it('knows the player also when that loads its video several times', () => {
+    for (const [play, at] of [100, 300, 500].entries()) {
+      log.noteRequest(master(LESSON_1), at - 10);
+      plays('m1', `blob-${play}`, at, [LESSON_1]);
+      log.noteRequest(rendition(`r${play}`), at + 10);
+    }
+    expect(owners()).toEqual({ b7Kq: 'm1-3', r0x: 'm1-1', r1x: 'm1-2', r2x: 'm1-3' });
+  });
+
   it('leaves a repeated request with the player it was for', () => {
     plays('m1', 'one', 100);
     log.noteRequest(master(LESSON_1), 110);

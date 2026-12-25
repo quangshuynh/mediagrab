@@ -81,6 +81,14 @@ const linked = (records: MediaRecord[]) =>
   );
 
 describe('linkPlayers', () => {
+  it('does not tie a stream to a player that had all of its video by then', () => {
+    const next = { ...found(LESSON), notFor: ['m2-1'] };
+    expect(linked([player('m2', 'Clip'), next])).toEqual({});
+    expect(linked([player('m1', 'Lesson'), player('m2', 'Clip'), next])).toEqual({
+      [LESSON]: expect.stringContaining('only') as string,
+    });
+  });
+
   it('ties the only stream to the only player', () => {
     const lesson = player('m1', 'Lesson 1');
     expect(linked([lesson, found(LESSON)])).toEqual({ [LESSON]: `only: ${lesson.id}` });
@@ -269,6 +277,38 @@ describe('findParts', () => {
     expect(parts([lesson, found(CLIP), tied])).toEqual({ [tied.url]: LESSON });
     const named = 'https://edge.video.test/c3Rt81nYvU6pSilentClip/rendition.m3u8';
     expect(parts([lesson, found(CLIP), found(named)])).toEqual({ [named]: CLIP });
+  });
+
+  it('rules out the player that had all of its video when the quality was asked for', () => {
+    const lesson = { ...found(LESSON), playback: 'm1-1' };
+    const clip = { ...found(CLIP), playback: 'm2-1' };
+    const later = { ...found(quality('one')), notFor: ['m2-1'] };
+    expect(parts([lesson, clip, later])).toEqual({ [later.url]: LESSON });
+    // The clip's element has gone on to something else since: that one may have asked.
+    const next = { ...clip, playback: 'm2-2' };
+    expect(parts([lesson, next, later])).toEqual({ [later.url]: null });
+    // Its stream may be known by its length alone.
+    const known: MediaRecord = {
+      ...clip,
+      playback: null,
+      shownBy: { players: ['p'], by: 'length', content: 'm2-1', named: false },
+    };
+    expect(parts([lesson, known, later])).toEqual({ [later.url]: LESSON });
+  });
+
+  it('gives the qualities to the player that loads the same stream again and again', () => {
+    const lesson = { ...found(LESSON), playback: 'm1-3' };
+    const earlier = { ...found(quality('one')), playback: 'm1-1' };
+    expect(parts([lesson, found(CLIP), earlier])).toEqual({ [earlier.url]: LESSON });
+  });
+
+  it('gives no qualities to a stream that was read and has none', () => {
+    const one = quality('one');
+    const clip = analysed(found(CLIP), 5);
+    expect(parts([found(LESSON), clip, found(one)])).toEqual({ [one]: LESSON });
+    // The service has signed its address anew since it was read.
+    const renewed = { ...clip, url: `${CLIP}?token=new` };
+    expect(parts([found(LESSON), renewed, found(one)])).toEqual({ [one]: LESSON });
   });
 
   it('puts what a player loads together under the first of it', () => {

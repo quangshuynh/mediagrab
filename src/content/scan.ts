@@ -118,6 +118,7 @@ export function item(
     thumbnailOf: null,
     element: null,
     play: null,
+    notFor: [],
     preview: null,
     inherited: false,
     player: null,
@@ -342,6 +343,12 @@ export function playingOf(element: HTMLMediaElement, base: string): Omit<Playing
     mediaSource: urls.length === 0 ? source != null : urls.every((url) => url.startsWith('blob:')),
     identifiers: [...new Set(identifiers)],
   };
+}
+
+/** Whether it has all of its video or sound. Streams rarely begin at zero to the millisecond. */
+export function isLoaded({ buffered, duration }: HTMLMediaElement): boolean {
+  if (!Number.isFinite(duration) || buffered.length !== 1) return false;
+  return buffered.start(0) <= 1 && buffered.end(0) >= duration - 0.5;
 }
 
 /** Whether it plays as previews do: without sound and controls, over and over or on a link. */

@@ -61,6 +61,7 @@ export function createRecord(classified: ClassifiedMedia, context: PageContext):
     documentId: classified.documentId,
     requestedAt: classified.requestedAt,
     playback: classified.playback,
+    ...(classified.notFor.length > 0 ? { notFor: classified.notFor } : {}),
     preview: classified.preview ?? false,
     inherited: classified.inherited ?? false,
   };
@@ -131,6 +132,7 @@ export function mergeRecord(
     documentId: existing.documentId ?? incoming.documentId,
     requestedAt: earlierOf(existing.requestedAt, incoming.requestedAt),
     ...mergePlaybacks(existing, incoming.playback),
+    ...(incoming.notFor.length > 0 ? { notFor: incoming.notFor } : {}),
     preview: incoming.preview ?? existing.preview,
     // Once it is seen as part of the current route, it stays that.
     inherited: existing.inherited === true && incoming.inherited !== false,
@@ -149,13 +151,17 @@ export function askedAt(record: MediaRecord): number {
 /** Pages rarely show one file in more places than this. */
 const MAX_PLACES = 8;
 
+/** The media element that plays it. */
+export function elementOf(playback: string): string {
+  return playback.replace(/-\d+$/, '');
+}
+
 /** Several media elements may play the same file: the latest content of each is kept. */
 function mergePlaybacks(
   existing: MediaRecord,
   incoming: string | null,
 ): Pick<MediaRecord, 'playback' | 'playedAlso'> {
   if (incoming == null) return {};
-  const elementOf = (playback: string) => playback.replace(/-\d+$/, '');
   const others = [existing.playback, ...(existing.playedAlso ?? [])].filter(
     (known): known is string => known != null && elementOf(known) !== elementOf(incoming),
   );
@@ -250,6 +256,7 @@ export function absorbRecord(requested: MediaRecord, final: MediaRecord): MediaR
         domSource: null,
         elementKey: null,
         playback: final.playback ?? null,
+        notFor: final.notFor ?? [],
         documentId: final.documentId ?? null,
         requestedAt: final.requestedAt ?? null,
         preview: final.preview ?? null,

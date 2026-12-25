@@ -33,6 +33,7 @@ const item: RawItem = {
   thumbnailOf: null,
   element: null,
   play: null,
+  notFor: [],
   preview: null,
   inherited: false,
   player: null,

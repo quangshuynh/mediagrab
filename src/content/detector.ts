@@ -12,6 +12,7 @@ import {
   contentShadowRootGetter,
   elementKeyOf,
   frameOriginsOf,
+  isLoaded,
   isMediaElement,
   item,
   playingOf,
@@ -62,7 +63,7 @@ const MUTATION_OPTIONS: MutationObserverInit = {
   attributes: true,
   attributeFilter: OBSERVED_ATTRIBUTES,
 };
-const MEDIA_EVENTS = ['loadstart', 'loadedmetadata', 'durationchange', 'load'] as const;
+const MEDIA_EVENTS = ['loadstart', 'loadedmetadata', 'durationchange', 'progress', 'load'] as const;
 const RESOURCE_INITIATORS = new Set([
   'video',
   'audio',
@@ -88,6 +89,8 @@ const PLAYLIST_PATTERN = /\.(m3u8|mpd)(?:$|[?#;])/i;
  */
 const DEFAULT_RESOURCE_BUFFER_SIZE = 250;
 const MAX_FRAME_ORIGINS = 50;
+/** Players named for a playlist that they did not ask for. */
+const MAX_RULED_OUT = 20;
 
 interface DetectorHandle {
   rescan(): void;
@@ -304,6 +307,7 @@ class Detector implements DetectorHandle {
         item.player,
         item.element,
         item.play,
+        item.notFor,
         item.preview,
         item.inherited,
       ]);
@@ -373,7 +377,7 @@ class Detector implements DetectorHandle {
     );
     const here = new Set<string>();
     for (const playlist of playlists) {
-      const { url, content, times } = playlist;
+      const { url, content, finished, times } = playlist;
       const since = content ? (content.startedAt ?? this.startedAtRoute) : times.at(-1);
       const earlier = (since ?? 0) < this.routeStartedAt;
       if (!this.isShown(playlist, earlier, served)) continue;
@@ -381,6 +385,9 @@ class Detector implements DetectorHandle {
       const found = item(url, 'resource', {
         element: content?.element ?? null,
         play: content?.play ?? null,
+        notFor: content
+          ? []
+          : finished.slice(0, MAX_RULED_OUT).map(({ element, play }) => ({ element, play })),
         inherited: earlier && this.isTop,
         at: epochOf(times.find((at) => at >= this.routeStartedAt) ?? times[0] ?? 0),
       });
@@ -467,6 +474,7 @@ class Detector implements DetectorHandle {
       this.mediaElements.set(key, element);
       const at = loadedAt ?? since;
       since = this.playback.noteElement(key, { ...playingOf(element, base), at }).startedAt;
+      this.playback.noteLoaded(key, isLoaded(element), performance.now());
     }
     const inherited = this.isTop && (since ?? this.startedAtRoute) < this.routeStartedAt;
     for (const found of items) {
@@ -671,7 +679,10 @@ class Detector implements DetectorHandle {
     const target = event.target as Element | null;
     if (!target || this.stopped) return;
     if (event.type === 'durationchange') this.followLength(target);
-    else if (isMediaElement(target) || target.localName === 'img') {
+    else if (event.type === 'progress') {
+      if (!isMediaElement(target)) return;
+      this.playback.noteLoaded(elementKeyOf(target), isLoaded(target), event.timeStamp);
+    } else if (isMediaElement(target) || target.localName === 'img') {
       this.enqueue(this.scan(target, event.timeStamp));
     }
   };

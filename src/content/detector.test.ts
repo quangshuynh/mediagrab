@@ -311,6 +311,46 @@ describe('players and their streams', () => {
     expect(stream).toMatchObject({ element: player?.element, play: 1, inherited: false });
   });
 
+  it('rules out a player that has all of its video as the one that asked', async () => {
+    const buffered = (...ranges: Array<[number, number]>) => ({
+      length: ranges.length,
+      start: (index: number) => ranges[index]![0],
+      end: (index: number) => ranges[index]![1],
+    });
+    const load = (video: HTMLVideoElement, upTo: number) => {
+      Object.defineProperty(video, 'duration', { value: 5, configurable: true });
+      const loaded = buffered([0.17, upTo]);
+      Object.defineProperty(video, 'buffered', { value: loaded, configurable: true });
+      video.dispatchEvent(new Event('progress'));
+    };
+    const quality = (name: string) => `https://manifest.test/v1/${name}7wLpaGk2mQ8x/rendition.m3u8`;
+    const last = (name: string) =>
+      reported()
+        .filter((item) => item.url.includes(name))
+        .at(-1);
+    startDetector();
+    await settle();
+    const clip = addPlayer('0', 'Clip');
+    const lesson = addPlayer('1', 'Lesson 1');
+    load(clip, 3);
+    await vi.advanceTimersByTimeAsync(10);
+    request(quality('early'));
+    await settle();
+    // Both were loading.
+    expect(last('early')).toMatchObject({ element: null, notFor: [] });
+    load(clip, 5);
+    await vi.advanceTimersByTimeAsync(5000);
+    request(quality('later'));
+    await settle();
+    const { element } = reported().find((item) => item.title === 'Clip') ?? {};
+    expect(last('later')).toMatchObject({ element: null, notFor: [{ element, play: 1 }] });
+    // The next one begins right away: only that can have asked.
+    stream(lesson, '2');
+    request(quality('after'));
+    await settle();
+    expect(last('after')).toMatchObject({ play: 2, notFor: [] });
+  });
+
   it('counts the videos of a player that goes on to the next', async () => {
     startDetector();
     await settle();

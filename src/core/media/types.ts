@@ -264,6 +264,8 @@ export interface MediaRecord {
   playback?: string | null;
   /** What other media elements share with it that play the same file. */
   playedAlso?: string[];
+  /** Playlists: what did not ask for it (see `playback`), as it had all of its video by then. */
+  notFor?: string[];
   /** It plays without sound and controls, over and over or on a link, as previews do. */
   preview?: boolean;
   /** Streams: the player that shows it, or the players that may. */

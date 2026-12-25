@@ -144,6 +144,23 @@ test.describe('a course page with signed streams', () => {
     });
   }
 
+  test('ties a quality that the player goes on to later to the lesson, not to the clip', async ({
+    mg,
+  }) => {
+    const run = newRun('climbs');
+    const page = await mg.openPage(`/players/course.html?preview&climb=2500&run=${run}`);
+    const tabId = await mg.tabId(page);
+    const ofLesson = (records: MediaRecord[]) => {
+      const stream = streamOf(records, lesson(1));
+      return parts(records).filter((part) => part.partOf?.stream === stream?.id);
+    };
+    // The first ones were asked for while both players were loading. The next two were not.
+    const records = await mg.waitForRecords(tabId, (items) => ofLesson(items).length === 2);
+    const preview = streamOf(records, PREVIEW);
+    expect(parts(records).filter((part) => part.partOf?.stream === preview?.id)).toEqual([]);
+    expect((await askedByMediaGrab(run)).length).toBe(0);
+  });
+
   test('tells streams and players apart by their length when nothing names them', async ({
     mg,
   }) => {

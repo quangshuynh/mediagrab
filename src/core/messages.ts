@@ -29,6 +29,11 @@ const text = (max: number) =>
     .nullable();
 const dimension = z.number().finite().nonnegative().max(1_000_000).nullable();
 
+/** Identifies a media element within its document. */
+const elementKey = z.string().regex(/^[a-z0-9-]{1,40}$/);
+/** Counts what that element has played: 1 for the first, 2 for the next. */
+const playCount = z.number().int().positive().max(1_000_000);
+
 export const RawItemSchema = z.object({
   url: urlString,
   source: z.enum([...DOM_SOURCES, 'resource']),
@@ -52,14 +57,13 @@ export const RawItemSchema = z.object({
     .max(32),
   ad: z.boolean(),
   thumbnailOf: urlString.nullable(),
-  /** Identifies the media element within its document. */
-  element: z
-    .string()
-    .regex(/^[a-z0-9-]{1,40}$/)
-    .nullable()
-    .default(null),
-  /** Counts what that element has played: 1 for the first, 2 for the next. */
-  play: z.number().int().positive().max(1_000_000).nullable().default(null),
+  element: elementKey.nullable().default(null),
+  play: playCount.nullable().default(null),
+  /** Playlists: what had all of its video by then, and so did not ask for this one. */
+  notFor: z
+    .array(z.object({ element: elementKey, play: playCount }))
+    .max(100)
+    .default([]),
   /**
    * Whether a media element plays without sound and controls, over and over or
    * on a link. Null for anything else.
@@ -190,6 +194,7 @@ export function rawItemToCandidate(
     requestedAt: item.at,
     elementKey: item.element,
     play: item.play,
+    notFor: item.notFor,
     preview: item.preview,
     inherited: item.inherited,
     player: item.player,

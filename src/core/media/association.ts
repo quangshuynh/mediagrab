@@ -1,6 +1,6 @@
 import { ownerDomain } from '../security/url';
-import { playlistIdentifier, playlistPath, playlistShape } from './canonical';
-import { askedAt } from './records';
+import { playlistIdentifier, playlistKey, playlistPath, playlistShape } from './canonical';
+import { askedAt, elementOf } from './records';
 import { isPreviewClip } from './status';
 import { PLAYED_SOURCES, type MediaRecord, type PlayerLink, type StreamPart } from './types';
 
@@ -53,6 +53,11 @@ function sameDocument(a: MediaRecord, b: MediaRecord): boolean {
   return a.documentId == null || b.documentId == null || a.documentId === b.documentId;
 }
 
+/** Whether a player had all of its video when the page asked for this playlist. */
+function isRuledOut(playlist: MediaRecord, content: string | null | undefined): boolean {
+  return content != null && playlist.notFor?.includes(content) === true;
+}
+
 /** Ties each stream to the player that shows it, or names the players that may. */
 export function linkPlayers(records: readonly MediaRecord[]): Map<string, PlayerLink> {
   const players = records.filter((record) => record.player?.mediaSource);
@@ -102,6 +107,7 @@ export function linkPlayers(records: readonly MediaRecord[]): Map<string, Player
       (player) =>
         !taken.has(player.id) &&
         sameDocument(stream, player) &&
+        !isRuledOut(stream, contentOf(player)) &&
         equallyLong(stream, player) !== false,
     );
   /** Links the open streams for which `choose` finds a player. */
@@ -153,7 +159,9 @@ export function linkPlayers(records: readonly MediaRecord[]): Map<string, Player
 export function findParts(records: readonly MediaRecord[]): Map<string, StreamPart> {
   const streams = records.flatMap((record) => {
     if (!record.stream) return [];
-    const playlists = playlistsOf(record).filter((url) => url !== record.url);
+    const { analysis } = record.stream;
+    const own = analysis ? playlistKey(record.url) : null;
+    const playlists = playlistsOf(record).filter((url) => playlistKey(url) !== own);
     const identifier = playlistIdentifier(record.url);
     return [
       {
@@ -165,6 +173,10 @@ export function findParts(records: readonly MediaRecord[]): Map<string, StreamPa
         identifier,
         rendition: RENDITION_NAME.test(record.url.replace(/[?#].*$/, '')),
         master: playlists.length > 0,
+        /** It was read, and has no qualities to choose from. */
+        single: analysis != null && playlists.length === 0,
+        /** What plays it, as far as the page or its length tells. */
+        content: record.playback ?? (record.shownBy?.by ? record.shownBy.content : null),
         qualities: new Set(playlists.map((url) => playlistShape(url))),
         /** Its qualities have addresses of their own, which do not tell whose they are. */
         anonymous:
@@ -187,6 +199,8 @@ export function findParts(records: readonly MediaRecord[]): Map<string, StreamPa
     if (part === stream || stream.rendition || !before) return false;
     // Addresses of one kind are those of two videos, or of two qualities.
     if (part.kind === stream.kind || !sameDocument(part.record, stream.record)) return false;
+    if (isRuledOut(part.record, stream.content)) return false;
+    if (stream.single) return tiedTogether(part, stream);
     // One stream that has been read shows what the qualities of its service look like.
     const read = stream.master ? stream : masters.get(stream.kind);
     if (read) return read.qualities.has(part.kind) && (read.anonymous || shares(part, stream));
@@ -211,10 +225,15 @@ export function findParts(records: readonly MediaRecord[]): Map<string, StreamPa
     let owners = streams.filter(
       (stream) => !parts.has(stream.record.id) && mayBelong(part, stream),
     );
+    const { playback } = part.record;
     for (const evidence of [
       (stream: Stream) => shares(part, stream),
+      (stream: Stream) => playback != null && playback === stream.record.playback,
+      // Players also load the same stream anew.
       (stream: Stream) =>
-        part.record.playback != null && part.record.playback === stream.record.playback,
+        playback != null &&
+        stream.record.playback != null &&
+        elementOf(playback) === elementOf(stream.record.playback),
     ]) {
       const sure = owners.filter(evidence);
       if (sure.length > 0) owners = sure;

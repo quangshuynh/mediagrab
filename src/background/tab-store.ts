@@ -937,6 +937,7 @@ export class TabStore {
         player: null,
         elementKey: null,
         playback: null,
+        notFor: [],
         documentId: null,
         requestedAt: null,
         preview: null,

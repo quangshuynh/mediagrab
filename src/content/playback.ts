@@ -8,7 +8,8 @@ import { playlistIdentifier, playlistKey } from '../core/media/canonical';
  * playlist it loads appears among the requests of the page, without a word
  * about who asked. This log ties the two by what the page shows itself: an
  * identifier of the video near the player, or a request made while one player
- * alone was loading. Of the page's text it keeps nothing but identifiers.
+ * alone was loading. A player that has all of its video asks for nothing more.
+ * Of the page's text the log keeps nothing but identifiers.
  */
 
 /** One thing that a media element plays, until it goes on to the next. */
@@ -20,6 +21,8 @@ export interface Content {
   startedAt: number | null;
   /** When the element left the page or went on to something else. */
   endedAt: number | null;
+  /** When it was seen to have all of its video. */
+  loadedAt: number | null;
   mediaSource: boolean;
   addresses: string[];
   /** Identifiers of the video near the element, and the keys of its own addresses. */
@@ -44,7 +47,11 @@ export interface Playlist {
   content: Content | null;
   /** What it may have been loaded for, while that is not known. */
   possible: Content[];
+  /** What had all of its video when this was asked for, so that something else needed it. */
+  finished: Content[];
 }
+
+type Owner = Pick<Playlist, 'content' | 'possible'>;
 
 interface PlaylistRequest {
   url: string;
@@ -85,6 +92,7 @@ export class PlaybackLog {
       play: (known?.play ?? 0) + 1,
       startedAt: now.at,
       endedAt: null,
+      loadedAt: null,
       mediaSource: now.mediaSource,
       addresses: now.addresses,
       identifiers: identifiersOf(now),
@@ -99,6 +107,12 @@ export class PlaybackLog {
   noteGone(element: string, at: number): void {
     const content = this.current.get(element);
     if (content) content.endedAt ??= at;
+  }
+
+  /** Notes whether an element has all of its video. It may give that up, for another quality. */
+  noteLoaded(element: string, loaded: boolean, at: number): void {
+    const content = this.current.get(element);
+    if (content) content.loadedAt = loaded ? (content.loadedAt ?? at) : null;
   }
 
   /** What an element plays now, if it was noted. */
@@ -118,11 +132,13 @@ export class PlaybackLog {
     const known = new Map<string, Playlist>();
     for (const request of this.requests) {
       const before = known.get(request.key);
+      const finished = this.finishedAt(request.at);
       known.delete(request.key);
       known.set(request.key, {
         url: request.url,
         times: [...(before?.times ?? []), request.at],
-        ...this.ownerOf(request, before ?? null, [...known.values()]),
+        finished: [...new Set([...(before?.finished ?? []), ...finished])],
+        ...this.ownerOf(request, finished, before ?? null, [...known.values()]),
       });
     }
     return [...known.values()];
@@ -132,11 +148,26 @@ export class PlaybackLog {
     return this.contents.length + this.requests.length + this.current.size;
   }
 
+  /** The players that streamed through Media Source then. */
+  private playersAt(at: number): Content[] {
+    return this.contents.filter(
+      (content) => content.mediaSource && (began(content, at) || mayLast(content, at)),
+    );
+  }
+
+  /** Those of them that had all of their video, unless that leaves none that could have asked. */
+  private finishedAt(at: number): Content[] {
+    const players = this.playersAt(at);
+    const finished = players.filter(({ loadedAt }) => loadedAt != null && loadedAt < at);
+    return finished.length < players.length ? finished : [];
+  }
+
   private ownerOf(
     request: PlaylistRequest,
+    finished: Content[],
     before: Playlist | null,
     others: Playlist[],
-  ): Pick<Playlist, 'content' | 'possible'> {
+  ): Owner {
     const { at, identifier } = request;
     const named = this.contents.filter(
       ({ identifiers }) =>
@@ -145,16 +176,13 @@ export class PlaybackLog {
     if (named.length > 0) {
       const then = named.filter((content) => began(content, at) || mayLast(content, at));
       if (then.length === 0) return { content: named.at(-1) ?? null, possible: [] };
-      if (then.length > 1 && before?.content) return { content: before.content, possible: [] };
-      return among(then);
+      const owner = among(then, at);
+      return owner.content || !before?.content ? owner : { content: before.content, possible: [] };
     }
-    const players = this.contents.filter((content) => content.mediaSource);
+    const players = this.playersAt(at).filter((content) => !finished.includes(content));
     const loading = players.filter((content) => began(content, at));
     // A page may also load a video in advance while another one plays.
-    const owner =
-      loading.length > 0
-        ? among(loading)
-        : { content: null, possible: players.filter((content) => mayLast(content, at)) };
+    const owner = loading.length > 0 ? among(loading, at) : { content: null, possible: players };
     if (!before) return owner;
     // Asked for again: for the same as before, unless a new player shows the same video.
     const over = before.content
@@ -176,11 +204,15 @@ function identifiersOf(now: Playing): Set<string> {
   return new Set([...now.identifiers, ...addresses.map(playlistKey)]);
 }
 
-/** The content, if there is only one it can be. */
-function among(contents: Content[]): Pick<Playlist, 'content' | 'possible'> {
-  const [only] = contents;
-  return contents.length === 1 && only
-    ? { content: only, possible: [] }
+/**
+ * The content, if only one element can have asked. Of what that loaded one
+ * after the other it is the one that began next to the request.
+ */
+function among(contents: Content[], at: number): Owner {
+  const distance = ({ startedAt }: Content) => Math.abs((startedAt ?? 0) - at);
+  const [nearest] = [...contents].sort((a, b) => distance(a) - distance(b));
+  return nearest && contents.every(({ element }) => element === nearest.element)
+    ? { content: nearest, possible: [] }
     : { content: null, possible: contents };
 }
 

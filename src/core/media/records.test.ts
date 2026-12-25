@@ -78,6 +78,15 @@ describe('mergeRecord', () => {
     expect([askedAt(base()), askedAt(later)]).toEqual([1000, 900]);
   });
 
+  it('remembers which players did not ask for a playlist', () => {
+    const seen = (notFor: Array<{ element: string; play: number }>) =>
+      classify('https://cdn.test/a.m3u8', { frameUrl: 'https://site.test/', notFor });
+    const first = createRecord(seen([{ element: 'm2', play: 1 }]), { ...page, now: 1000 });
+    expect(first.notFor).toEqual([expect.stringMatching(/m2.*-1$/)]);
+    // The browser's own report of the request says nothing about players.
+    expect(mergeRecord(first, seen([]), 6000).notFor).toEqual(first.notFor);
+  });
+
   it('never replaces known values with unknown ones', () => {
     const withSize = mergeRecord(
       base(),

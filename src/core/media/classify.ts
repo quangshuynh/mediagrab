@@ -70,6 +70,7 @@ export interface ClassifiedMedia {
   elementKey: string | null;
   /** What that element plays (see `MediaRecord.playback`). */
   playback: string | null;
+  notFor: string[];
   documentId: string | null;
   requestedAt: number | null;
   preview: boolean | null;
@@ -485,6 +486,9 @@ function baseResult(candidate: MediaCandidate, url: string): ClassifiedMedia {
       candidate.elementKey && candidate.play != null
         ? playbackKey(candidate.frameUrl, candidate.elementKey, candidate.play)
         : null,
+    notFor: candidate.notFor.map(({ element, play }) =>
+      playbackKey(candidate.frameUrl, element, play),
+    ),
     documentId: candidate.documentId,
     requestedAt: candidate.requestedAt,
     preview: candidate.preview,

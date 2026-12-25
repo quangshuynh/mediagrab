@@ -56,6 +56,8 @@ export interface MediaCandidate {
   elementKey: string | null;
   /** Counts what that element has played. */
   play: number | null;
+  /** What did not ask for this playlist (see `MediaRecord.notFor`). */
+  notFor: Array<{ element: string; play: number }>;
   /** The element plays as previews do. Null when no media element shows it. */
   preview: boolean | null;
   /** It was on the page before its current route began. Null when that is not known. */
@@ -89,6 +91,7 @@ export function emptyCandidate(url: string, method: DetectionMethod): MediaCandi
     requestedAt: null,
     elementKey: null,
     play: null,
+    notFor: [],
     preview: null,
     inherited: null,
     player: null,
