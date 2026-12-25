@@ -7,7 +7,7 @@ import { isRestrictedPageUrl, stripHash } from '../core/security/url';
 import { isAutoDetectionAllowed, isSiteExcluded, type Settings } from '../core/settings/settings';
 import type { Browser } from '../platform/browser';
 import { ext } from '../platform/browser';
-import type { TabStore } from './tab-store';
+import type { TabState, TabStore } from './tab-store';
 
 /** Identifies the document a detector runs in. */
 function documentKey(sender: Browser.runtime.MessageSender): string {
@@ -228,14 +228,11 @@ export class DetectionService {
     const tab = this.store.get(tabId);
     if (!tab?.detectors[documentKey(sender)]) return { active: false };
     if (this.blocked(tab.pageUrl, incognito, settings)) return { active: false };
-    const frameUrl = message.isTop ? null : message.frameUrl;
-    const { media, segments, rejected } = this.classify(
-      message.items.map((item) => rawItemToCandidate(item, frameUrl)),
-      message.isTop ? tab.pageUrl : message.frameUrl,
-      // The reporting document's own title (the frame's, for frames).
-      message.pageTitle,
-    );
+    const { media, segments, rejected } = this.classifyReport(message, message.items, sender, tab);
     this.store.ingest(tabId, media, segments);
+    // Last: what has left one place of the page may be shown in another.
+    const gone = this.classifyReport(message, message.gone, sender, tab);
+    this.store.leave(tabId, gone.media);
     this.store.noteDiagnostics(tabId, {
       rejected,
       frameOrigins: message.isTop ? message.frameOrigins : [],
@@ -251,6 +248,32 @@ export class DetectionService {
       this.store.updatePage(tabId, { scanned: true });
     }
     return { active: true };
+  }
+
+  private classifyReport(
+    message: Report,
+    items: Report['items'],
+    sender: Browser.runtime.MessageSender,
+    tab: TabState,
+  ) {
+    const frameUrl = message.isTop ? null : message.frameUrl;
+    const documentId = sender.documentId ?? null;
+    const inherited = this.isFromEarlierRoute(tab, documentKey(sender));
+    return this.classify(
+      items.map((item) => {
+        const candidate = rawItemToCandidate(item, frameUrl, documentId);
+        return inherited ? { ...candidate, inherited } : candidate;
+      }),
+      message.isTop ? tab.pageUrl : message.frameUrl,
+      // The reporting document's own title (the frame's, for frames).
+      message.pageTitle,
+    );
+  }
+
+  /** Whether a frame was there before the page changed its route. It may leave the page soon. */
+  private isFromEarlierRoute(tab: TabState, documentId: string): boolean {
+    const detector = tab.detectors[documentId];
+    return documentId !== tab.documentId && detector != null && detector.route !== tab.routeCounter;
   }
 
   async handleNetwork(details: NetworkDetails): Promise<void> {
@@ -299,7 +322,12 @@ export class DetectionService {
     ) {
       return;
     }
-    const { media, segments, rejected } = this.classify([candidate]);
+    const documentId = details.documentId ?? null;
+    const inherited =
+      tab && documentId && !newTopDocument ? this.isFromEarlierRoute(tab, documentId) : false;
+    const { media, segments, rejected } = this.classify([
+      { ...candidate, documentId, inherited: inherited || null },
+    ]);
     this.store.ingest(details.tabId, media, segments, { fromNetwork: true, requestedUrl });
     if (Object.keys(rejected).length > 0) this.store.noteDiagnostics(details.tabId, { rejected });
   }

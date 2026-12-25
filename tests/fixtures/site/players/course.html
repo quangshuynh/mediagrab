@@ -15,6 +15,7 @@
   //   again=N          the player asks for the stream N more times, as after a pause or an error
   //   preview          a silent clip that repeats is shown next to the lesson
   //   early=MS         the next lesson starts to load this long before the address changes
+  //   anonymous        nothing near the players says which video they show
   //   late=MS          the player of the lesson before asks for its stream once more this long after
   //   run=ID           marks the requests of one test in the server's log
   const options = new URLSearchParams(location.search);
@@ -35,6 +36,13 @@
     return `${delivery}/signed/${asset}.m3u8?token=${encode({ typ: 'JWT' })}.${encode(claims)}.fixture`;
   }
 
+  // Which video a player shows: as an attribute, or where only the page's own script finds it.
+  const assets = new WeakMap();
+  function show(player, asset) {
+    assets.set(player, asset);
+    if (!options.has('anonymous')) player.dataset.asset = asset;
+  }
+
   // The video element is in a shadow root, as in most player components.
   class SignedPlayer extends HTMLElement {
     connectedCallback() {
@@ -46,7 +54,7 @@
       void this.play(video);
     }
     load(video) {
-      return MiniPlayer.playAdaptive(video, signedAddress(this.dataset.asset)).catch(() => undefined);
+      return MiniPlayer.playAdaptive(video, signedAddress(assets.get(this))).catch(() => undefined);
     }
   }
   customElements.define('lesson-player', class extends SignedPlayer {
@@ -85,14 +93,14 @@
     const before = document.querySelector('lesson-player');
     const player = document.createElement('lesson-player');
     player.title = lessonTitle(lesson);
-    player.dataset.asset = assetOf(lesson);
+    show(player, assetOf(lesson));
     document.getElementById('lesson-title').textContent = lessonTitle(lesson);
     document.getElementById('lesson-body').replaceChildren(player);
     if (push) {
       await pause(number('early', 0));
       history.pushState({}, '', lessonAddress(lesson));
       if (options.has('late') && before) {
-        void pause(number('late', 0)).then(() => fetch(signedAddress(before.dataset.asset)).then((answer) => answer.text()));
+        void pause(number('late', 0)).then(() => fetch(signedAddress(assets.get(before))).then((answer) => answer.text()));
       }
     }
     document.title = `${lessonTitle(lesson)} · Example Academy`;
@@ -114,7 +122,7 @@
   window.addEventListener('popstate', () => void open(Number(new URLSearchParams(location.search).get('lesson') ?? 1), false));
   if (options.has('preview')) {
     const clip = document.createElement('cover-clip');
-    clip.dataset.asset = 'fixturePreview0000001';
+    show(clip, 'fixturePreview0000001');
     document.getElementById('aside').append(clip);
   }
   void open(number('lesson', 1), false);

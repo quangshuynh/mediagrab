@@ -1,4 +1,5 @@
 import { MAX_PIXEL_SIZE } from '../core/limits';
+import { associate, contentOf, playlistsOf } from '../core/media/association';
 import { canonicalKey, playlistKey, playlistKeys, playlistPath } from '../core/media/canonical';
 import { embedKey, playerKey, unsupported, type ClassifiedMedia } from '../core/media/classify';
 import {
@@ -8,7 +9,12 @@ import {
   mergeRecord,
   recordId,
 } from '../core/media/records';
-import type { DomSource, MediaCategory, MediaRecord, PageMeta } from '../core/media/types';
+import {
+  PLAYED_SOURCES,
+  type MediaCategory,
+  type MediaRecord,
+  type PageMeta,
+} from '../core/media/types';
 import type { ScanStats } from '../core/messages';
 
 /**
@@ -86,6 +92,8 @@ export interface DetectorDocument {
   origin: string;
   /** Watched because the user allowed the site, rather than for one scan they asked for. */
   automatic: boolean;
+  /** The route of the page on which it was accepted. */
+  route?: number;
 }
 
 export interface StoredDiagnostics {
@@ -106,8 +114,6 @@ const PIECE_FORMATS = new Set(['mp4', 'm4v', 'm4a', 'webm', 'weba', 'aac', 'ac3'
 const MIN_PIECES = 3;
 /** Files this small hold the header of a stream, but no picture or sound. */
 const MAX_HEADER_BYTES = 4096;
-/** Where a page names what a media element plays. */
-const PLAYED = new Set<DomSource>(['video', 'audio', 'source']);
 const MAX_DETECTOR_DOCUMENTS = 200;
 
 export function emptyDiagnostics(): StoredDiagnostics {
@@ -135,20 +141,22 @@ function isTrackingPixel(item: ClassifiedMedia): boolean {
   );
 }
 
-/** Addresses of a stream's media playlists. DASH renditions have none: they are parts of the manifest. */
-function playlistsOf(record: MediaRecord): string[] {
-  const analysis = record.stream?.analysis;
-  if (!analysis) return [];
-  const renditions = [...analysis.video, ...analysis.audio, ...analysis.subtitles];
-  return [...renditions.map((rendition) => rendition.uri), ...(analysis.previews ?? [])].filter(
-    (uri) => /^https?:\/\//i.test(uri),
-  );
+/** Looks a playlist up in keys such as those of `streamParts`. */
+function lookUp<T>(keys: Record<string, T> | undefined, playlistUrl: string): T | undefined {
+  if (!keys) return undefined;
+  const path = playlistPath(playlistUrl);
+  return keys[playlistKey(playlistUrl)] ?? (path == null ? undefined : keys[path]);
 }
 
 function isStreamPart(tab: TabState, playlistUrl: string): boolean {
-  if (!tab.streamParts) return false;
-  const path = playlistPath(playlistUrl);
-  return playlistKey(playlistUrl) in tab.streamParts || (path != null && path in tab.streamParts);
+  return lookUp(tab.streamParts, playlistUrl) != null;
+}
+
+/** A late answer for what the route before showed, which should not reappear on this one. */
+function isOfPreviousRoute(tab: TabState, item: ClassifiedMedia, now: number): boolean {
+  const known = tab.previousRouteKeys;
+  const until = known?.[item.key] ?? (item.stream ? lookUp(known, item.url) : undefined);
+  return until != null && until > now;
 }
 
 /** Whether both records name the same video of the same site. */
@@ -164,7 +172,7 @@ function isPlayedFile(record: MediaRecord): boolean {
     !record.likelyAd &&
     record.capability === 'direct' &&
     (record.category === 'video' || record.category === 'audio') &&
-    record.domSources.some((source) => PLAYED.has(source))
+    record.domSources.some((source) => PLAYED_SOURCES.has(source))
   );
 }
 
@@ -305,20 +313,26 @@ export class TabStore {
       // A route change keeps the document and its frames, and their detectors.
       detectors: existing && sameDocument ? existing.detectors : {},
       diagnostics: emptyDiagnostics(),
-      previousRouteKeys:
-        existing && sameDocument
-          ? Object.fromEntries(
-              Object.values(existing.records).map((record) => [
-                record.key,
-                this.options.now() + ROUTE_CHANGE_GRACE_MS,
-              ]),
-            )
-          : {},
+      previousRouteKeys: existing && sameDocument ? this.keysOfRoute(existing) : {},
     };
     this.tabs.set(tabId, state);
     this.evictTabs(tabId);
     this.changed(tabId);
     return state;
+  }
+
+  /** What a route showed, with the time until which late answers for it are ignored. */
+  private keysOfRoute(tab: TabState): Record<string, number> {
+    const now = this.options.now();
+    const keys = [
+      ...Object.values(tab.records).map((record) => record.key),
+      ...Object.keys(tab.streamParts ?? {}),
+    ];
+    const recent = Object.entries(tab.previousRouteKeys ?? {}).filter(([, until]) => until > now);
+    return Object.fromEntries([
+      ...recent,
+      ...keys.map((key) => [key, now + ROUTE_CHANGE_GRACE_MS] as const),
+    ]);
   }
 
   updatePage(
@@ -365,8 +379,7 @@ export class TabStore {
     if (!tab) return;
     const now = this.options.now();
     for (const item of items) {
-      const graceUntil = tab.previousRouteKeys?.[item.key];
-      if (options.fromNetwork && graceUntil != null && graceUntil > now) continue;
+      if (options.fromNetwork && isOfPreviousRoute(tab, item, now)) continue;
       if (item.category === 'stream' && isStreamPart(tab, item.url)) {
         noteRejected(tab, 'stream-part');
         continue;
@@ -377,7 +390,7 @@ export class TabStore {
         noteRejected(tab, 'tracking-pixel');
         continue;
       }
-      if (!item.player && item.elementKey) {
+      if (!item.player && item.elementKey && item.domSource && PLAYED_SOURCES.has(item.domSource)) {
         // The element now has a media file of its own: it is no longer just a player.
         const player = playerKey(item.frameUrl, item.elementKey);
         delete tab.records[recordId(tabId, player)];
@@ -389,7 +402,7 @@ export class TabStore {
       }
       const id = recordId(tabId, item.key);
       const existing = tab.records[id];
-      const record = existing
+      tab.records[id] = existing
         ? mergeRecord(existing, item, now)
         : createRecord(item, {
             tabId,
@@ -398,22 +411,41 @@ export class TabStore {
             pageTitle: tab.pageTitle,
             now,
           });
-      tab.records[id] = record;
-      if (existing?.player) {
-        // With another source it plays the next video: the one before keeps its name.
-        const since = existing.url === item.url ? 0 : existing.lastSeenAt;
-        this.renameStreams(tab, existing.title, record.title, since);
-      }
     }
     tab.segmentCount += segments;
     this.joinRedirected(tab);
     this.joinEmbeds(tab);
     this.foldPieces(tab);
-    this.nameStreams(tab);
+    this.associate(tab);
     this.updateSegmentedPlayback(tab, now);
     this.linkThumbnails(tab);
     this.evictRecords(tab);
     tab.updatedAt = now;
+    this.changed(tabId);
+  }
+
+  /**
+   * Something is no longer on the page. Players are forgotten, as they cannot
+   * be used any more, and so is what the page still showed from the route
+   * before. Media that was found on the current route stays.
+   */
+  leave(tabId: number, items: ClassifiedMedia[]): void {
+    const tab = this.tabs.get(tabId);
+    if (!tab || items.length === 0) return;
+    const frames = new Set<string>();
+    for (const item of items) {
+      if (item.player?.kind === 'embed') frames.add(item.key);
+      const record = tab.records[recordId(tabId, item.key)];
+      if (record?.inherited || record?.player?.kind === 'element') delete tab.records[record.id];
+    }
+    // What a frame showed goes with it.
+    this.removeRecords(
+      tabId,
+      ({ frameUrl, inherited }) =>
+        inherited === true && frameUrl != null && frames.has(embedKey(frameUrl)),
+    );
+    this.associate(tab);
+    this.updateSegmentedPlayback(tab, this.options.now());
     this.changed(tabId);
   }
 
@@ -426,7 +458,7 @@ export class TabStore {
   acceptDetector(tabId: number, documentId: string, detector: DetectorDocument): void {
     const tab = this.tabs.get(tabId);
     if (!tab) return;
-    tab.detectors[documentId] = detector;
+    tab.detectors[documentId] = { ...detector, route: tab.routeCounter };
     const documents = Object.keys(tab.detectors);
     for (const id of documents.filter(
       (known) => known !== tab.documentId && known !== documentId,
@@ -504,41 +536,15 @@ export class TabStore {
     tab.records[id] = next;
     if (next.stream?.analysis && next.stream.analysis !== record.stream?.analysis) {
       this.foldStreamParts(tab, next);
+      this.associate(tab);
     }
     this.changed(tabId);
-    return next;
+    return tab.records[id] ?? next;
   }
 
-  /**
-   * A stream found in network requests has no name of its own, while the
-   * player that plays it often has one (a lesson title, for example). When
-   * the page's Media Source players carry a single title, unnamed streams
-   * take it, so they are listed and saved under that name.
-   */
-  private nameStreams(tab: TabState): void {
-    const titles = new Set<string>();
-    for (const record of Object.values(tab.records)) {
-      if (record.player?.mediaSource && record.player.titleFromPage && record.title) {
-        titles.add(record.title);
-      }
-    }
-    if (titles.size !== 1) return;
-    const [title] = titles;
-    for (const [id, record] of Object.entries(tab.records)) {
-      if (record.category === 'stream' && record.stream && record.title == null) {
-        tab.records[id] = { ...record, title: title ?? null };
-      }
-    }
-  }
-
-  /** Streams named after a player are renamed with it: those found after `since`. */
-  private renameStreams(tab: TabState, from: string | null, to: string | null, since = 0): void {
-    if (from == null || to == null || from === to) return;
-    for (const [id, record] of Object.entries(tab.records)) {
-      if (record.stream && record.title === from && record.detectedAt > since) {
-        tab.records[id] = { ...record, title: to };
-      }
-    }
+  /** Ties streams to their players, which give them their names, and qualities to their streams. */
+  private associate(tab: TabState): void {
+    for (const [id, record] of associate(Object.values(tab.records))) tab.records[id] = record;
   }
 
   /**
@@ -570,7 +576,7 @@ export class TabStore {
         joined = joinEmbed(joined, record);
         embedded[record.key] = embed.id;
         delete tab.records[record.id];
-        this.renameStreams(tab, record.title, joined.title);
+        this.relink(tab, record, joined);
       }
       tab.records[embed.id] = joined;
       const official = embed.unsupported?.code === 'official-download';
@@ -582,6 +588,20 @@ export class TabStore {
       }
     }
     for (const [key, id] of Object.entries(embedded)) if (!tab.records[id]) delete embedded[key];
+  }
+
+  /** The streams of a player that is now listed as another one are shown by that. */
+  private relink(tab: TabState, from: MediaRecord, to: MediaRecord): void {
+    for (const [id, stream] of Object.entries(tab.records)) {
+      const link = stream.shownBy;
+      if (!link?.players.includes(from.id)) continue;
+      const players = link.players.map((player) => (player === from.id ? to.id : player));
+      const content = link.content === contentOf(from) ? contentOf(to) : link.content;
+      tab.records[id] = {
+        ...stream,
+        shownBy: { ...link, players: [...new Set(players)], content },
+      };
+    }
   }
 
   /** Remembers where a request led. The oldest make room. */
@@ -615,7 +635,9 @@ export class TabStore {
     const records = Object.values(tab.records);
     const byScript =
       records.some((record) => record.stream) && records.some((r) => r.player?.mediaSource);
-    const byBrowser = records.some((r) => r.stream && r.domSources.some((s) => PLAYED.has(s)));
+    const byBrowser = records.some(
+      (r) => r.stream && r.domSources.some((s) => PLAYED_SOURCES.has(s)),
+    );
     if (!byScript && !byBrowser) return;
     const byName = new Map<string, MediaRecord[]>();
     for (const record of records) {
@@ -657,7 +679,14 @@ export class TabStore {
         const [earlier, later] =
           record.detectedAt > master.detectedAt ? [master, record] : [record, master];
         delete tab.records[earlier.id];
-        tab.records[later.id] = { ...later, title: later.title ?? earlier.title };
+        const known = later.title == null ? earlier : later;
+        tab.records[later.id] = {
+          ...later,
+          title: known.title,
+          shownBy: known.shownBy,
+          playback: later.playback ?? earlier.playback,
+          inherited: later.inherited === true && earlier.inherited === true,
+        };
         noteRejected(tab, 'stream-part');
       }
     }
@@ -810,6 +839,7 @@ export class TabStore {
     const victims = records
       .sort(
         (a, b) =>
+          Number(b.partOf != null) - Number(a.partOf != null) ||
           Number(b.likelyAd) - Number(a.likelyAd) ||
           EVICTION_ORDER.indexOf(a.category) - EVICTION_ORDER.indexOf(b.category) ||
           a.lastSeenAt - b.lastSeenAt,

@@ -554,3 +554,32 @@ describe('page boundaries', () => {
     expect(store.records(tabId).map((record) => record.url)).toEqual(['https://cdn.test/b.mp4']);
   });
 });
+
+describe('DetectionService pages whose route changes', () => {
+  const address = 'https://player.video.test/embed/1';
+  const clip = 'https://cdn.test/lesson-1.mp4';
+  const embed = item(address, 'iframe', {
+    inherited: true,
+    player: { started: null, encrypted: false, mediaSource: false, audio: false },
+  });
+
+  it('forgets the media of a frame that leaves the page after the route has changed', () => {
+    const { store, detection } = setupChanging(['school.test', 'video.test']);
+    const top = topSender({ documentId: 'doc-top' });
+    detection.handleHello(topHello(), top);
+    detection.handleHello(frameHello(), frameSender());
+    detection.handleReport(reportOf(frameHello(), clip), frameSender());
+    const next = topHello({ pageUrl: 'https://school.test/lesson-2', navigation: true });
+    detection.handleHello(next, top);
+    expect(store.records(tabId)).toEqual([]);
+
+    // The frame is still there for a moment, and reports once more.
+    detection.handleReport(reportOf(frameHello(), clip), frameSender());
+    expect(store.records(tabId)).toMatchObject([{ url: clip, inherited: true }]);
+    const gone = { ...reportOf(next, 'https://cdn.test/lesson-2.mp4'), gone: [embed] };
+    detection.handleReport(gone, top);
+    expect(store.records(tabId).map((record) => record.url)).toEqual([
+      'https://cdn.test/lesson-2.mp4',
+    ]);
+  });
+});
