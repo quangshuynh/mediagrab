@@ -32,6 +32,7 @@ import {
 } from '../core/media/types';
 import type { ScanStats } from '../core/messages';
 import { pageAddress } from '../core/security/url';
+import { applyStreamAnalysis } from '../core/streaming/apply';
 
 /**
  * Per-tab media state.
@@ -102,6 +103,8 @@ export interface TabState {
    * responses for it are ignored briefly so it does not reappear on the new route.
    */
   previousRouteKeys?: Record<string, number>;
+  /** Streams of earlier routes (keys) that no player on the page can be showing. */
+  outlived?: string[];
   /**
    * Media playlists named by an analysed master playlist (playlist key -> the
    * master's key). They are parts of that stream, so they are not listed again.
@@ -158,6 +161,7 @@ const MAX_FRAME_ORIGINS = 50;
 const MAX_REDIRECTS = 100;
 const MAX_PIECE_NAMES = 100;
 const MAX_PIECE_PLACES = 200;
+const MAX_OUTLIVED = 100;
 /** Formats in which players fetch a stream piece by piece. */
 const PIECE_FORMATS = new Set(['mp4', 'm4v', 'm4a', 'webm', 'weba', 'aac', 'ac3', 'ec3']);
 /** This many files that differ only in their numbers are pieces, not videos. */
@@ -380,11 +384,14 @@ const byWorth = (a: MediaRecord, b: MediaRecord) =>
   Number(b.likelyAd) - Number(a.likelyAd) ||
   EVICTION_ORDER.indexOf(a.category) - EVICTION_ORDER.indexOf(b.category);
 
-/** A record of an earlier page, with the address under which it was seen last. */
-const withLatest = (record: MediaRecord, seen: MediaRecord | undefined): MediaRecord =>
-  seen
-    ? { ...record, url: freshestUrl(record.url, seen.url), lastSeenAt: seen.lastSeenAt }
-    : record;
+/** A record of an earlier page, with its latest address and what was read of it since. */
+function withLatest(record: MediaRecord, seen: MediaRecord | undefined): MediaRecord {
+  if (!seen) return record;
+  const url = freshestUrl(record.url, seen.url);
+  const latest = { ...record, url, lastSeenAt: seen.lastSeenAt };
+  const analysis = seen.stream?.analysis;
+  return analysis ? applyStreamAnalysis(latest, analysis) : latest;
+}
 
 /** Reads stored state, or returns null when it is none. */
 function parseState(value: unknown): TabState | null {
@@ -576,6 +583,7 @@ export class TabStore {
       state.own = before.earlier?.find(isThis)?.records.map(idOf);
       state.pieces = before.pieces;
       state.piecePlaces = before.piecePlaces;
+      state.outlived = before.outlived;
       const streamed = before.segmentCount > 0 || Object.values(before.records).some(loadsSegments);
       state.segmentsFrom = streamed ? now + ROUTE_CHANGE_GRACE_MS : before.segmentsFrom;
     }
@@ -754,6 +762,7 @@ export class TabStore {
       // The user may come back to the page on which a player began that is still there.
       const isOwn = tab.own?.includes(id) === true;
       const item = { ...found, inherited: isOwn ? false : isInherited(tab, found) };
+      if (item.inherited && tab.outlived?.includes(item.key)) continue;
       if (item.category === 'stream' && isStreamPart(tab, item.url)) {
         noteRejected(tab, 'stream-part');
         continue;
@@ -986,6 +995,26 @@ export class TabStore {
   /** Ties streams to their players, which give them their names, and qualities to their streams. */
   private associate(tab: TabState): void {
     for (const [id, record] of associate(Object.values(tab.records))) tab.records[id] = record;
+    this.dropOutlived(tab);
+  }
+
+  /**
+   * While it is not known which player loaded a stream, one that stays over a
+   * change of route may be showing it. When the lengths rule that out, it was
+   * for a player that has gone, and belongs to the page before alone.
+   */
+  private dropOutlived(tab: TabState): void {
+    const records = Object.values(tab.records);
+    if (!records.some(({ player }) => player?.mediaSource)) return;
+    for (const record of records) {
+      const { id, key, stream, inherited, playback, domSources, shownBy, partOf } = record;
+      const isUncertain = playback == null && domSources.length === 0;
+      if (!inherited || !isUncertain || !stream?.analysis || shownBy || partOf) continue;
+      if (!wasShownBefore(tab, record)) continue;
+      delete tab.records[id];
+      this.updateEarlier(tab, id, (earlier) => withLatest(earlier, record));
+      tab.outlived = [...(tab.outlived ?? []), key].slice(-MAX_OUTLIVED);
+    }
   }
 
   /**

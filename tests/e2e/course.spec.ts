@@ -196,6 +196,26 @@ test.describe('a course page with signed streams', () => {
     });
     expect(streamOf(read, PREVIEW)).toMatchObject({ preview: true, shownBy: { by: 'length' } });
   });
+
+  test('keeps the clip beside the next lesson, not the stream of the one before', async ({
+    mg,
+  }) => {
+    const page = await mg.openPage('/players/course.html?preview&anonymous&run=clip-stays');
+    const tabId = await mg.tabId(page);
+    await settled(mg, tabId);
+    await page.click('[data-lesson="2"]');
+    await mg.waitForRecords(tabId, (records) => streamOf(records, lesson(2)) != null);
+    await settled(mg, tabId);
+    // Mostly only the lengths tell which of the first two streams the player of the clip shows.
+    const popup = await mg.popupFor(page);
+    const entries = popup.getByRole('list', { name: 'Detected media' }).locator(':scope > li');
+    await expect(entries.filter({ hasText: '≈ 25 KB' })).toContainText('Preview clip');
+    await expect(entries).toHaveCount(2);
+    const { records } = await mg.tabState(tabId);
+    expect(streamOf(records, PREVIEW)).toBeDefined();
+    expect(streamOf(records, lesson(2))?.title).toBe('Lesson 2: Your first project');
+    expect(streamOf(records, lesson(1))).toBeUndefined();
+  });
 });
 
 test.describe('the last quality that a player asks for', () => {

@@ -1624,6 +1624,86 @@ describe('TabStore pages whose route changes', () => {
     });
   });
 
+  describe('while a clip stays beside the lessons', () => {
+    const SHORT = 'https://stream.video.test/c7QqWm3xR5tKshortClip1.m3u8';
+    const clip = (more: Partial<MediaCandidate>) => playing('m9', 'Clip', { duration: 5, ...more });
+    /** Nothing says for which of the players it was. */
+    const either = (url: string, inherited: boolean) =>
+      classified(url, { method: 'resource-timing', inherited });
+    const stays = [clip({ inherited: true }), either(ONE, true), either(SHORT, true)];
+    const streams = (store: TabStore) =>
+      store.records(1).flatMap(({ stream, url }) => (stream ? [url] : []));
+    const read = (store: TabStore, url: string, duration: number) => {
+      const { id } = store.records(1).find((record) => record.url === url)!;
+      store.updateRecord(1, id, (record) =>
+        applyStreamAnalysis(record, { ...streamAnalysis([]), duration }),
+      );
+    };
+    const open = (store: TabStore, lesson: number) =>
+      store.startPage(
+        1,
+        { ...page(1), pageUrl: `https://site1.test/lesson-${lesson}` },
+        { force: true },
+      );
+    const second = () => {
+      const { store } = createStore();
+      open(store, 1);
+      const lesson = playing('m1', 'Lesson 1', { duration: 600 });
+      store.ingest(1, [lesson, clip({}), either(ONE, false), either(SHORT, false)], 0);
+      open(store, 2);
+      store.ingest(1, stays, 0);
+      store.ingest(1, [playing('m2', 'Lesson 2', { duration: 300 }), loaded(TWO, 'm2')], 0);
+      return store;
+    };
+
+    it('lists the stream of the lesson before only until its length tells that it is not the clip', () => {
+      const store = second();
+      expect(streams(store)).toEqual([ONE, SHORT, TWO]);
+      read(store, SHORT, 5);
+      read(store, ONE, 600);
+      expect(streams(store)).toEqual([SHORT, TWO]);
+      const before = store.earlier(1).find(({ url }) => url === ONE);
+      expect(before?.stream?.analysis?.duration).toBe(600);
+      // The page tells of all that it still has whenever the popup is opened, and on each route.
+      store.ingest(1, stays, 0);
+      expect(streams(store)).toEqual([SHORT, TWO]);
+      open(store, 3);
+      store.ingest(1, stays, 0);
+      expect(streams(store)).toEqual([SHORT]);
+      open(store, 1);
+      store.ingest(1, [...stays, playing('m4', 'Lesson 1'), loaded(ONE, 'm4')], 0);
+      expect(streams(store).sort()).toEqual([ONE, SHORT]);
+    });
+
+    it('passes what was read of the clip on to the page on which it began', () => {
+      const store = second();
+      read(store, SHORT, 5);
+      store.leave(1, [clip({ inherited: true }), either(SHORT, true)]);
+      expect(streams(store)).toEqual([ONE, TWO]);
+      const before = store.earlier(1).find(({ url }) => url === SHORT);
+      expect(before?.stream?.analysis?.duration).toBe(5);
+    });
+
+    it('keeps it while its length may be that of the clip', () => {
+      const store = second();
+      read(store, SHORT, 5);
+      read(store, ONE, 5);
+      expect(streams(store)).toEqual([ONE, SHORT, TWO]);
+    });
+
+    it('keeps what the page is sure of, or shows by its address', () => {
+      const { store } = createStore();
+      open(store, 1);
+      const native = (inherited: boolean) => classified(TWO, { domSource: 'video', inherited });
+      store.ingest(1, [clip({}), loaded(ONE, 'm9'), native(false)], 0);
+      open(store, 2);
+      store.ingest(1, [stays[0]!, loaded(ONE, 'm9', { inherited: true }), native(true)], 0);
+      read(store, ONE, 600);
+      read(store, TWO, 600);
+      expect(streams(store)).toEqual([ONE, TWO]);
+    });
+  });
+
   it('keeps what the new route shows as well', () => {
     const { store, goOn } = start();
     goOn();
