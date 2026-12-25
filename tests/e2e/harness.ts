@@ -602,19 +602,18 @@ export class ExtensionSession {
   async stopServiceWorker(): Promise<void> {
     const page = await this.context.newPage();
     const session = await this.context.newCDPSession(page);
-    const status = new Map<string, string>();
+    // Open pages of MediaGrab start it again at once: what counts is that it was stopped.
+    const seen: string[] = [];
     session.on('ServiceWorker.workerVersionUpdated', ({ versions }) => {
       for (const version of versions) {
-        if (version.scriptURL.startsWith(this.extensionUrl(''))) {
-          status.set(version.versionId, version.runningStatus);
-        }
+        if (version.scriptURL.startsWith(this.extensionUrl(''))) seen.push(version.runningStatus);
       }
     });
     await session.send('ServiceWorker.enable');
     await session.send('ServiceWorker.stopAllWorkers');
     await until(
-      () => Promise.resolve([...status.values()]),
-      (states) => states.length > 0 && states.every((state) => state === 'stopped'),
+      () => Promise.resolve(seen),
+      (states) => states.includes('stopped'),
       { what: 'the service worker to stop', timeout: 10_000, interval: 50 },
     );
     await session.detach();
