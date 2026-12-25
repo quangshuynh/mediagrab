@@ -118,9 +118,13 @@ export class StreamCoordinator {
     });
   }
 
-  /** Deletes temporary files left behind when the browser was closed during a download. */
+  /**
+   * Closes the document that a stopped worker left idle, and deletes temporary
+   * files of downloads during which the browser was closed.
+   */
   cleanUp(): Promise<void> {
     return this.inOrder(async () => {
+      await this.closeIfIdle();
       if (await this.hasDocument()) return;
       const root = await navigator.storage.getDirectory();
       await root.removeEntry(STREAM_DIRECTORY, { recursive: true }).catch(() => undefined);

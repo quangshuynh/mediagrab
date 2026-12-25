@@ -212,20 +212,30 @@ describe('StreamCoordinator', () => {
     expect([...document.active]).toEqual(['job-1']);
   });
 
+  /** Stands in for the extension's own files, and tells which of them were deleted. */
+  function fakeFiles(): string[] {
+    const removed: string[] = [];
+    const removeEntry = (name: string) => Promise.resolve(void removed.push(name));
+    vi.stubGlobal('navigator', {
+      storage: { getDirectory: () => Promise.resolve({ removeEntry }) },
+    });
+    return removed;
+  }
+
+  it('closes the document of a worker that was stopped while it read a manifest', async () => {
+    const document = fakeOffscreen();
+    fakeFiles();
+    const stopped = new StreamCoordinator().analyze('https://cdn.test/slow.m3u8', 'hls');
+    stopped.catch(() => undefined);
+    await vi.waitFor(() => expect(document.analyses).toHaveLength(1));
+    await new StreamCoordinator().cleanUp();
+    expect(document.open).toBe(false);
+    vi.unstubAllGlobals();
+  });
+
   it('deletes files left behind by a closed browser, unless a download is running', async () => {
     const document = fakeOffscreen();
-    const removed: string[] = [];
-    vi.stubGlobal('navigator', {
-      storage: {
-        getDirectory: () =>
-          Promise.resolve({
-            removeEntry: (name: string) => {
-              removed.push(name);
-              return Promise.resolve();
-            },
-          }),
-      },
-    });
+    const removed = fakeFiles();
     const streams = new StreamCoordinator();
     await streams.cleanUp();
     expect(removed).toEqual(['mediagrab-streams']);
