@@ -39,6 +39,7 @@ const FLUSH_MAX_WAIT_MS = 1500;
 const MAX_ITEMS_PER_PAGE = 4000;
 /** Pictures and the files that scripts load may be this many, so that there is room for videos. */
 const MAX_MINOR_ITEMS_PER_PAGE = 3000;
+/** When more has changed than this, the whole page is looked through again. */
 const MAX_PENDING_ELEMENTS = 5000;
 const SLICE_BUDGET_MS = 8;
 const MANUAL_SCAN_WINDOW_MS = 10_000;
@@ -158,6 +159,9 @@ class Detector implements DetectorHandle {
   private requests: Array<{ item: RawItem; at: number }> = [];
   /** Elements to scan, with the time they came to the page (null: only an attribute changed). */
   private pending = new Map<Element, number | null>();
+  /** Since when there have been more of them than are kept. */
+  private overflowedAt: number | null = null;
+  private readonly firstScannedAt = new WeakMap<Element, number>();
   private readonly playback = new PlaybackLog();
   /** The media elements on the page, by key. */
   private readonly mediaElements = new Map<string, Element>();
@@ -519,6 +523,7 @@ class Detector implements DetectorHandle {
     loadedAt: number | null = null,
     ads = new AdContainerCache(),
   ): RawItem[] {
+    if (!this.firstScannedAt.has(element)) this.firstScannedAt.set(element, performance.now());
     const base = this.base();
     let since = this.changedAt.get(element) ?? null;
     let content: Content | null = null;
@@ -651,7 +656,10 @@ class Detector implements DetectorHandle {
   }
 
   private addPending(element: Element, addedAt: number | null): void {
-    if (this.pending.size >= MAX_PENDING_ELEMENTS) return;
+    if (this.pending.size >= MAX_PENDING_ELEMENTS) {
+      this.overflowedAt ??= performance.now();
+      return;
+    }
     const name = element.localName;
     // <source>/<track> changes are reported through their media element.
     if ((name === 'source' || name === 'track') && element.parentElement) {
@@ -663,15 +671,21 @@ class Detector implements DetectorHandle {
   /** The media elements in what changed, each noted with the time it came to the page. */
   private pendingElements(): Set<Element> {
     const elements = new Set<Element>();
-    for (const [root, addedAt] of this.pending) {
-      if (!root.isConnected) continue;
+    const collect = (root: ParentNode, addedAt: (element: Element) => number | null) => {
       const found = collectMediaElements(root, this.getShadowRoot);
       this.watchShadowRoots(found.shadowRoots);
       for (const element of found.elements) {
         elements.add(element);
-        const known = this.changedAt.get(element) ?? 0;
-        if (addedAt != null && addedAt > known) this.changedAt.set(element, addedAt);
+        const at = addedAt(element);
+        if (at != null && at > (this.changedAt.get(element) ?? 0)) this.changedAt.set(element, at);
       }
+    };
+    for (const [root, addedAt] of this.pending) if (root.isConnected) collect(root, () => addedAt);
+    const { overflowedAt } = this;
+    if (overflowedAt != null) {
+      const isOlder = (element: Element) =>
+        (this.firstScannedAt.get(element) ?? Infinity) < overflowedAt;
+      collect(document, (element) => (isOlder(element) ? null : overflowedAt));
     }
     return elements;
   }
@@ -689,6 +703,7 @@ class Detector implements DetectorHandle {
       if (this.headChanged) this.scanHead();
       const elements = this.pendingElements();
       this.pending.clear();
+      this.overflowedAt = null;
       if (elements.size > 0) this.processElements([...elements]);
     }, wait);
   }

@@ -164,6 +164,27 @@ describe('detector', () => {
     expect(urls).toContain('https://cdn.test/next/master.m3u8');
   });
 
+  it('finds what a page adds along with thousands of other things', async () => {
+    document.body.innerHTML = '<img src="/logo.png"><main></main>';
+    startDetector();
+    await settle();
+    sent = [];
+    changeRoute('/long-list');
+    await vi.advanceTimersByTimeAsync(50);
+    const rows = Array.from({ length: 6000 }, () => document.createElement('p'));
+    const photo = Object.assign(document.createElement('img'), { src: '/photo.png' });
+    rows.at(-1)?.append(photo);
+    rows.at(-2)?.append(Object.assign(document.createElement('video'), { src: '/clip.mp4' }));
+    document.querySelector('main')?.append(...rows);
+    await vi.advanceTimersByTimeAsync(50);
+    // Loaded before the page was looked through.
+    photo.dispatchEvent(new Event('load'));
+    await settle();
+    // The logo was there before the address changed, the others were not.
+    const latest = Object.fromEntries(reported().map((item) => [nameOf(item), item.inherited]));
+    expect(latest).toEqual({ 'clip.mp4': false, 'photo.png': false, 'logo.png': true });
+  });
+
   it('tells the size of an image once it has loaded, whatever it turns out to be', async () => {
     const image = document.createElement('img');
     image.src = 'https://stats.test/visit?id=7';
