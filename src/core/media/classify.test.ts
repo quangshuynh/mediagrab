@@ -436,6 +436,26 @@ describe('classifyCandidate: streams and segments', () => {
       ).kind,
     ).toBe('media');
   });
+
+  it('leaves out pictures of which a script loads only a piece, to measure the connection', () => {
+    const piece = (mimeHint: string, requestType: string, partialResponse = true) =>
+      classifyCandidate(
+        candidate('https://cdn.x.test/deliveries/6992/file.jpg?bust=1', {
+          method: 'network',
+          mimeHint,
+          mimeFromHeader: true,
+          requestType,
+          partialResponse,
+          size: 100_000_000,
+        }),
+      ).kind;
+    expect(piece('image/png', 'xmlhttprequest')).toBe('ignore');
+    // A picture of the page whose rest was already in the browser's cache.
+    expect(piece('image/png', 'image')).toBe('media');
+    expect(piece('image/png', 'xmlhttprequest', false)).toBe('media');
+    // Maps are read in pieces from files that no browser shows.
+    expect(piece('image/tiff', 'xmlhttprequest')).toBe('media');
+  });
 });
 
 describe('classifyCandidate: advertisements', () => {

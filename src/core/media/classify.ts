@@ -399,6 +399,17 @@ function classifyHttp(candidate: MediaCandidate): ClassificationResult {
   ) {
     return { kind: 'segment', url };
   }
+  // Pages show whole pictures. A script that asks for a piece of one measures the
+  // connection, as Wistia's player does. TIFF files, which browsers do not show, are
+  // the exception: scripts read them in pieces for what they hold.
+  if (
+    category === 'image' &&
+    mime !== 'image/tiff' &&
+    candidate.partialResponse &&
+    candidate.requestType === 'xmlhttprequest'
+  ) {
+    return { kind: 'ignore', reason: 'piece-of-image' };
+  }
 
   const live = candidate.duration === Infinity ? true : null;
   const base = baseResult(candidate, url);
