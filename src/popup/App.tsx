@@ -447,7 +447,7 @@ export function PopupApp() {
                   settings={settings}
                   onDownload={download}
                   onHide={hide}
-                  onOpen={(kind) => setSheet({ kind, record: asset.primary })}
+                  onOpen={(kind) => setSheet({ kind, record: shownRecord(asset) })}
                   onRescan={runScan}
                 />
               ))}

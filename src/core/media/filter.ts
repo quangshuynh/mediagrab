@@ -1,6 +1,6 @@
 import type { Settings } from '../settings/settings';
 import { isUnavailable } from '../streaming/failure';
-import { assetOf, membersOf, type Asset, type AssetList } from './assets';
+import { assetOf, durationOf, membersOf, type Asset, type AssetList } from './assets';
 import { isInterfaceSound, isPreviewClip, isScriptTrack } from './status';
 import { MEDIA_CATEGORIES, PLAYED_SOURCES, type MediaCategory, type MediaRecord } from './types';
 
@@ -142,7 +142,8 @@ const CATEGORY_RANK: Record<MediaCategory, number> = Object.fromEntries(
 
 type SortValue = number | string | null;
 
-function sortValue(record: MediaRecord, key: Exclude<SortKey, 'relevance'>): SortValue {
+function sortValue(asset: Asset, key: Exclude<SortKey, 'relevance'>): SortValue {
+  const record = asset.primary;
   switch (key) {
     case 'detected':
       return record.detectedAt;
@@ -154,7 +155,7 @@ function sortValue(record: MediaRecord, key: Exclude<SortKey, 'relevance'>): Sor
       if (record.width != null && record.height != null) return record.width * record.height;
       return null;
     case 'duration':
-      return record.duration;
+      return durationOf(asset);
     case 'type':
       return `${record.category}/${record.container ?? ''}`;
   }
@@ -197,8 +198,8 @@ function compareRelevance(one: Asset, other: Asset): number {
   if (category !== 0) return category;
   return (
     compareValues(a.size, b.size, 'desc') ||
-    compareValues(a.duration, b.duration, 'desc') ||
-    compareValues(sortValue(a, 'resolution'), sortValue(b, 'resolution'), 'desc')
+    compareValues(durationOf(one), durationOf(other), 'desc') ||
+    compareValues(sortValue(one, 'resolution'), sortValue(other, 'resolution'), 'desc')
   );
 }
 
@@ -216,7 +217,7 @@ export function sortAssets<R extends MediaRecord>(
     const primary =
       key === 'relevance'
         ? compareRelevance(one, other)
-        : compareValues(sortValue(a, key), sortValue(b, key), direction);
+        : compareValues(sortValue(one, key), sortValue(other, key), direction);
     return primary || a.detectedAt - b.detectedAt;
   });
 }

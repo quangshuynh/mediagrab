@@ -55,6 +55,11 @@ export function membersOf<R extends MediaRecord>(asset: Asset<R>): R[] {
   ];
 }
 
+/** How long it is. Streams that have not been read do not tell, but their players may. */
+export function durationOf({ primary, player }: Asset): number | null {
+  return primary.duration ?? player?.duration ?? null;
+}
+
 /** Elements are numbered for each document, and records of several tabs and pages may be listed. */
 const pageOf = (record: MediaRecord) => `${record.tabId} ${record.pageKey}`;
 

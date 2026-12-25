@@ -1,7 +1,7 @@
 import { ChevronRight, Download, MonitorPlay } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import type { DownloadJob } from '../core/download/types';
-import type { Asset } from '../core/media/assets';
+import { durationOf, type Asset } from '../core/media/assets';
 import { documentOf } from '../core/media/records';
 import type { MediaRecord } from '../core/media/types';
 import type { StreamSelection } from '../core/messages';
@@ -12,10 +12,11 @@ import { formatLabel, JobStatus, MediaFacts, mediaName } from './media';
 import { StreamControls } from './streams';
 
 /** What a list shows of an entry: facts that only its player or cover picture has are filled in. */
-export function shownRecord({ primary, player, cover }: Asset): MediaRecord {
+export function shownRecord(asset: Asset): MediaRecord {
+  const { primary, player, cover } = asset;
   return {
     ...primary,
-    duration: primary.duration ?? player?.duration ?? null,
+    duration: durationOf(asset),
     thumbnailUrl: primary.thumbnailUrl ?? player?.thumbnailUrl ?? cover?.url ?? null,
   };
 }

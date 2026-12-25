@@ -284,6 +284,20 @@ describe('sortRecords', () => {
     expect(sortRecords([hd, fullHd], 'resolution', 'desc')).toEqual([fullHd, hd]);
   });
 
+  it('sorts by the length that an entry shows, which only its player may know', () => {
+    const { player, all } = lesson();
+    const clip = record({ duration: 20 });
+    const records = [
+      clip,
+      ...all.map((one) => (one === player ? { ...one, duration: 3600 } : one)),
+    ];
+    const sorted = sortAssets(groupAssets(records).assets, 'duration', 'desc');
+    expect(primaries(sorted).map((one) => one.title ?? one.filename)).toEqual([
+      'Lesson 1',
+      clip.filename,
+    ]);
+  });
+
   it('sorts by detection time', () => {
     const early = record({ detectedAt: 1 });
     const late = record({ detectedAt: 9 });
