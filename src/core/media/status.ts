@@ -153,8 +153,10 @@ export function pageStatus(context: StatusContext): PageStatus {
   const playable = records.filter(
     (record) =>
       !record.player &&
-      (record.category === 'video' || record.category === 'audio') &&
+      record.category !== 'image' &&
+      record.category !== 'subtitle' &&
       !record.likelyAd &&
+      !record.partOf &&
       !isInterfaceSound(record),
   );
   if (playable.some((record) => record.capability === 'direct')) return 'media';

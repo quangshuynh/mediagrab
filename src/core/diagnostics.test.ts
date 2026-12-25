@@ -229,6 +229,18 @@ describe('pageStatus', () => {
       [record({ capability: 'none', unsupported: { code: 'encrypted', message: '' } })],
       'protected',
     ],
+    [
+      'an encrypted stream in an embedded player that can be read',
+      [
+        record({
+          category: 'stream',
+          capability: 'none',
+          unsupported: { code: 'encrypted', message: '' },
+        }),
+        player({}, { url: 'https://embed.school.test/v/1' }),
+      ],
+      'protected',
+    ],
   ])('sums up %s', (_, records, expected) => {
     expect(pageStatus({ records, ...readable([]) })).toBe(expected);
   });
