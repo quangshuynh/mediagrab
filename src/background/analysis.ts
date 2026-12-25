@@ -3,7 +3,7 @@ import { originOf } from '../core/media/status';
 import type { MediaRecord, StreamFailure } from '../core/media/types';
 import type { AnalyzeResult } from '../core/offscreen-protocol';
 import { applyStreamAnalysis, applyStreamFailure } from '../core/streaming/apply';
-import { failureOf, needsAccess } from '../core/streaming/failure';
+import { couldNotRead, failureOf, needsAccess } from '../core/streaming/failure';
 import { lastErrorMessage } from '../platform/browser';
 import type { StreamCoordinator } from './streams';
 import type { TabStore } from './tab-store';
@@ -72,14 +72,27 @@ export class StreamAnalyzer {
     return work;
   }
 
+  /** The user asked for a scan: what could not be read may be asked for again, within the limits. */
+  recheck(tabId: number): void {
+    for (const record of this.deps.store.records(tabId)) {
+      if (couldNotRead(record.stream)) this.reset(record);
+    }
+  }
+
   /** Streams that waited for access to their server are to be checked again. */
   async accessChanged(): Promise<void> {
-    for (const record of this.deps.store.allRecords()) {
+    const records = this.deps.store.allRecords();
+    const opened = new Set<string>();
+    for (const record of records) {
       const origin = record.stream?.failure?.origin;
-      if (!origin || !needsAccess(record.stream)) continue;
-      if (await this.deps.hasAccess(origin)) {
-        this.patch(record, { state: 'pending', error: null, failure: null });
-      }
+      if (!origin || !needsAccess(record.stream) || !(await this.deps.hasAccess(origin))) continue;
+      this.reset(record);
+      opened.add(`${record.tabId} ${origin}`);
+    }
+    // Others were not asked for because the server refused these.
+    for (const record of records) {
+      const isOpened = opened.has(`${record.tabId} ${originOf(record.url)}`);
+      if (record.stream?.deferred && isOpened) this.reset(record);
     }
   }
 
@@ -138,6 +151,10 @@ export class StreamAnalyzer {
     return store.updateRecord(record.tabId, record.id, (current) =>
       applyStreamFailure(current, failure, error, earlier),
     );
+  }
+
+  private reset(record: MediaRecord): void {
+    this.patch(record, { state: 'pending', error: null, failure: null, deferred: false });
   }
 
   private patch(

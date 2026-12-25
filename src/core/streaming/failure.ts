@@ -73,6 +73,11 @@ export function needsAccess(stream: StreamInfo | null | undefined): boolean {
   return failure.reason === 'permission' || failure.reason === 'refused';
 }
 
+/** Nobody has read this stream, though it was tried, or tried with others of its server. */
+export function couldNotRead(stream: StreamInfo | null | undefined): boolean {
+  return stream?.state === 'failed' || (stream?.state === 'pending' && stream.deferred === true);
+}
+
 const FINAL_REASONS = new Set<StreamFailureReason>(['refused', 'expired', 'not-found', 'invalid']);
 
 /** The server does not give this stream out, or is not expected to. Waiting does not change that. */

@@ -226,7 +226,12 @@ export type DownloadAction = (typeof DOWNLOAD_ACTIONS)[number];
 
 const UiRequestSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('tab/state'), tabId }),
-  z.object({ type: z.literal('tab/scan'), tabId }),
+  z.object({
+    type: z.literal('tab/scan'),
+    tabId,
+    /** The user asked for it: streams that could not be read are to be read again. */
+    recheck: z.boolean().optional(),
+  }),
   z.object({ type: z.literal('tab/note-seen'), tabId }),
   z.object({
     type: z.literal('media/set-hidden'),

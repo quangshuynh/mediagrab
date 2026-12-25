@@ -16,7 +16,7 @@ import type {
   StreamFailureReason,
   UnsupportedCode,
 } from './media/types';
-import { needsAccess } from './streaming/failure';
+import { couldNotRead, needsAccess } from './streaming/failure';
 
 /**
  * Diagnostics: why MediaGrab found (or did not find) media on a page.
@@ -78,6 +78,8 @@ export interface DiagnosticsSummary {
   startedLate: boolean;
   /** A rescan (or reload) would likely find more, and why. Null when not needed. */
   rescan: string | null;
+  /** A rescan also reads streams again that could not be read before. */
+  recheck: boolean;
 }
 
 const REJECTION_LABELS: Record<string, string> = {
@@ -210,6 +212,7 @@ export function summarizeDiagnostics(state: TabStateResponse): DiagnosticsSummar
     resourceBufferFull: state.diagnostics.resourceBufferFull,
     startedLate: state.diagnostics.startedLate,
     rescan: rescanReason(state, status, frames, playerStatuses),
+    recheck: records.some((record) => !record.partOf && couldNotRead(record.stream)),
   };
 }
 

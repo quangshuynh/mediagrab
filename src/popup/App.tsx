@@ -162,7 +162,8 @@ export function PopupApp() {
   useEffect(() => {
     if (tabId == null) return;
     let cancelled = false;
-    void request<ScanResponse>({ type: 'tab/scan', tabId })
+    // Opening the popup is no reason to ask a server again that has refused.
+    void request<ScanResponse>({ type: 'tab/scan', tabId, recheck: scanRequest > 0 })
       .catch((error: unknown): ScanResponse => ({
         ok: false,
         reason: 'error',

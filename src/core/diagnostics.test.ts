@@ -301,7 +301,11 @@ describe('summarizeDiagnostics', () => {
       expect.objectContaining({ reason: 'encrypted', count: 1 }),
     ]);
     expect(summary.counts).toMatchObject({ manifests: 7, parts: 1, filtered: 1 });
-    expect(summarizeDiagnostics(state([record(), stream()])).unavailable).toEqual([]);
+    expect(summary.recheck).toBe(true);
+    expect(summarizeDiagnostics(state([record(), stream()]))).toMatchObject({
+      unavailable: [],
+      recheck: false,
+    });
   });
 
   const frames = (origins: string[]) => ({

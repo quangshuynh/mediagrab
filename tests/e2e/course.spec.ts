@@ -238,10 +238,18 @@ test.describe('the course page in the popup', () => {
       .poll(async () => (await askedByMediaGrab(run)).map((request) => request.status))
       .toEqual([403, 403]);
 
-    // The diagnostics say it too.
+    // The diagnostics say it too, and a scan that the user asks for asks the service once more.
     await popup.getByRole('button', { name: 'Diagnostics' }).click();
     const dialog = popup.getByRole('dialog', { name: 'Diagnostics' });
     await expect(dialog.getByText('Refused by the server (HTTP 403)')).toBeVisible();
+    await dialog.getByRole('button', { name: 'Scan and check again' }).click();
+    await expect.poll(async () => (await askedByMediaGrab(run)).length).toBe(3);
+
+    // Only opening MediaGrab does not.
+    const next = await mg.popupFor(page);
+    await expect(next.locator('[data-stream-failure="refused"]')).toBeVisible();
+    await page.waitForTimeout(500);
+    expect(await askedByMediaGrab(run)).toHaveLength(3);
   });
 
   test('says when the address of a lesson has expired, without asking for it', async ({ mg }) => {

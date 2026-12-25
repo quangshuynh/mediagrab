@@ -232,7 +232,7 @@ export function DiagnosticsView({
 
       <div className="flex flex-wrap gap-2">
         <Button icon={RefreshCw} onClick={onRescan}>
-          Scan again
+          {summary.recheck ? 'Scan and check again' : 'Scan again'}
         </Button>
         <Button icon={Copy} disabled={!report} onClick={() => report && copy('report', report)}>
           {copied === 'report' ? 'Copied' : 'Copy report'}

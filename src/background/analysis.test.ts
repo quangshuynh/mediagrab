@@ -169,6 +169,25 @@ describe('StreamAnalyzer', () => {
     expect(analyze).toHaveBeenCalledExactlyOnceWith(at(300), 'hls');
   });
 
+  it('asks again for what could not be read when the user has the page scanned', async () => {
+    const ids = add(...['1', '2', '3', '4'].map((name) => `https://cdn.test/${name}.m3u8`));
+    const [read = ''] = add('https://elsewhere.test/5.m3u8');
+    const askForAll = async () => {
+      for (const id of [...ids, read]) await analyzer.analyze(1, id, { automatic: true });
+    };
+    answer = (url) => (url.includes('elsewhere') ? { ok: true, analysis } : refused(url));
+    await askForAll();
+    analyzer.recheck(1);
+    for (const id of ids) {
+      expect(stream(id)).toMatchObject({ state: 'pending', deferred: false, error: null });
+    }
+    expect(stream(read)?.state).toBe('ready');
+    // The limit holds for the next round too.
+    analyze.mockClear();
+    await askForAll();
+    expect(analyze).toHaveBeenCalledTimes(2);
+  });
+
   it('checks streams again that waited for access, once it is granted', async () => {
     const [waiting = '', gone = ''] = add('https://cdn.test/one.m3u8', 'https://cdn.test/2.m3u8');
     access = false;
@@ -182,6 +201,30 @@ describe('StreamAnalyzer', () => {
     await analyzer.accessChanged();
     expect(stream(waiting)?.state).toBe('pending');
     expect(stream(gone)?.state).toBe('failed');
+  });
+
+  it('then also checks those that were left out because the server refused others', async () => {
+    const urls = ['https://a.test/1', 'https://a.test/2', 'https://a.test/3', 'https://b.test/4'];
+    const ids = add(...urls.map((url) => `${url}.m3u8`));
+    const [closed = '', open = ''] = add('https://b.test/5.m3u8', 'https://b.test/6.m3u8');
+    answer = refused;
+    access = false;
+    for (const id of ids) await analyzer.analyze(1, id, { automatic: true });
+    access = true;
+    for (const id of [closed, open]) await analyzer.analyze(1, id, { automatic: true });
+    expect(ids.map((id) => stream(id)?.deferred === true)).toEqual([false, false, true, false]);
+    expect(stream(open)?.deferred).toBe(true);
+    analyzer = new StreamAnalyzer({
+      store,
+      streams: { analyze },
+      hasAccess: (url) => Promise.resolve(url.includes('a.test')),
+      online: () => online,
+      now: () => NOW,
+    });
+    await analyzer.accessChanged();
+    expect(ids.map((id) => stream(id)?.state)).toEqual(['pending', 'pending', 'pending', 'failed']);
+    expect(stream(ids[2])?.deferred).toBe(false);
+    expect(stream(open)?.deferred).toBe(true);
   });
 
   it('also reads streams of earlier pages when the user asks, and says where to go', async () => {

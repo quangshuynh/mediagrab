@@ -204,6 +204,7 @@ export function setupBackground(): void {
       case 'tab/state':
         return buildTabState(request.tabId, store, settings);
       case 'tab/scan':
+        if (request.recheck) analyzer.recheck(request.tabId);
         return scanTab(request.tabId);
       case 'tab/note-seen':
         store.setNote(request.tabId, null);
