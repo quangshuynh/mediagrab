@@ -331,6 +331,7 @@ export function SettingsView({ settings, update }: { settings: Settings; update:
         </Section>
 
         <DownloadSection settings={settings} save={save} />
+        <QuickGrabSection settings={settings} save={save} />
         <SiteAccessSection />
         <PrivacySection settings={settings} save={save} />
 
@@ -607,6 +608,29 @@ function NotificationSwitch({
         </p>
       ) : null}
     </>
+  );
+}
+
+function QuickGrabSection({
+  settings,
+  save,
+}: {
+  settings: Settings;
+  save: (patch: (current: Settings) => Settings) => void;
+}) {
+  return (
+    <Section
+      id="quick-grab"
+      title="Quick Grab"
+      description="Save media without opening MediaGrab first."
+    >
+      <Switch
+        label={'Show "Save with MediaGrab" in the browser\'s menu'}
+        description="Right-click a video, a sound, a picture or a link to a media file to download it right away. Some players show a menu of their own instead: use the MediaGrab button there."
+        checked={settings.quickGrab.contextMenu}
+        onChange={(value) => save((s) => ({ ...s, quickGrab: { contextMenu: value } }))}
+      />
+    </Section>
   );
 }
 

@@ -49,6 +49,10 @@ export interface Settings {
     preferredAudioFormat: AudioFormatPreference;
     notifyOnComplete: boolean;
   };
+  quickGrab: {
+    /** "Save with MediaGrab" in the browser's menu. */
+    contextMenu: boolean;
+  };
   privacy: {
     /** 0 keeps no download history. */
     historyRetentionDays: number;
@@ -92,6 +96,9 @@ export const DEFAULT_SETTINGS: Settings = {
     preferredVideoQuality: 'highest',
     preferredAudioFormat: 'original',
     notifyOnComplete: false,
+  },
+  quickGrab: {
+    contextMenu: true,
   },
   privacy: {
     historyRetentionDays: 90,
@@ -222,6 +229,7 @@ const SettingsSchema = z.object({
       notifyOnComplete: bool(defaults.downloads.notifyOnComplete),
     }),
   ),
+  quickGrab: section(z.object({ contextMenu: bool(defaults.quickGrab.contextMenu) })),
   privacy: section(
     z.object({
       historyRetentionDays: clampedInt(0, 3650, defaults.privacy.historyRetentionDays),

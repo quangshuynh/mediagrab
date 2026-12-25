@@ -33,6 +33,14 @@ export interface PageDiagnostics {
   detectorFrames: number;
 }
 
+/** What the user should know about something that was saved from the browser's menu. */
+export interface GrabNote {
+  tone: 'info' | 'problem';
+  message: string;
+  /** When it was written (ms since the epoch); tells one note from the next. */
+  at: number;
+}
+
 export interface TabStateResponse {
   tabId: number;
   pageUrl: string | null;
@@ -56,6 +64,8 @@ export interface TabStateResponse {
   segmentCount: number;
   meta: PageMeta | null;
   stats: ScanStats | null;
+  /** Waits until a page of MediaGrab has shown it. */
+  note: GrabNote | null;
   diagnostics: PageDiagnostics;
 }
 

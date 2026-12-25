@@ -1,8 +1,9 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
+import { playerGuidance } from '../core/media/guidance';
 import type { MediaRecord, PlayerDetails } from '../core/media/types';
 import { copyableUrl, formatLabel } from './media';
-import { allowAndRescan, PlayerNotice, playerGuidance } from './players';
+import { allowAndRescan, PlayerNotice } from './players';
 
 function player(
   details: Partial<PlayerDetails>,

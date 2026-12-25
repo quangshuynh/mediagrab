@@ -516,6 +516,20 @@ export class ExtensionSession {
     await page.close();
   }
 
+  /** MediaGrab's items in the browser's menu. Extensions cannot list them, but change those that exist. */
+  menuItems(): Promise<string[]> {
+    return this.worker.evaluate(async () => {
+      const found: string[] = [];
+      for (const id of ['save-media', 'save-link']) {
+        await chrome.contextMenus.update(id, {}).then(
+          () => found.push(id),
+          () => undefined,
+        );
+      }
+      return found;
+    });
+  }
+
   /** Clicks the reload arrow on the extension's card, which starts a new worker. */
   async reload(): Promise<ExtensionSession> {
     const page = await this.extensionsPage();
@@ -672,7 +686,7 @@ export class DevToolsTarget {
   }
 
   text(): Promise<string> {
-    return this.evaluate<string>('document.body.innerText');
+    return this.evaluate<string>('document.body?.innerText ?? ""');
   }
 
   async screenshot(path: string): Promise<void> {

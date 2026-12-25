@@ -133,6 +133,7 @@ export async function buildTabState(
     segmentCount: stale ? 0 : (state?.segmentCount ?? 0),
     meta: stale ? null : (state?.meta ?? null),
     stats: stale ? null : (state?.stats ?? null),
+    note: stale ? null : (state?.note ?? null),
     diagnostics: await pageDiagnostics(state, stale, hostAccess === 'all'),
   };
 }

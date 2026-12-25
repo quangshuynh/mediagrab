@@ -83,6 +83,8 @@ export interface DownloadJob {
   media: DownloadMediaInfo | null;
   stream: StreamJobInfo | null;
   incognito: boolean;
+  /** Started from the browser's menu: no page of MediaGrab was open to show what becomes of it. */
+  fromMenu?: boolean;
 }
 
 export type DownloadEvent =

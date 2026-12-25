@@ -1,5 +1,7 @@
 import type { ScanResponse } from '../core/api';
-import type { Settings } from '../core/settings/settings';
+import { isRestrictedPageUrl } from '../core/security/url';
+import { isSiteExcluded, type Settings } from '../core/settings/settings';
+import { oneAtATime } from '../core/util/serial';
 import { ext, lastErrorMessage, type Browser } from '../platform/browser';
 import { grantedOrigins } from '../platform/permissions';
 
@@ -83,16 +85,36 @@ export async function syncDetectorRegistration(settings: Settings): Promise<void
  * is removed before the new one is made.
  */
 export class DetectorRegistration {
-  private last: Promise<void> = Promise.resolve();
+  readonly sync: () => Promise<void>;
 
-  constructor(private readonly settings: () => Settings) {}
-
-  sync(): Promise<void> {
-    this.last = this.last
-      .catch(() => undefined)
-      .then(() => syncDetectorRegistration(this.settings()));
-    return this.last;
+  constructor(settings: () => Settings) {
+    this.sync = oneAtATime(() => syncDetectorRegistration(settings()));
   }
+}
+
+/** Why MediaGrab must not look at what a tab shows, even when the user asks for it. */
+export function scanRefusal(
+  { url, incognito }: Pick<Browser.tabs.Tab, 'url' | 'incognito'>,
+  settings: Settings,
+): Extract<ScanResponse, { ok: false }> | null {
+  if (url && isRestrictedPageUrl(url)) {
+    return {
+      ok: false,
+      reason: 'restricted',
+      message: 'Browser pages, extension stores and local files cannot be scanned.',
+    };
+  }
+  if (url && isSiteExcluded(url, settings)) {
+    return { ok: false, reason: 'excluded', message: 'This site is excluded in your settings.' };
+  }
+  if (incognito && !settings.privacy.allowIncognito) {
+    return {
+      ok: false,
+      reason: 'incognito',
+      message: 'MediaGrab is turned off in private windows. You can change this in Settings.',
+    };
+  }
+  return null;
 }
 
 /** The documents a tab holds, as far as MediaGrab may read them. */

@@ -9,6 +9,7 @@ import {
 import { useEffect, useMemo, useState } from 'react';
 import { groupAssets } from '../core/media/assets';
 import { countAssets, filterOptionsFromSettings } from '../core/media/filter';
+import type { ManagerView } from '../platform/pages';
 import { cx } from '../ui/components';
 import { useBackground, useSettings, useTheme } from '../ui/hooks';
 import { Logo } from '../ui/Logo';
@@ -18,8 +19,6 @@ import { HistoryView } from './HistoryView';
 import { InventoryView } from './InventoryView';
 import { LibraryView } from './LibraryView';
 import { SettingsView } from './SettingsView';
-
-export type ManagerView = 'library' | 'downloads' | 'history' | 'inventory' | 'settings';
 
 const VIEWS: Array<{ id: ManagerView; label: string; icon: LucideIcon }> = [
   { id: 'library', label: 'Detected media', icon: Library },

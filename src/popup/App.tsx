@@ -19,7 +19,7 @@ import {
   TriangleAlert,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { ScanResponse, TabStateResponse } from '../core/api';
+import type { GrabNote, ScanResponse, TabStateResponse } from '../core/api';
 import { statusContext, summarizeDiagnostics, type DiagnosticsSummary } from '../core/diagnostics';
 import type { DownloadJob } from '../core/download/types';
 import { groupAssets, membersOf, type Asset } from '../core/media/assets';
@@ -43,6 +43,7 @@ import { siteDomain } from '../core/security/url';
 import type { Settings } from '../core/settings/settings';
 import { formatSpeed } from '../core/util/format';
 import { ext } from '../platform/browser';
+import { openManager } from '../platform/pages';
 import { requestSiteAccess } from '../platform/permissions';
 import {
   AssetExtras,
@@ -66,7 +67,7 @@ import {
   Spinner,
 } from '../ui/components';
 import { DiagnosticsView } from '../ui/diagnostics';
-import { openManager, request, useBackground, useCopy, useSettings, useTheme } from '../ui/hooks';
+import { request, useBackground, useCopy, useSettings, useTheme } from '../ui/hooks';
 import { Logo } from '../ui/Logo';
 import {
   canPreview,
@@ -115,6 +116,9 @@ interface ScanResult {
   result: ScanResponse;
 }
 
+/** Something to know that no entry of the list says. */
+type Notice = Pick<GrabNote, 'tone' | 'message'>;
+
 export function PopupApp() {
   const { settings, loaded } = useSettings();
   useTheme(settings.appearance.theme);
@@ -129,7 +133,7 @@ export function PopupApp() {
   const [sheet, setSheet] = useState<
     { kind: 'preview' | 'details'; record: MediaRecord } | { kind: 'diagnostics' } | null
   >(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
 
   useEffect(() => {
     void resolveTabId().then(setTabId);
@@ -139,6 +143,17 @@ export function PopupApp() {
     { tabId: tabId ?? null, downloads: true, library: scope !== 'page' },
     tabId != null,
   );
+
+  // What became of something that was saved from the browser's menu is said here, once.
+  const note = tabState?.note ?? null;
+  const [shownNote, setShownNote] = useState<number | null>(null);
+  if (note && note.at !== shownNote) {
+    setShownNote(note.at);
+    setNotice(note);
+  }
+  useEffect(() => {
+    if (note && tabId != null) void request({ type: 'tab/note-seen', tabId });
+  }, [note, tabId]);
 
   const runScan = useCallback(() => setScanRequest((value) => value + 1), []);
 
@@ -209,11 +224,16 @@ export function PopupApp() {
         options.saveAs ?? settings.downloads.saveAs,
       )
         .then(({ errors: [error], alreadyQueued }) => {
-          if (error) setNotice(error.message);
-          else if (alreadyQueued.length > 0) setNotice('This is already in the download queue.');
+          if (error) setNotice({ tone: 'problem', message: error.message });
+          else if (alreadyQueued.length > 0) {
+            setNotice({ tone: 'info', message: 'This is already in the download queue.' });
+          }
         })
         .catch((error: unknown) =>
-          setNotice(error instanceof Error ? error.message : 'Download failed.'),
+          setNotice({
+            tone: 'problem',
+            message: error instanceof Error ? error.message : 'Download failed.',
+          }),
         );
     },
     [settings.downloads.saveAs],
@@ -247,7 +267,7 @@ export function PopupApp() {
           <IconButton
             label="Open the media manager"
             icon={PanelsTopLeft}
-            onClick={() => openManager(jobs.some(isActiveJob) ? 'downloads' : 'library')}
+            onClick={() => void openManager(jobs.some(isActiveJob) ? 'downloads' : 'library')}
           />
           {jobs.some(isActiveJob) ? (
             <span className="pointer-events-none absolute -top-0.5 -right-0.5 min-w-4 rounded-full bg-action px-1 text-center text-[10px] leading-4 font-semibold text-action-ink tabular">
@@ -255,7 +275,11 @@ export function PopupApp() {
             </span>
           ) : null}
         </div>
-        <IconButton label="Settings" icon={SettingsIcon} onClick={() => openManager('settings')} />
+        <IconButton
+          label="Settings"
+          icon={SettingsIcon}
+          onClick={() => void openManager('settings')}
+        />
       </header>
 
       <PageStatus
@@ -270,11 +294,15 @@ export function PopupApp() {
 
       {notice ? (
         <div
-          role="alert"
+          role={notice.tone === 'problem' ? 'alert' : 'status'}
           className="flex items-start gap-2 border-t border-line bg-surface px-3 py-2 text-[12px]"
         >
-          <TriangleAlert className="mt-px size-3.5 shrink-0 text-warning" aria-hidden />
-          <span className="flex-1">{notice}</span>
+          {notice.tone === 'problem' ? (
+            <TriangleAlert className="mt-px size-3.5 shrink-0 text-warning" aria-hidden />
+          ) : (
+            <Info className="mt-px size-3.5 shrink-0 text-muted" aria-hidden />
+          )}
+          <span className="flex-1">{notice.message}</span>
           <button
             type="button"
             className="text-muted hover:text-ink"
@@ -768,7 +796,7 @@ function ScanProblem({
           icon={Ban}
           title="This site is excluded"
           actions={
-            <Button icon={SettingsIcon} onClick={() => openManager('settings')}>
+            <Button icon={SettingsIcon} onClick={() => void openManager('settings')}>
               Edit site rules
             </Button>
           }
@@ -783,7 +811,7 @@ function ScanProblem({
           icon={EyeOff}
           title="Off in private windows"
           actions={
-            <Button icon={SettingsIcon} onClick={() => openManager('settings')}>
+            <Button icon={SettingsIcon} onClick={() => void openManager('settings')}>
               Open settings
             </Button>
           }
@@ -874,7 +902,7 @@ function QueueFooter({ jobs }: { jobs: DownloadJob[] }) {
   return (
     <button
       type="button"
-      onClick={() => openManager('downloads')}
+      onClick={() => void openManager('downloads')}
       className="border-t border-line bg-surface px-3 py-2 text-left hover:bg-raised"
     >
       <div className="flex items-center justify-between gap-2 text-[12px]">

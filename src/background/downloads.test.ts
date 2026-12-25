@@ -14,6 +14,7 @@ function createManager(overrides: Partial<DownloadDependencies> = {}) {
     recordHistory: () => Promise.resolve(),
     recordInventory: () => Promise.resolve(),
     notifyComplete: () => Promise.resolve(),
+    onFailed: () => undefined,
     privateWindowOpen: () => Promise.resolve(true),
     latestAddress: (job) => job.url,
     ...overrides,
@@ -342,10 +343,11 @@ describe('answers that are not the file', () => {
   async function downloaded(
     category: 'video' | 'audio' | 'subtitle' | 'image',
     answer: Partial<BrowserItem>,
+    width: number | null = null,
   ) {
     const browser = fakeDownloads();
     const manager = createManager();
-    manager.enqueue(numbered(1, { media: { category } as never, maxAttempts: 3 }));
+    manager.enqueue(numbered(1, { media: { category, width } as never, maxAttempts: 3 }));
     await settle();
     const id = browser.waiting[0]?.start() ?? 0;
     await settle();
@@ -389,10 +391,46 @@ describe('answers that are not the file', () => {
     expect(large.job?.state).toBe('completed');
     const captions = await downloaded('subtitle', { mime: 'text/html', totalBytes: 2000 });
     expect(captions.job?.state).toBe('completed');
-    const picture = await downloaded('image', { mime: 'text/html', totalBytes: 20_000 });
+    const picture = await downloaded('image', { mime: 'text/html', totalBytes: 20_000 }, 800);
     expect(picture.job?.state).toBe('completed');
     const unknown = await downloaded('audio', { mime: 'text/plain', totalBytes: 2000 });
     expect(unknown.job?.state).toBe('completed');
+  });
+
+  it('does not keep the page to which a link leads that ends like a picture', async () => {
+    // No page has shown the picture, so its size is not known.
+    const { browser, job } = await downloaded('image', { mime: 'text/html', totalBytes: 90_000 });
+    expect(job?.state).toBe('failed');
+    expect(browser.files.size).toBe(0);
+    const drawing = await downloaded('image', { mime: 'image/svg+xml', totalBytes: 900 });
+    expect(drawing.job?.state).toBe('completed');
+  });
+});
+
+describe('a download that fails', () => {
+  beforeEach(() => fakeBrowser.reset());
+
+  it('is reported once, when it is not tried again', async () => {
+    const browser = fakeDownloads();
+    const onFailed = vi.fn();
+    const manager = createManager({ onFailed });
+    manager.enqueue(numbered(1, { maxAttempts: 3 }));
+    await settle();
+    const interrupt = async (attempt: number, reason: string) => {
+      const id = browser.waiting[attempt]?.start() ?? 0;
+      await settle();
+      const error = { current: reason };
+      await manager.onBrowserDownloadChanged({ id, state: { current: 'interrupted' }, error });
+    };
+    await interrupt(0, 'NETWORK_FAILED');
+    expect(onFailed).not.toHaveBeenCalled();
+    await manager.action('job-1', 'cancel');
+    expect(onFailed).not.toHaveBeenCalled();
+    await manager.action('job-1', 'retry');
+    await settle();
+    await interrupt(1, 'SERVER_FORBIDDEN');
+    expect(onFailed).toHaveBeenCalledTimes(1);
+    expect(onFailed.mock.calls[0]?.[0]).toMatchObject({ id: 'job-1', state: 'failed' });
   });
 });
 
@@ -502,6 +540,7 @@ describe('DownloadManager stream files', () => {
       recordHistory: () => Promise.resolve(),
       recordInventory: () => Promise.resolve(),
       notifyComplete: () => Promise.resolve(),
+      onFailed: () => undefined,
       privateWindowOpen: () => Promise.resolve(true),
       latestAddress: (job) => job.url,
       ...overrides,

@@ -7,7 +7,12 @@ import {
 } from '../core/download/history';
 import { jobsToStart } from '../core/download/queue';
 import { isActive, isTerminal, transition } from '../core/download/state';
-import type { DownloadEvent, DownloadJob, StreamJobOutput } from '../core/download/types';
+import type {
+  DownloadEvent,
+  DownloadJob,
+  DownloadMediaInfo,
+  StreamJobOutput,
+} from '../core/download/types';
 import type { InventoryItem } from '../core/inventory/types';
 import { isExpired } from '../core/media/expiry';
 import type { DownloadAction } from '../core/messages';
@@ -41,6 +46,8 @@ export interface DownloadDependencies {
   recordHistory: (entry: HistoryEntry) => Promise<void>;
   recordInventory: (item: InventoryItem) => Promise<void>;
   notifyComplete: (job: DownloadJob) => Promise<void>;
+  /** A download has failed for good. */
+  onFailed: (job: DownloadJob) => void;
   privateWindowOpen: () => Promise<boolean>;
   /** The address under which a page has shown the job's media last. */
   latestAddress: (job: DownloadJob) => string;
@@ -86,11 +93,16 @@ async function isBinary(url: string): Promise<boolean | null> {
   }
 }
 
-/** The browser saves whatever arrives under the name of the video or sound that was asked for. */
+/** A picture that no page has shown yet: only a link says that it is one. */
+const isUnseenPicture = ({ category, width }: DownloadMediaInfo) =>
+  category === 'image' && width == null;
+
+/** The browser saves whatever arrives under the name of the file that was asked for. */
 function seemsMessage(job: DownloadJob, item: Browser.downloads.DownloadItem): boolean {
-  const category = job.media?.category;
+  const { media } = job;
   return (
-    (category === 'video' || category === 'audio') &&
+    media != null &&
+    (media.category === 'video' || media.category === 'audio' || isUnseenPicture(media)) &&
     MESSAGE_TYPE.test(item.mime) &&
     item.bytesReceived < MAX_MESSAGE_BYTES
   );
@@ -616,6 +628,7 @@ export class DownloadManager {
   private async finalize(job: DownloadJob): Promise<void> {
     if (this.finalized.has(job.id)) return;
     this.finalized.add(job.id);
+    if (job.state === 'failed') this.deps.onFailed(job);
     const settings = this.deps.settings();
     try {
       if (!job.incognito && settings.privacy.historyRetentionDays > 0) {

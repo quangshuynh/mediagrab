@@ -3,14 +3,13 @@ import type { DownloadJob } from '../core/download/types';
 import { stopDetectorMessage } from '../core/detector-protocol';
 import { isExtensionPageSender, parseDetectorMessage, parseUiRequest } from '../core/messages';
 import { OFFSCREEN_PATH, parseOffscreenEvent } from '../core/offscreen-protocol';
-import { isRestrictedPageUrl } from '../core/security/url';
 import {
   DEFAULT_SETTINGS,
-  isSiteExcluded,
   migrateSettings,
   SETTINGS_STORAGE_KEY,
   type Settings,
 } from '../core/settings/settings';
+import { oneAtATime } from '../core/util/serial';
 import {
   ext,
   extensionOrigin,
@@ -24,14 +23,23 @@ import {
   hasNotificationsPermission,
   hasOriginAccess,
 } from '../platform/permissions';
+import { openPopup } from '../platform/pages';
 import { loadSettings, SessionPersistence } from '../platform/storage';
 import { StreamAnalyzer } from './analysis';
 import { BadgeUpdater } from './badge';
 import { DetectionService, type StoppedDetectors } from './detection';
 import { DownloadManager } from './downloads';
-import { DetectorRegistration, injectDetector } from './injection';
+import { DetectorRegistration, injectDetector, scanRefusal } from './injection';
+import { clickedOn, makeMenuOnce, syncMenu } from './menu';
 import { PortHub } from './ports';
-import { buildLibrary, buildTabState, latestAddress, startDownloads } from './requests';
+import { QuickGrab } from './quick-grab';
+import {
+  buildLibrary,
+  buildTabState,
+  latestAddress,
+  startDownloads,
+  type StartContext,
+} from './requests';
 import { StreamCoordinator } from './streams';
 import { TabStore } from './tab-store';
 
@@ -70,6 +78,7 @@ export function setupBackground(): void {
     recordHistory: addHistoryEntry,
     recordInventory: putInventoryItem,
     notifyComplete,
+    onFailed: (job) => quickGrab.failed(job),
     privateWindowOpen: async () => (await ext.windows.getAll()).some((window) => window.incognito),
     latestAddress: (job) => latestAddress(job, store),
   });
@@ -82,6 +91,21 @@ export function setupBackground(): void {
     extensionOrigin: origin,
   });
   const badge = new BadgeUpdater(store, () => settings);
+  const quickGrab = new QuickGrab({
+    store,
+    settings: () => settings,
+    badge,
+    now: Date.now,
+    scan: scanTab,
+    state: (tabId) => buildTabState(tabId, store, settings),
+    start: (item) =>
+      startDownloads([item], settings.downloads.saveAs, {
+        ...startContext(),
+        enqueue: (jobs) => downloads.enqueue(jobs.map((job) => ({ ...job, fromMenu: true }))),
+      }),
+    openPopup,
+  });
+  const menu = oneAtATime(() => syncMenu(settings.quickGrab.contextMenu));
 
   const forgetOldMedia = () => store.prune(settings.privacy.mediaRetentionMinutes * 60_000);
 
@@ -97,7 +121,9 @@ export function setupBackground(): void {
     await registration.sync().catch(logError('register the detector'));
     await applyHistoryRetention(settings).catch(logError('apply history retention'));
   })();
-  ready.catch(logError('start'));
+  ready
+    .then(() => makeMenuOnce(menu).catch(logError("add to the browser's menu")))
+    .catch(logError('start'));
 
   const ports = new PortHub({
     store,
@@ -175,20 +201,14 @@ export function setupBackground(): void {
         return buildTabState(request.tabId, store, settings);
       case 'tab/scan':
         return scanTab(request.tabId);
+      case 'tab/note-seen':
+        store.setNote(request.tabId, null);
+        return { ok: true };
       case 'media/set-hidden':
         store.setHidden(request.tabId, request.mediaIds, request.hidden);
         return { ok: true };
       case 'download/start':
-        return startDownloads(request.items, request.saveAs, {
-          store,
-          settings,
-          now: Date.now,
-          newId: () => crypto.randomUUID(),
-          language: navigator.language,
-          read: (tabId, mediaId) => analyzer.analyze(tabId, mediaId),
-          jobs: () => downloads.list(),
-          enqueue: (jobs) => downloads.enqueue(jobs),
-        });
+        return startDownloads(request.items, request.saveAs, startContext());
       case 'download/action':
         await downloads.action(request.jobId, request.action);
         return { ok: true };
@@ -214,6 +234,19 @@ export function setupBackground(): void {
     }
   }
 
+  function startContext(): StartContext {
+    return {
+      store,
+      settings,
+      now: Date.now,
+      newId: () => crypto.randomUUID(),
+      language: navigator.language,
+      read: (tabId, mediaId) => analyzer.analyze(tabId, mediaId),
+      jobs: () => downloads.list(),
+      enqueue: (jobs) => downloads.enqueue(jobs),
+    };
+  }
+
   async function scanTab(tabId: number): Promise<ScanResponse> {
     let tab: Browser.tabs.Tab | undefined;
     try {
@@ -221,25 +254,11 @@ export function setupBackground(): void {
     } catch {
       return { ok: false, reason: 'error', message: 'The tab no longer exists.' };
     }
-    if (tab.url && isRestrictedPageUrl(tab.url)) {
-      return {
-        ok: false,
-        reason: 'restricted',
-        message: 'Browser pages, extension stores and local files cannot be scanned.',
-      };
-    }
-    if (tab.url && isSiteExcluded(tab.url, settings)) {
-      return { ok: false, reason: 'excluded', message: 'This site is excluded in your settings.' };
-    }
-    if (tab.incognito && !settings.privacy.allowIncognito) {
-      return {
-        ok: false,
-        reason: 'incognito',
-        message: 'MediaGrab is turned off in private windows. You can change this in Settings.',
-      };
-    }
     const scanned = tab;
-    return injectDetector(tabId, (documents) => detection.beginScan(scanned, documents));
+    return (
+      scanRefusal(tab, settings) ??
+      injectDetector(tabId, (documents) => detection.beginScan(scanned, documents))
+    );
   }
 
   async function notifyComplete(job: DownloadJob): Promise<void> {
@@ -255,6 +274,13 @@ export function setupBackground(): void {
     });
   }
 
+  ext.contextMenus.onClicked.addListener(
+    afterReady((info: Browser.contextMenus.OnClickData, tab?: Browser.tabs.Tab) => {
+      const clicked = clickedOn(info);
+      // Without a tab, the menu was opened in one of the browser's own panels.
+      return clicked && tab?.id != null ? quickGrab.save(tab.id, clicked) : undefined;
+    }),
+  );
   ext.runtime.onConnect.addListener((port) => ports.connect(port));
   ext.tabs.onRemoved.addListener(afterReady((tabId: number) => store.removeTab(tabId)));
   ext.tabs.onReplaced.addListener(
@@ -277,7 +303,11 @@ export function setupBackground(): void {
     afterReady((changes: Record<string, { newValue?: unknown }>, area: string) => {
       const change = changes[SETTINGS_STORAGE_KEY];
       if (area !== 'local' || !change) return;
+      const { contextMenu } = settings.quickGrab;
       settings = migrateSettings(change.newValue);
+      if (settings.quickGrab.contextMenu !== contextMenu) {
+        void menu().catch(logError("change the browser's menu"));
+      }
       stopDetectors(detection.applyRules());
       forgetOldMedia();
       if (!settings.privacy.keepEarlierMedia) store.forgetEarlier();

@@ -120,6 +120,7 @@ function state(
     elsewhere: null,
     segmentCount: 0,
     meta: null,
+    note: null,
     stats: {
       scanMs: 4,
       elements: 120,

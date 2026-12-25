@@ -1,3 +1,4 @@
+import type { GrabNote } from '../core/api';
 import { MAX_PIXEL_SIZE } from '../core/limits';
 import { worthKeeping } from '../core/media/assets';
 import { associate, contentOf, playlistsOf } from '../core/media/association';
@@ -94,6 +95,8 @@ export interface TabState {
   detectors: Record<string, DetectorDocument>;
   /** Detection facts for diagnostics (optional: state saved by older versions lacks it). */
   diagnostics?: StoredDiagnostics;
+  /** Belongs to this page, and is gone once the user has seen it. */
+  note?: GrabNote | null;
 }
 
 /** What can still be saved of a page that a tab no longer shows. */
@@ -408,6 +411,7 @@ export class TabStore {
     tab.earlier = this.earlierPages(tab);
     tab.records = {};
     tab.detectors = {};
+    tab.note = null;
     tab.left = true;
     this.changed(tabId);
   }
@@ -451,6 +455,14 @@ export class TabStore {
     if (update.scanned) tab.scanned = true;
     if (update.stats) tab.stats = update.stats;
     tab.updatedAt = this.options.now();
+    this.changed(tabId);
+  }
+
+  /** Leaves a note on the page that a tab shows, or takes it away. */
+  setNote(tabId: number, note: GrabNote | null): void {
+    const tab = this.tabs.get(tabId);
+    if (!tab || tab.left || (!tab.note && !note)) return;
+    tab.note = note;
     this.changed(tabId);
   }
 

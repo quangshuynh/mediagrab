@@ -9,7 +9,15 @@ import { crc32, inflateRawSync } from 'node:zlib';
  * asked to allow: update docs/architecture.md#permissions and PRIVACY.md with it.
  */
 export const EXPECTED_MANIFEST = {
-  permissions: ['activeTab', 'downloads', 'offscreen', 'scripting', 'storage', 'webRequest'],
+  permissions: [
+    'activeTab',
+    'contextMenus',
+    'downloads',
+    'offscreen',
+    'scripting',
+    'storage',
+    'webRequest',
+  ],
   optional_permissions: ['notifications'],
   optional_host_permissions: ['http://*/*', 'https://*/*'],
 };
