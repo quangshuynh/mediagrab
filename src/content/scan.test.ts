@@ -587,6 +587,30 @@ describe('players', () => {
     expect(scan().map((found) => found.url)).toEqual(['https://video.example.test/e/42']);
   });
 
+  it('gives no title to players that share an address when their frames have different ones', () => {
+    const titles = (...frames: Array<[src: string, title: string]>) => {
+      setBody(
+        frames
+          .map(
+            ([src, title]) =>
+              `<iframe src="${src}" title="${title}" allow="autoplay; encrypted-media"></iframe>`,
+          )
+          .join(''),
+      );
+      return scan().map(({ title }) => title);
+    };
+    const player = 'https://video.example.test/player.html';
+    expect(titles([`${player}#1`, 'Lesson 1'], [`${player}#2`, 'Lesson 2'])).toEqual([null, null]);
+    expect(titles([player, 'Lesson 1'], [`${player}?id=2`, 'Lesson 2'])).toEqual([
+      'Lesson 1',
+      'Lesson 2',
+    ]);
+    expect(titles([player, 'Video player'], [`${player}#2`, 'Video player'])).toEqual([
+      'Video player',
+      'Video player',
+    ]);
+  });
+
   it('reports a video element without a file as a player that has not started', () => {
     setBody('<video controls title="Lesson 2"></video><video></video><audio></audio>');
     const found = scan();

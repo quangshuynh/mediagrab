@@ -515,7 +515,11 @@ export class TabStore {
     if (!tab || tab.left || documentId == null) return;
     if (tab.documentId !== documentId) {
       // A frame says nothing about the page around it, unless frames are all that is known of it.
-      if (tab.documentId != null || !tab.detectors[documentId]) return;
+      if (tab.documentId != null) {
+        this.leaveFrame(tab, documentId);
+        return;
+      }
+      if (!tab.detectors[documentId]) return;
       this.setAside(tab, (id) => id === documentId);
       if (Object.keys(tab.detectors).length > 0) {
         this.changed(tabId);
@@ -528,6 +532,25 @@ export class TabStore {
     tab.note = null;
     tab.left = true;
     this.changed(tabId);
+  }
+
+  /**
+   * A frame has gone while the page around it stays, or shows another document
+   * now. Its players cannot be used any more. What they played was found on
+   * this page and stays.
+   */
+  private leaveFrame(tab: TabState, documentId: string): void {
+    delete tab.detectors[documentId];
+    for (const [key, id] of Object.entries(tab.embedded ?? {})) {
+      if (tab.records[id]?.documentId === documentId) delete tab.embedded?.[key];
+    }
+    for (const record of Object.values(tab.records)) {
+      if (record.documentId !== documentId || record.player?.kind !== 'element') continue;
+      delete tab.records[record.id];
+    }
+    this.associate(tab);
+    this.updateSegmentedPlayback(tab, this.options.now());
+    this.changed(tab.tabId);
   }
 
   /** What these frames showed belongs to an earlier page. The others have stayed. */
@@ -632,7 +655,7 @@ export class TabStore {
       }
       if (!item.player && item.elementKey && item.domSource && LOADED_SOURCES.has(item.domSource)) {
         // The element now has a media file of its own: it is no longer just a player.
-        const player = playerKey(item.frameUrl, item.elementKey);
+        const player = playerKey(item, item.elementKey);
         delete tab.records[recordId(tabId, player)];
         delete tab.embedded?.[player];
       }
@@ -843,7 +866,9 @@ export class TabStore {
    * When MediaGrab can read the frame of an embedded player, both the page
    * around it and the frame itself report the player: it is listed once. A
    * frame that plays a file shows that file instead of the player, under the
-   * title the page gives the player when the file has none.
+   * title the page gives the player when the file has none. Of several frames
+   * with one address only the first is joined, as the others may play something
+   * else, unless they name the same video.
    */
   private joinEmbeds(tab: TabState): void {
     const records = Object.values(tab.records);
@@ -860,11 +885,14 @@ export class TabStore {
       const files: MediaRecord[] = [];
       for (const { record, frameKey } of framed) {
         // Players may change the address of their frame. The video is still the same.
-        if (frameKey !== embed.key && !isSameVideo(embed, record)) continue;
+        const isSame = isSameVideo(embed, record);
+        if (frameKey !== embed.key && !isSame) continue;
         if (!record.player) {
           files.push(record);
           continue;
         }
+        const isTaken = Object.values(embedded).includes(embed.id);
+        if (isTaken && !isSame && record.documentId !== joined.documentId) continue;
         joined = joinEmbed(joined, record);
         embedded[record.key] = embed.id;
         delete tab.records[record.id];

@@ -522,11 +522,24 @@ function scanFrame(element: Element, base: string, ads: AdContainerCache): RawIt
   if (!provider && !asksForPlayerFeatures(element)) return [];
   return [
     item(url, 'iframe', {
-      title: titleOf(element),
+      title: provider?.videoId ? titleOf(element) : frameTitle(element),
       ad: ads.isInAdContainer(element),
       player: { started: null, encrypted: false, mediaSource: false, audio: false },
     }),
   ];
+}
+
+/**
+ * What the page calls a player's frame. Where several frames have one address,
+ * the page tells each what to play: whose title is whose is not known here.
+ */
+function frameTitle(frame: Element): string | null {
+  const addressOf = (element: Element) =>
+    (element.getAttribute('src') || element.getAttribute('data-src') || '').replace(/#.*$/, '');
+  const title = titleOf(frame);
+  const frames = [...(frame.getRootNode() as ParentNode).querySelectorAll('iframe')];
+  const alike = frames.filter((other) => addressOf(other) === addressOf(frame));
+  return alike.every((other) => titleOf(other) === title) ? title : null;
 }
 
 function asksForPlayerFeatures(element: Element): boolean {

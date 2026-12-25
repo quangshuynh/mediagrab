@@ -148,18 +148,23 @@ function isOfficialOnlyMedia(url: string): boolean {
   }
 }
 
+/** The document an element is in. */
+type Place = Pick<MediaCandidate, 'frameUrl' | 'documentId'>;
+
 /**
  * Identity of a player record. Element players are keyed by their element, so
  * a player that replaces its Media Source address (on seeking or quality
- * changes) stays one record; embedded players by their address.
+ * changes) stays one record; embedded players by their address. Several frames
+ * may have one address and play different videos: their documents tell them apart.
  */
-export function playerKey(frameUrl: string | null, elementKey: string): string {
-  return `player:${frameUrl ? canonicalKey(frameUrl) : 'top'}#${elementKey}`;
+export function playerKey({ frameUrl, documentId }: Place, elementKey: string): string {
+  const frame = frameUrl ? (documentId ?? canonicalKey(frameUrl)) : 'top';
+  return `player:${frame}#${elementKey}`;
 }
 
 /** Identity of one thing that a media element plays. */
-export function playbackKey(frameUrl: string | null, elementKey: string, play: number): string {
-  return `${playerKey(frameUrl, elementKey)}-${play}`;
+export function playbackKey(place: Place, elementKey: string, play: number): string {
+  return `${playerKey(place, elementKey)}-${play}`;
 }
 
 /** Identity of the player that a page embeds from this address. */
@@ -300,9 +305,7 @@ function classifyPlayer(
         : 'Video player';
   return {
     ...base,
-    key: embed
-      ? embedKey(candidate.url)
-      : playerKey(candidate.frameUrl, candidate.elementKey ?? ''),
+    key: embed ? embedKey(candidate.url) : playerKey(candidate, candidate.elementKey ?? ''),
     category,
     capability: 'none',
     unsupported: unsupported(reason),
@@ -532,11 +535,9 @@ function baseResult(candidate: MediaCandidate, url: string): ClassifiedMedia {
     elementKey: candidate.elementKey,
     playback:
       candidate.elementKey && candidate.play != null
-        ? playbackKey(candidate.frameUrl, candidate.elementKey, candidate.play)
+        ? playbackKey(candidate, candidate.elementKey, candidate.play)
         : null,
-    notFor: candidate.notFor.map(({ element, play }) =>
-      playbackKey(candidate.frameUrl, element, play),
-    ),
+    notFor: candidate.notFor.map(({ element, play }) => playbackKey(candidate, element, play)),
     documentId: candidate.documentId,
     requestedAt: candidate.requestedAt,
     preview: candidate.preview,

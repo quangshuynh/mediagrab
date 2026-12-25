@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { groupAssets } from '../core/media/assets';
 import { emptyCandidate, type MediaCandidate } from '../core/media/candidate';
 import {
   classifyCandidate,
@@ -619,6 +620,98 @@ describe('TabStore embedded players', () => {
     const elsewhere = inside({ frameUrl: 'https://player.video.test/embed/2' });
     const own = inside({ frameUrl: null });
     expect(after(embed('Lesson 1'), elsewhere, own)).toHaveLength(3);
+  });
+});
+
+describe('TabStore players in frames with one address', () => {
+  // The page around them tells each what to play, for example by a message.
+  const address = 'https://player.video.test/embed.html';
+  const embed = (title: string | null) =>
+    classified(address, {
+      domSource: 'iframe',
+      title,
+      player: { started: null, encrypted: false, mediaSource: false, audio: false },
+    });
+  /** What the first media element in one of the frames plays. */
+  const inFrame = (url: string, documentId: string, more: Partial<MediaCandidate> = {}) =>
+    classified(url, { elementKey: 'm1', play: 1, frameUrl: address, documentId, ...more });
+  const file = (lesson: number, documentId: string) =>
+    inFrame(`https://cdn.video.test/lesson-${lesson}.mp4`, documentId, { domSource: 'video' });
+  const streams = (lesson: number, documentId: string) => [
+    inFrame(`blob:https://player.video.test/${lesson}`, documentId, {
+      domSource: 'video',
+      title: `Lesson ${lesson}`,
+      player: { started: true, encrypted: false, mediaSource: true, audio: false },
+    }),
+    inFrame(`https://cdn.video.test/lesson-${lesson}/master.m3u8`, documentId, {
+      method: 'resource-timing',
+      requestedAt: 1000,
+    }),
+  ];
+  const entries = (store: TabStore) =>
+    groupAssets(store.records(1)).assets.map(({ primary, player, alternatives, parts }) => ({
+      file: primary.url.split('/').slice(3).join('/'),
+      title: primary.title,
+      player: player?.title ?? null,
+      beneath: [...alternatives, ...parts].length,
+    }));
+  const open = (...reports: ClassifiedMedia[][]) => {
+    const { store } = createStore(undefined, undefined, { maxRecordsPerTab: 20 });
+    store.startPage(1, page(1));
+    for (const report of reports) store.ingest(1, report, 0);
+    return store;
+  };
+
+  it('does not take their files for formats of one video', () => {
+    const store = open([file(1, 'frame-1')], [file(2, 'frame-2')]);
+    expect(entries(store)).toMatchObject([
+      { file: 'lesson-1.mp4', beneath: 0 },
+      { file: 'lesson-2.mp4', beneath: 0 },
+    ]);
+  });
+
+  it('ties each stream to the player that shows it', () => {
+    const store = open(streams(1, 'frame-1'), streams(2, 'frame-2'));
+    const lesson = (number: number) => ({
+      file: `lesson-${number}/master.m3u8`,
+      title: `Lesson ${number}`,
+      player: `Lesson ${number}`,
+      beneath: 0,
+    });
+    expect(entries(store)).toEqual([lesson(1), lesson(2)]);
+  });
+
+  it('joins only one of them with what the page around them says', () => {
+    for (const reports of [
+      [[embed(null)], streams(1, 'frame-1'), streams(2, 'frame-2')],
+      [streams(1, 'frame-1'), streams(2, 'frame-2'), [embed(null)]],
+      [streams(1, 'frame-1'), [embed(null)], streams(2, 'frame-2'), streams(1, 'frame-1')],
+    ]) {
+      const store = open(...reports);
+      expect(entries(store)).toMatchObject([
+        { file: 'lesson-1/master.m3u8', title: 'Lesson 1', player: 'Lesson 1' },
+        { file: 'lesson-2/master.m3u8', title: 'Lesson 2', player: 'Lesson 2' },
+      ]);
+    }
+  });
+
+  it('forgets a player with its frame, and knows the one that takes its place', () => {
+    const store = open([embed('Lesson')], streams(1, 'frame-1'));
+    expect(entries(store)).toMatchObject([{ title: 'Lesson', player: 'Lesson' }]);
+    store.leavePage(1, 'frame-1');
+    store.ingest(1, streams(2, 'frame-2'), 0);
+    // What it had shown stays, as it was found on this page.
+    expect(entries(store)).toMatchObject([
+      { file: 'lesson-1/master.m3u8', title: 'Lesson', player: null },
+      { file: 'lesson-2/master.m3u8', title: 'Lesson', player: 'Lesson' },
+    ]);
+    const plain = open(streams(1, 'frame-1'));
+    plain.acceptDetector(1, 'frame-1', { origin: 'https://player.video.test', automatic: true });
+    plain.leavePage(1, 'frame-1');
+    expect(plain.records(1).map(({ url }) => url)).toEqual([
+      'https://cdn.video.test/lesson-1/master.m3u8',
+    ]);
+    expect(plain.detectors(1)).toEqual({});
   });
 });
 
