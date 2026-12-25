@@ -777,6 +777,10 @@ export class TabStore {
         provider: null,
         player: null,
         elementKey: null,
+        playback: null,
+        documentId: null,
+        preview: null,
+        inherited: null,
         scripted: false,
       },
       {

@@ -28,6 +28,62 @@ function addVideo(url: string): void {
   document.body.append(video);
 }
 
+/** Stands in for the browser's own notes about a page: its requests, and changes of route. */
+let noted: Record<string, PerformanceEntry[]> = {};
+let observers: Array<{ type: string; deliver: (entries: PerformanceEntry[]) => void }> = [];
+class BrowserNotes {
+  static readonly supportedEntryTypes = ['resource', 'soft-navigation'];
+
+  constructor(private readonly callback: (list: { getEntries(): PerformanceEntry[] }) => void) {}
+
+  observe({ type }: { type: string }): void {
+    const deliver = (entries: PerformanceEntry[]) => this.callback({ getEntries: () => entries });
+    observers.push({ type, deliver });
+    const earlier = noted[type] ?? [];
+    if (earlier.length > 0) setTimeout(() => deliver(earlier), 0);
+  }
+
+  disconnect(): void {}
+}
+
+const requestEntry = (name: string, startTime = performance.now()) =>
+  ({ name, startTime, initiatorType: 'fetch' }) as PerformanceResourceTiming;
+
+/** A script of the page loads something. */
+function request(url: string, startTime?: number): void {
+  const entry = requestEntry(url, startTime);
+  for (const { type, deliver } of observers) if (type === 'resource') deliver([entry]);
+}
+
+/** Adds a player that streams through Media Source, the way players do. */
+function addPlayer(blob: string, title: string): HTMLVideoElement {
+  const video = document.createElement('video');
+  video.controls = true;
+  video.title = title;
+  document.body.append(video);
+  stream(video, blob);
+  return video;
+}
+
+function stream(video: HTMLVideoElement, blob: string): void {
+  video.src = `blob:https://site.test/${blob}`;
+  video.dispatchEvent(Object.assign(new Event('loadstart'), {}));
+}
+
+function changeRoute(path: string): void {
+  window.history.pushState({}, '', path);
+  window.dispatchEvent(new Event('popstate'));
+}
+
+type Item = Extract<Message, { type: 'detector/report' }>['items'][number];
+const nameOf = (item: Item) => item.title ?? item.url.replace(/^.*\/|\?.*$/g, '');
+/** What was reported, and what was said to be gone, by name. */
+const reported = () =>
+  sent.flatMap((message) => (message.type === 'detector/report' ? message.items : []));
+const gone = () =>
+  sent.flatMap((message) => (message.type === 'detector/report' ? (message.gone ?? []) : []));
+const names = (items: Item[]) => [...new Set(items.map(nameOf))].sort();
+
 /** Lets debounced scans and reports run. */
 const settle = () => vi.advanceTimersByTimeAsync(3000);
 
@@ -35,6 +91,9 @@ beforeEach(() => {
   vi.useFakeTimers();
   sent = [];
   listeners = [];
+  noted = {};
+  observers = [];
+  vi.stubGlobal('PerformanceObserver', BrowserNotes);
   answer = () => ({ active: true });
   document.body.innerHTML = '';
   vi.spyOn(ext.runtime, 'sendMessage').mockImplementation(((message: Message) => {
@@ -52,6 +111,7 @@ beforeEach(() => {
 afterEach(() => {
   const scope = globalThis as { __mediagrabDetector?: { stop(): void } };
   scope.__mediagrabDetector?.stop();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
@@ -138,8 +198,6 @@ describe('detector', () => {
   it('finds requests again that were made earlier when the user rescans', async () => {
     startDetector();
     await settle();
-    const request = (name: string, startTime: number) =>
-      ({ name, startTime, initiatorType: 'xmlhttprequest' }) as PerformanceResourceTiming;
     // A single-page app moved on to the next lesson in the meantime.
     const firstLesson = performance.now();
     window.history.pushState({}, '', '/lesson-2');
@@ -147,8 +205,8 @@ describe('detector', () => {
     await settle();
     sent = [];
     vi.spyOn(performance, 'getEntriesByType').mockReturnValue([
-      request('https://cdn.test/lesson-1/master.m3u8', firstLesson - 1),
-      request('https://cdn.test/lesson-2/master.m3u8', performance.now()),
+      requestEntry('https://cdn.test/lesson-1/master.m3u8', firstLesson - 1),
+      requestEntry('https://cdn.test/lesson-2/master.m3u8', performance.now()),
     ]);
     // What the popup does: mark the scan as asked for, then run the detector's file again.
     (globalThis as { __mediagrabManualScan?: number }).__mediagrabManualScan = Date.now();
@@ -211,5 +269,201 @@ describe('detector', () => {
     await settle();
     expect(reportedUrls()).toEqual(['https://cdn.test/first.mp4']);
     delete page.prerendering;
+  });
+});
+
+describe('players and their streams', () => {
+  const LESSON_1 = 'https://stream.test/b7Kq02mZxW9sLessonOne.m3u8?token=';
+  const LESSON_2 = 'https://stream.test/d4Lp91cYtV5rLessonTwo.m3u8?token=';
+
+  it('says which player a playlist was loaded for', async () => {
+    startDetector();
+    await settle();
+    addPlayer('1', 'Lesson 1');
+    request(`${LESSON_1}a`);
+    await settle();
+    const [player, stream] = [reported()[0], reported().find((item) => item.url.includes('m3u8'))];
+    expect(player).toMatchObject({ title: 'Lesson 1', play: 1, player: { mediaSource: true } });
+    expect(stream).toMatchObject({ element: player?.element, play: 1, inherited: false });
+  });
+
+  it('counts the videos of a player that goes on to the next', async () => {
+    startDetector();
+    await settle();
+    const video = addPlayer('1', 'Lesson 1');
+    request(`${LESSON_1}a`);
+    await settle();
+    sent = [];
+    video.title = 'Lesson 2';
+    stream(video, '2');
+    request(`${LESSON_2}a`);
+    await settle();
+    expect(reported().map((item) => [nameOf(item), item.play])).toEqual([
+      ['Lesson 2', 2],
+      ['d4Lp91cYtV5rLessonTwo.m3u8', 2],
+    ]);
+  });
+
+  it('reports one playlist under its latest address, however often it is loaded', async () => {
+    startDetector();
+    await settle();
+    addPlayer('1', 'Lesson 1');
+    for (const token of ['a', 'b', 'c']) request(LESSON_1 + token);
+    await settle();
+    expect(reported().filter((item) => item.url.includes('m3u8'))).toMatchObject([
+      { url: `${LESSON_1}c` },
+    ]);
+  });
+
+  it('keeps what the next page loaded before its address changed', async () => {
+    startDetector();
+    await settle();
+    const first = addPlayer('1', 'Lesson 1');
+    request(`${LESSON_1}a`);
+    await vi.advanceTimersByTimeAsync(20_000);
+    first.remove();
+    addPlayer('2', 'Lesson 2');
+    request(`${LESSON_2}a`);
+    await vi.advanceTimersByTimeAsync(400);
+    sent = [];
+    changeRoute('/early-lesson-2');
+    await settle();
+    expect(names(reported())).toEqual(['Lesson 2', 'd4Lp91cYtV5rLessonTwo.m3u8']);
+    expect(reported().every((item) => item.element === reported()[0]?.element)).toBe(true);
+  });
+
+  it('says what left the page after its route changed', async () => {
+    document.body.innerHTML = '<img src="https://cdn.test/logo.png">';
+    startDetector();
+    await settle();
+    const first = addPlayer('1', 'Lesson 1');
+    const attachment = document.createElement('a');
+    attachment.href = 'https://cdn.test/lesson-1-notes.mp3';
+    document.body.append(attachment);
+    request(`${LESSON_1}a`);
+    await vi.advanceTimersByTimeAsync(20_000);
+    sent = [];
+    // The address changes first, as in most apps. The page follows a moment later.
+    changeRoute('/lesson-2');
+    await vi.advanceTimersByTimeAsync(1000);
+    const before = ['Lesson 1', 'b7Kq02mZxW9sLessonOne.m3u8', 'lesson-1-notes.mp3', 'logo.png'];
+    expect(names(reported().filter((item) => item.inherited))).toEqual(before);
+    first.remove();
+    attachment.remove();
+    addPlayer('2', 'Lesson 2');
+    request(`${LESSON_2}a`);
+    await settle();
+    expect(names(gone())).toEqual(['Lesson 1', 'b7Kq02mZxW9sLessonOne.m3u8', 'lesson-1-notes.mp3']);
+    const current = reported().filter((item) => !item.inherited);
+    expect(names(current)).toEqual(['Lesson 2', 'd4Lp91cYtV5rLessonTwo.m3u8']);
+  });
+
+  it('says so too when the player stays and shows the next video', async () => {
+    startDetector();
+    await settle();
+    const video = addPlayer('1', 'Lesson 1');
+    request(`${LESSON_1}a`);
+    await vi.advanceTimersByTimeAsync(20_000);
+    changeRoute('/same-player');
+    await vi.advanceTimersByTimeAsync(1000);
+    sent = [];
+    video.title = 'Lesson 2';
+    stream(video, '2');
+    request(`${LESSON_2}a`);
+    await settle();
+    expect(names(gone())).toEqual(['b7Kq02mZxW9sLessonOne.m3u8']);
+    expect(names(reported())).toEqual(['Lesson 2', 'd4Lp91cYtV5rLessonTwo.m3u8']);
+  });
+
+  it('keeps the media of a page whose address changes while it plays on', async () => {
+    startDetector();
+    await settle();
+    addPlayer('1', 'Lesson 1');
+    request(`${LESSON_1}a`);
+    await vi.advanceTimersByTimeAsync(20_000);
+    sent = [];
+    changeRoute('/playing?tab=comments');
+    await settle();
+    expect(names(reported())).toEqual(['Lesson 1', 'b7Kq02mZxW9sLessonOne.m3u8']);
+    expect(gone()).toEqual([]);
+  });
+
+  it('does not take leftovers for those of a player that has a stream of its own', async () => {
+    startDetector();
+    await settle();
+    // Two players begin at the same time, and only the one that stays can be told by its stream.
+    const preview = addPlayer('0', 'Preview');
+    preview.dataset.playbackId = 'd4Lp91cYtV5rLessonTwo';
+    const first = addPlayer('1', 'Lesson 1');
+    request(`${LESSON_2}a`);
+    request('https://manifest-east.video.test/v1/aGk2mQ8xZ1rT7wLp/rendition.m3u8?signature=a');
+    await vi.advanceTimersByTimeAsync(20_000);
+    sent = [];
+    changeRoute('/lesson-next');
+    first.remove();
+    await settle();
+    expect(names(reported())).toEqual(['Preview', 'd4Lp91cYtV5rLessonTwo.m3u8']);
+  });
+
+  it('does not list a stream of the page before that is loaded once more', async () => {
+    startDetector();
+    await settle();
+    const first = addPlayer('1', 'Lesson 1');
+    request(`${LESSON_1}a`);
+    await vi.advanceTimersByTimeAsync(20_000);
+    changeRoute('/lesson-after');
+    first.remove();
+    addPlayer('2', 'Lesson 2');
+    request(`${LESSON_2}a`);
+    await settle();
+    sent = [];
+    request(`${LESSON_1}b`);
+    await settle();
+    expect(names(reported())).toEqual([]);
+  });
+
+  it('leaves out requests of earlier routes when it starts late', async () => {
+    await vi.advanceTimersByTimeAsync(9000);
+    addPlayer('2', 'Lesson 2');
+    noted = {
+      'soft-navigation': [{ startTime: 5000, name: '/lesson-2' } as PerformanceEntry],
+      resource: [
+        requestEntry(`${LESSON_1}a`, 1000),
+        requestEntry('https://cdn.test/old-recording.mp3', 1100),
+        requestEntry(`${LESSON_2}a`, 5100),
+      ],
+    };
+    startDetector();
+    await settle();
+    expect(names(reported())).toEqual(['Lesson 2', 'd4Lp91cYtV5rLessonTwo.m3u8']);
+  });
+
+  it('keeps an earlier request when the player on the page can only have it from there', async () => {
+    await vi.advanceTimersByTimeAsync(9000);
+    addPlayer('1', 'Lesson 1');
+    noted = {
+      // A click that opened the comments: the video plays on.
+      'soft-navigation': [{ startTime: 5000, name: '/?tab=comments' } as PerformanceEntry],
+      resource: [requestEntry(`${LESSON_1}a`, 1000)],
+    };
+    startDetector();
+    await settle();
+    expect(names(reported())).toEqual(['Lesson 1', 'b7Kq02mZxW9sLessonOne.m3u8']);
+  });
+
+  it('learns the length of a stream that grows, without asking all the time', async () => {
+    startDetector();
+    await settle();
+    const video = addPlayer('1', 'Lesson 1');
+    await settle();
+    sent = [];
+    for (let second = 1; second <= 120; second += 1) {
+      Object.defineProperty(video, 'duration', { value: second, configurable: true });
+      video.dispatchEvent(new Event('durationchange'));
+      await vi.advanceTimersByTimeAsync(1000);
+    }
+    expect(sent.length).toBeLessThanOrEqual(8);
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(reported().at(-1)?.duration).toBe(120);
   });
 });

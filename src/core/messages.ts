@@ -58,6 +58,15 @@ export const RawItemSchema = z.object({
     .regex(/^[a-z0-9-]{1,40}$/)
     .nullable()
     .default(null),
+  /** Counts what that element has played: 1 for the first, 2 for the next. */
+  play: z.number().int().positive().max(1_000_000).nullable().default(null),
+  /**
+   * Whether a media element plays without sound and controls, over and over or
+   * on a link. Null for anything else.
+   */
+  preview: z.boolean().nullable().default(null),
+  /** Was on the page before its current route began, and may be about to leave it. */
+  inherited: z.boolean().default(false),
   /** Present when the item is a player (embedded frame or element without a visible file). */
   player: z
     .object({
@@ -117,9 +126,15 @@ const DetectorMessageSchema = z.discriminatedUnion('type', [
       .array(RawItemSchema)
       .max(5000)
       .transform((items) => items.slice(0, MAX_REPORT_ITEMS)),
-    /** Scan cost measured by the detector, shown as diagnostics. */
+    /** What was reported before and is no longer on the page. */
+    gone: z
+      .array(RawItemSchema)
+      .max(5000)
+      .transform((items) => items.slice(0, MAX_REPORT_ITEMS))
+      .default([]),
     /** Origins of the frames embedded in this document (diagnostics). */
     frameOrigins: z.array(z.string().max(300)).max(50).default([]),
+    /** Scan cost measured by the detector, shown as diagnostics. */
     stats: z
       .object({
         scanMs: z.number().finite().nonnegative().max(600_000),
@@ -147,7 +162,12 @@ export function parseDetectorMessage(value: unknown): DetectorMessage | null {
   return result.success ? result.data : null;
 }
 
-export function rawItemToCandidate(item: RawItem, frameUrl: string | null): MediaCandidate {
+/** An observation of the document `documentId`, which `frameUrl` names unless it is the top one. */
+export function rawItemToCandidate(
+  item: RawItem,
+  frameUrl: string | null,
+  documentId: string | null = null,
+): MediaCandidate {
   return {
     ...emptyCandidate(item.url, item.source === 'resource' ? 'resource-timing' : 'dom'),
     domSource: item.source === 'resource' ? null : item.source,
@@ -162,7 +182,11 @@ export function rawItemToCandidate(item: RawItem, frameUrl: string | null): Medi
     variants: item.variants,
     adHint: item.ad,
     thumbnailOf: item.thumbnailOf,
+    documentId,
     elementKey: item.element,
+    play: item.play,
+    preview: item.preview,
+    inherited: item.inherited,
     player: item.player,
     requestType: item.initiator === 'script' ? 'xmlhttprequest' : item.initiator,
     partialResponse: item.partial,

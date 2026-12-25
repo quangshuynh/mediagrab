@@ -48,8 +48,16 @@ export interface MediaCandidate {
   adHint: boolean;
   /** This image is a thumbnail that links to the given (larger) media URL. */
   thumbnailOf: string | null;
-  /** Identifies the media element within its document (players and their sources). */
+  /** The document that shows or requested it, when known. */
+  documentId: string | null;
+  /** Identifies the media element within its document (players, their sources and streams). */
   elementKey: string | null;
+  /** Counts what that element has played. */
+  play: number | null;
+  /** The element plays as previews do. Null when no media element shows it. */
+  preview: boolean | null;
+  /** It was on the page before its current route began. Null when that is not known. */
+  inherited: boolean | null;
   /** Set when the observation is a player rather than a media resource. */
   player: CandidatePlayer | null;
 }
@@ -75,7 +83,11 @@ export function emptyCandidate(url: string, method: DetectionMethod): MediaCandi
     variants: [],
     adHint: false,
     thumbnailOf: null,
+    documentId: null,
     elementKey: null,
+    play: null,
+    preview: null,
+    inherited: null,
     player: null,
   };
 }

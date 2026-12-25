@@ -1,9 +1,11 @@
+import { identifiersIn } from '../core/media/canonical';
 import { extensionFromUrl, lookupExtension } from '../core/media/formats';
 import { providerFromEmbedUrl } from '../core/media/providers';
 import type { RawItem } from '../core/messages';
 import { MAX_DATA_URL_LENGTH, MAX_PIXEL_SIZE, MAX_URL_LENGTH } from '../core/limits';
 import { classifyScheme, toAbsoluteUrl } from '../core/security/url';
 import { cleanText } from '../core/util/text';
+import type { Playing } from './playback';
 
 /**
  * DOM media scanning. Reads only publicly exposed media references
@@ -95,7 +97,11 @@ function mimeOf(value: string | null | undefined): string | null {
   return trimmed && trimmed.length <= 255 ? trimmed : null;
 }
 
-function item(url: string, source: RawItem['source'], extra: Partial<RawItem> = {}): RawItem {
+export function item(
+  url: string,
+  source: RawItem['source'],
+  extra: Partial<RawItem> = {},
+): RawItem {
   return {
     url,
     source,
@@ -111,6 +117,9 @@ function item(url: string, source: RawItem['source'], extra: Partial<RawItem> = 
     ad: false,
     thumbnailOf: null,
     element: null,
+    play: null,
+    preview: null,
+    inherited: false,
     player: null,
     initiator: null,
     partial: false,
@@ -254,11 +263,21 @@ function hostTitle(element: Element): string | null {
   return null;
 }
 
-function scanMediaElement(element: Element, base: string, ads: AdContainerCache): RawItem[] {
-  const kind = element.localName === 'audio' ? 'audio' : 'video';
+export function isMediaElement(element: Element): element is HTMLMediaElement {
+  return element.localName === 'video' || element.localName === 'audio';
+}
+
+/** Camera and call streams (MediaStream) are not media files. */
+function showsCall(media: HTMLMediaElement): boolean {
+  return typeof MediaStream === 'function' && media.srcObject instanceof MediaStream;
+}
+
+/** The addresses a media element plays from, or can choose from, with the types given for them. */
+function sourcesOf(
+  element: Element,
+  base: string,
+): { urls: string[]; sourceTypes: Map<string, string | null> } {
   const media = element as HTMLMediaElement;
-  // Camera and call streams (MediaStream) are not media files.
-  if (typeof MediaStream === 'function' && media.srcObject instanceof MediaStream) return [];
   const sourceTypes = new Map<string, string | null>();
   const urls: string[] = [];
   for (const source of Array.from(element.children)) {
@@ -275,6 +294,66 @@ function scanMediaElement(element: Element, base: string, ads: AdContainerCache)
     true,
   );
   if (current && !urls.includes(current)) urls.unshift(current);
+  return { urls, sourceTypes };
+}
+
+const sourceObjects = new WeakMap<object, string>();
+let sourceObjectCounter = 0;
+
+/** Stands for a source that has no address: a Media Source given to the element as an object. */
+function sourceObjectKey(source: object): string {
+  let key = sourceObjects.get(source);
+  if (!key) {
+    key = `object:${++sourceObjectCounter}`;
+    sourceObjects.set(source, key);
+  }
+  return key;
+}
+
+/** How far around a media element its page may name the video. */
+const NAMED_WITHIN = 8;
+const MAX_ATTRIBUTE_LENGTH = 2000;
+
+/** The element, what holds it, and the components around it, from the inside out. */
+function surroundings(element: Element): Element[] {
+  const found: Element[] = [];
+  let current: Element | null = element;
+  while (current && found.length < NAMED_WITHIN) {
+    found.push(current);
+    const root = current.getRootNode() as Node & { host?: Element };
+    current = current.parentElement ?? root.host ?? null;
+  }
+  return found;
+}
+
+/** What a media element plays, and which identifiers its page puts around it. */
+export function playingOf(element: HTMLMediaElement, base: string): Omit<Playing, 'at'> {
+  if (showsCall(element)) return { addresses: [], mediaSource: false, identifiers: [] };
+  const { urls } = sourcesOf(element, base);
+  const source = element.srcObject as object | null;
+  const identifiers = surroundings(element).flatMap((around) =>
+    Array.from(around.attributes).flatMap(({ value }) =>
+      identifiersIn(value.slice(0, MAX_ATTRIBUTE_LENGTH)),
+    ),
+  );
+  return {
+    addresses: urls.length === 0 && source ? [sourceObjectKey(source)] : urls,
+    mediaSource: urls.length === 0 ? source != null : urls.every((url) => url.startsWith('blob:')),
+    identifiers: [...new Set(identifiers)],
+  };
+}
+
+/** Whether it plays as previews do: without sound and controls, over and over or on a link. */
+function playsAsPreview(media: HTMLMediaElement): boolean {
+  if (media.localName !== 'video' || !media.muted || media.controls) return false;
+  return media.loop || media.closest('a[href]') != null;
+}
+
+function scanMediaElement(element: Element, base: string, ads: AdContainerCache): RawItem[] {
+  const kind = element.localName === 'audio' ? 'audio' : 'video';
+  const media = element as HTMLMediaElement;
+  if (showsCall(media)) return [];
+  const { urls, sourceTypes } = sourcesOf(element, base);
 
   const rawDuration = typeof media.duration === 'number' ? media.duration : Number.NaN;
   const video = kind === 'video' ? (element as HTMLVideoElement) : null;
@@ -287,6 +366,7 @@ function scanMediaElement(element: Element, base: string, ads: AdContainerCache)
     thumbnailUrl: video ? resolve(element.getAttribute('poster'), base) : null,
     ad: ads.isInAdContainer(element),
     element: elementKeyOf(element),
+    preview: playsAsPreview(media),
   };
   const files = urls.filter((url) => !url.startsWith('blob:'));
   if (files.length > 0) {
@@ -438,9 +518,11 @@ function scanTrack(element: Element, base: string, ads: AdContainerCache): RawIt
   const url = resolve(element.getAttribute('src'), base);
   if (!url) return [];
   const label = cleanText(element.getAttribute('label'), 200);
+  const parent = element.parentElement;
   return [
     item(url, 'track', {
       title: label,
+      element: parent && isMediaElement(parent) ? elementKeyOf(parent) : null,
       track: {
         kind: cleanText(element.getAttribute('kind') ?? 'subtitles', 40),
         language: cleanText(element.getAttribute('srclang'), 40),

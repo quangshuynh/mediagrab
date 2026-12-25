@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { fakeBrowser } from 'wxt/testing/fake-browser';
+import { item } from '../content/scan';
 import type { DetectorMessage } from '../core/messages';
 import { DEFAULT_SETTINGS, type Settings } from '../core/settings/settings';
 import { DetectionService, type NetworkDetails } from './detection';
@@ -108,27 +109,8 @@ const reportOf = (hello: Hello, url: string): Report => ({
   topOrigin: hello.topOrigin,
   frameOrigins: [],
   stats: null,
-  items: [
-    {
-      url,
-      source: 'video',
-      mime: null,
-      width: null,
-      height: null,
-      duration: null,
-      live: false,
-      title: null,
-      thumbnailUrl: null,
-      track: null,
-      variants: [],
-      ad: false,
-      thumbnailOf: null,
-      element: null,
-      player: null,
-      initiator: null,
-      partial: false,
-    },
-  ],
+  items: [item(url, 'video')],
+  gone: [],
 });
 
 const response = (overrides: Partial<NetworkDetails>): NetworkDetails => ({
@@ -297,26 +279,15 @@ describe('DetectionService.handleReport', () => {
         frameOrigins: [],
         stats: null,
         items: [
-          {
-            url: 'blob:https://www.youtube.com/0b9c1f2e-1111-4222-8333-944455556666',
-            source: 'video',
-            mime: null,
+          item('blob:https://www.youtube.com/0b9c1f2e-1111-4222-8333-944455556666', 'video', {
             width: 640,
             height: 360,
             duration: 19,
-            live: false,
-            title: null,
-            thumbnailUrl: null,
-            track: null,
-            variants: [],
-            ad: false,
-            thumbnailOf: null,
             element: 'v1',
             player: { started: true, encrypted: false, mediaSource: true, audio: false },
-            initiator: null,
-            partial: false,
-          },
+          }),
         ],
+        gone: [],
       },
       topSender({ documentId: 'doc' }),
     );

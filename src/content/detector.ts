@@ -1,14 +1,20 @@
 import type { DetectorMessageInput, RawItem } from '../core/messages';
 import { isStopDetectorMessage } from '../core/detector-protocol';
 import { MAX_REPORT_ITEMS } from '../core/limits';
+import { playlistKey } from '../core/media/canonical';
 import { classifyScheme, stripHash } from '../core/security/url';
 import { ext } from '../platform/browser';
 import { extractPageMeta } from './page-meta';
+import { PlaybackLog, type Content, type Playlist } from './playback';
 import {
   AdContainerCache,
   collectMediaElements,
   contentShadowRootGetter,
+  elementKeyOf,
   frameOriginsOf,
+  isMediaElement,
+  item,
+  playingOf,
   reportKey,
   scanElement,
   scanOpenGraph,
@@ -32,6 +38,11 @@ const MAX_ITEMS_PER_PAGE = 3000;
 const MAX_PENDING_ELEMENTS = 5000;
 const SLICE_BUDGET_MS = 8;
 const MANUAL_SCAN_WINDOW_MS = 10_000;
+/** A click that leads to another page may load its media this long before the address changes. */
+const MAX_LEAD_MS = 10_000;
+/** A length that keeps changing is read again after 1, 2, 4… seconds, at last every few minutes. */
+const LENGTH_CHECK_MS = 1000;
+const MAX_LENGTH_DOUBLINGS = 8;
 /** New titles followed per route: some pages count down in their title, or make it blink. */
 const MAX_TITLE_UPDATES = 10;
 const OBSERVED_ATTRIBUTES = [
@@ -51,7 +62,7 @@ const MUTATION_OPTIONS: MutationObserverInit = {
   attributes: true,
   attributeFilter: OBSERVED_ATTRIBUTES,
 };
-const MEDIA_EVENTS = ['loadedmetadata', 'load'] as const;
+const MEDIA_EVENTS = ['loadstart', 'loadedmetadata', 'durationchange', 'load'] as const;
 const RESOURCE_INITIATORS = new Set([
   'video',
   'audio',
@@ -69,6 +80,7 @@ function initiatorOf(type: string): 'media' | 'script' | null {
 }
 const RESOURCE_PATTERN =
   /\.(m3u8|mpd|mp4|m4v|webm|mov|mkv|mp3|m4a|aac|oga|ogg|opus|flac|wav|vtt|srt|ttml)(?:$|[?#;])/i;
+const PLAYLIST_PATTERN = /\.(m3u8|mpd)(?:$|[?#;])/i;
 /**
  * Browsers keep only this many resource timing entries unless the page asks for
  * more. Entries beyond it reach observers that already exist, but are lost to a
@@ -125,7 +137,22 @@ class Detector implements DetectorHandle {
   private readonly sent = new Map<string, string>();
   private readonly ads = new AdContainerCache();
   private queue: RawItem[] = [];
-  private pending = new Set<Element>();
+  /** What was reported and has left the page since. */
+  private gone: RawItem[] = [];
+  /** Files the page requested, with the time, until they are reported. */
+  private requests: Array<{ item: RawItem; at: number }> = [];
+  /** Elements to scan, with the time they came to the page (null: only an attribute changed). */
+  private pending = new Map<Element, number | null>();
+  private readonly playback = new PlaybackLog();
+  /** The media elements on the page, by key. */
+  private readonly mediaElements = new Map<string, Element>();
+  /** When elements came to the page or changed. The others were there from the start. */
+  private readonly changedAt = new WeakMap<Element, number>();
+  /** What was found on this route in elements from before it, which may still leave with it. */
+  private readonly inherited = new Map<Element, RawItem[]>();
+  private readonly inheritedPlaylists = new Map<string, RawItem>();
+  private readonly lengthChecks = new WeakMap<Content, number>();
+  private readonly lengthTimers = new Map<Content, ReturnType<typeof setTimeout>>();
   private mutationTimer: ReturnType<typeof setTimeout> | null = null;
   private mutationFirstAt = 0;
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
@@ -138,6 +165,10 @@ class Detector implements DetectorHandle {
   private currentUrl = stripHash(location.href);
   /** When the current route of a single-page app began (0: the page's first one). */
   private routeStartedAt = 0;
+  private previousRouteStartedAt = 0;
+  /** What the detector finds when it starts belongs to the page shown then, however old it is. */
+  private startedAtRoute = 0;
+  private clickedAt = -Infinity;
   /** The page's title as MediaGrab was last told. */
   private title = '';
   private titleUpdates = 0;
@@ -156,6 +187,7 @@ class Detector implements DetectorHandle {
   private readonly cleanups: Array<() => void> = [];
 
   async start(): Promise<void> {
+    const settleRoute = this.startedLate ? this.observeSoftNavigations() : null;
     // Observe resource timing before anything else: the browser hands entries past
     // its buffer limit only to observers that already exist.
     this.observeResources();
@@ -167,6 +199,7 @@ class Detector implements DetectorHandle {
     // The hello carries page metadata only once the document has been parsed.
     const parsedAtHello = document.readyState !== 'loading';
     const response = await this.hello(false);
+    settleRoute?.();
     if (!response?.active || this.stopped) {
       this.stop();
       return;
@@ -191,12 +224,8 @@ class Detector implements DetectorHandle {
       const navigated = url !== this.currentUrl;
       if (navigated) this.enterRoute(url);
       void this.hello(this.isTop && navigated);
-      // Players rarely request a stream twice. Requests of earlier routes are over.
-      this.noteResources(
-        performance
-          .getEntriesByType('resource')
-          .filter((entry) => entry.startTime >= this.routeStartedAt),
-      );
+      // Players rarely request a stream twice.
+      this.noteResources(performance.getEntriesByType('resource'));
     }
     this.fullScan();
   }
@@ -207,9 +236,16 @@ class Detector implements DetectorHandle {
     this.resourceObserver?.disconnect();
     if (this.mutationTimer) clearTimeout(this.mutationTimer);
     if (this.flushTimer) clearTimeout(this.flushTimer);
+    for (const timer of this.lengthTimers.values()) clearTimeout(timer);
+    this.lengthTimers.clear();
     for (const cleanup of this.cleanups.splice(0)) cleanup();
     this.queue = [];
+    this.gone = [];
+    this.requests = [];
     this.pending.clear();
+    this.mediaElements.clear();
+    this.inherited.clear();
+    this.inheritedPlaylists.clear();
     if (scope.__mediagrabDetector === this) delete scope.__mediagrabDetector;
   }
 
@@ -248,6 +284,11 @@ class Detector implements DetectorHandle {
   }
 
   private enqueue(items: RawItem[]): void {
+    this.add(items);
+    if (this.queue.length > 0) this.scheduleFlush();
+  }
+
+  private add(items: RawItem[], keyOf = reportKey): void {
     for (const item of items) {
       const signature = JSON.stringify([
         item.url,
@@ -261,15 +302,28 @@ class Detector implements DetectorHandle {
         item.ad,
         item.thumbnailOf,
         item.player,
+        item.element,
+        item.play,
+        item.preview,
+        item.inherited,
       ]);
-      const id = reportKey(item);
+      const id = keyOf(item);
       if (this.sent.get(id) === signature) continue;
       if (!this.sent.has(id) && this.sent.size >= MAX_ITEMS_PER_PAGE) continue;
       this.sent.set(id, signature);
       if (item.player) this.players.set(id, item);
       this.queue.push(item);
     }
-    if (this.queue.length > 0) this.scheduleFlush();
+  }
+
+  /** What is no longer on the page. */
+  private leave(items: RawItem[], keyOf = reportKey): void {
+    for (const item of items) {
+      this.sent.delete(keyOf(item));
+      this.players.delete(keyOf(item));
+      this.gone.push(item);
+    }
+    if (items.length > 0) this.scheduleFlush();
   }
 
   private scheduleFlush(): void {
@@ -288,16 +342,77 @@ class Detector implements DetectorHandle {
   }
 
   private flush(): void {
-    if (this.stopped || this.queue.length === 0) return;
-    void this.report(this.queue.splice(0, MAX_REPORT_ITEMS));
-    if (this.queue.length > 0) this.scheduleFlush();
+    if (this.stopped) return;
+    this.checkGone(performance.now());
+    const requests = this.requests.splice(0).filter(({ at }) => at >= this.routeStartedAt);
+    this.add(requests.map(({ item }) => item));
+    this.notePlaylists();
+    if (this.queue.length === 0 && this.gone.length === 0) return;
+    // An image or a file may still be shown elsewhere on the page.
+    const shown = new Set([...this.inherited.values()].flat().map(reportKey));
+    const gone = this.gone
+      .splice(0, MAX_REPORT_ITEMS)
+      .filter((item) => !shown.has(reportKey(item)));
+    void this.report(this.queue.splice(0, MAX_REPORT_ITEMS), gone);
+    if (this.queue.length > 0 || this.gone.length > 0) this.scheduleFlush();
+  }
+
+  /**
+   * Reports the playlists that belong to what the page shows now, each with the
+   * player it was loaded for when that is known. It is decided anew each time:
+   * a player that begins a moment later can explain an earlier request.
+   */
+  private notePlaylists(): void {
+    const playlists = this.playback.playlists();
+    // Those whose stream is known, or that loaded something since the route began.
+    const served = new Set(
+      playlists.flatMap(({ content, possible, times }) => {
+        if (content) return [content];
+        return (times.at(-1) ?? 0) >= this.routeStartedAt ? possible : [];
+      }),
+    );
+    const here = new Set<string>();
+    for (const playlist of playlists) {
+      const { url, content } = playlist;
+      const since = content ? (content.startedAt ?? this.startedAtRoute) : playlist.times.at(-1);
+      const earlier = (since ?? 0) < this.routeStartedAt;
+      if (!this.isShown(playlist, earlier, served)) continue;
+      const key = playlistKey(url);
+      const found = item(url, 'resource', {
+        element: content?.element ?? null,
+        play: content?.play ?? null,
+        inherited: earlier && this.isTop,
+      });
+      here.add(key);
+      if (found.inherited) this.inheritedPlaylists.set(key, found);
+      else this.inheritedPlaylists.delete(key);
+      this.add([found], () => key);
+    }
+    for (const [key, found] of this.inheritedPlaylists) {
+      if (here.has(key)) continue;
+      this.inheritedPlaylists.delete(key);
+      this.leave([found], () => key);
+    }
+  }
+
+  /** Whether a playlist belongs to the page as it is now. `earlier` ones began before its route. */
+  private isShown(
+    { content, possible, times }: Playlist,
+    earlier: boolean,
+    served: Set<Content>,
+  ): boolean {
+    if (content) return content.endedAt == null || !earlier;
+    // It may be for a player on the page, unless that has a stream of its own by now.
+    if (possible.some((one) => one.endedAt == null && !(earlier && served.has(one)))) return true;
+    const again = times.some((at) => at >= this.previousRouteStartedAt && at < this.routeStartedAt);
+    return !earlier && !again;
   }
 
   /**
    * Sends what was found. A refusal means MediaGrab does not know this page (its
    * list was cleared) or may no longer read it: asking again tells which.
    */
-  private async report(items: RawItem[]): Promise<void> {
+  private async report(items: RawItem[], gone: RawItem[] = []): Promise<void> {
     const message: DetectorMessageInput = {
       type: 'detector/report',
       pageUrl: location.href,
@@ -305,6 +420,7 @@ class Detector implements DetectorHandle {
       frameUrl: location.href,
       isTop: this.isTop,
       items,
+      gone,
       frameOrigins: [...this.frameOrigins],
       stats: this.stats(),
     };
@@ -332,6 +448,56 @@ class Detector implements DetectorHandle {
     this.watchShadowRoots(shadowRoots);
     this.enqueue(scanOpenGraph(document, this.base()));
     this.processElements(elements, started);
+    // For the playlists that were requested before.
+    this.scheduleFlush();
+  }
+
+  /**
+   * Scans an element. Notes what a media element plays, and what was there
+   * before the current route began. `loadedAt` is when the element told that it
+   * loads something.
+   */
+  private scan(element: Element, loadedAt: number | null = null): RawItem[] {
+    const base = this.base();
+    const items = scanElement(element, base, this.ads);
+    let since = this.changedAt.get(element) ?? null;
+    if (isMediaElement(element)) {
+      const key = elementKeyOf(element);
+      this.mediaElements.set(key, element);
+      const at = loadedAt ?? since;
+      since = this.playback.noteElement(key, { ...playingOf(element, base), at }).startedAt;
+    }
+    const inherited = this.isTop && (since ?? this.startedAtRoute) < this.routeStartedAt;
+    for (const found of items) {
+      found.inherited = inherited;
+      if (found.element) found.play = this.playback.contentOf(found.element)?.play ?? null;
+    }
+    const before = this.inherited.get(element);
+    if (inherited && items.length > 0) this.inherited.set(element, items);
+    else this.inherited.delete(element);
+    if (before) {
+      const now = new Set(items.map(reportKey));
+      this.leave(before.filter((found) => !now.has(reportKey(found))));
+    }
+    return items;
+  }
+
+  /** Notices what has left the page. */
+  private checkGone(at: number): void {
+    for (const [key, element] of this.mediaElements) {
+      if (element.isConnected) continue;
+      this.mediaElements.delete(key);
+      this.playback.noteGone(key, at);
+      const player = this.players.get(`player:${key}`);
+      if (player && !this.inherited.has(element)) this.leave([player]);
+      // A playlist may have gone with it.
+      this.scheduleFlush();
+    }
+    for (const [element, items] of this.inherited) {
+      if (element.isConnected) continue;
+      this.inherited.delete(element);
+      this.leave(items);
+    }
   }
 
   /**
@@ -355,11 +521,10 @@ class Detector implements DetectorHandle {
       if (this.stopped) return;
       const sliceStart = performance.now();
       const sliceFrom = index;
-      const base = this.base();
       const found: RawItem[] = [];
       while (index < elements.length && performance.now() - sliceStart < SLICE_BUDGET_MS) {
         const element = elements[index++];
-        if (element?.isConnected) found.push(...scanElement(element, base, this.ads));
+        if (element?.isConnected) found.push(...this.scan(element));
       }
       busy += performance.now() - sliceStart;
       this.noteFrames(elements.slice(sliceFrom, index));
@@ -389,12 +554,14 @@ class Detector implements DetectorHandle {
 
   private observeMutations(): void {
     this.observer = new MutationObserver((mutations) => {
+      const now = performance.now();
       for (const mutation of mutations) {
         if (mutation.type === 'attributes') {
-          this.addPending(mutation.target as Element);
+          this.changedAt.set(mutation.target as Element, now);
+          this.addPending(mutation.target as Element, null);
         } else {
           for (const node of Array.from(mutation.addedNodes)) {
-            if (node.nodeType === Node.ELEMENT_NODE) this.addPending(node as Element);
+            if (node.nodeType === Node.ELEMENT_NODE) this.addPending(node as Element, now);
           }
         }
       }
@@ -403,14 +570,30 @@ class Detector implements DetectorHandle {
     this.observer.observe(document.documentElement, MUTATION_OPTIONS);
   }
 
-  private addPending(element: Element): void {
+  private addPending(element: Element, addedAt: number | null): void {
     if (this.pending.size >= MAX_PENDING_ELEMENTS) return;
     const name = element.localName;
     // <source>/<track> changes are reported through their media element.
     if ((name === 'source' || name === 'track') && element.parentElement) {
-      this.pending.add(element.parentElement);
+      this.addPending(element.parentElement, null);
     }
-    this.pending.add(element);
+    this.pending.set(element, addedAt ?? this.pending.get(element) ?? null);
+  }
+
+  /** The media elements in what changed, each noted with the time it came to the page. */
+  private pendingElements(): Set<Element> {
+    const elements = new Set<Element>();
+    for (const [root, addedAt] of this.pending) {
+      if (!root.isConnected) continue;
+      const found = collectMediaElements(root, this.getShadowRoot);
+      this.watchShadowRoots(found.shadowRoots);
+      for (const element of found.elements) {
+        elements.add(element);
+        const known = this.changedAt.get(element) ?? 0;
+        if (addedAt != null && addedAt > known) this.changedAt.set(element, addedAt);
+      }
+    }
+    return elements;
   }
 
   private scheduleMutationScan(): void {
@@ -422,15 +605,9 @@ class Detector implements DetectorHandle {
       this.mutationTimer = null;
       this.checkUrl();
       this.checkTitle();
-      const roots = [...this.pending];
+      this.checkGone(performance.now());
+      const elements = this.pendingElements();
       this.pending.clear();
-      const elements = new Set<Element>();
-      for (const root of roots) {
-        if (!root.isConnected) continue;
-        const found = collectMediaElements(root, this.getShadowRoot);
-        this.watchShadowRoots(found.shadowRoots);
-        for (const element of found.elements) elements.add(element);
-      }
       if (elements.size > 0) this.processElements([...elements]);
     }, wait);
   }
@@ -449,46 +626,70 @@ class Detector implements DetectorHandle {
     }
   }
 
+  /**
+   * Started in a page that has changed its route before: the browser may have
+   * noticed when the one shown now began, and with it which requests are older.
+   * Returns a function that ends the observation.
+   */
+  private observeSoftNavigations(): () => void {
+    const type = 'soft-navigation';
+    if (typeof PerformanceObserver !== 'function') return () => undefined;
+    if (!PerformanceObserver.supportedEntryTypes?.includes(type)) return () => undefined;
+    const observer = new PerformanceObserver((list) => {
+      for (const { startTime } of list.getEntries()) {
+        this.previousRouteStartedAt = this.routeStartedAt;
+        this.routeStartedAt = startTime;
+        this.startedAtRoute = startTime;
+      }
+    });
+    observer.observe({ type, buffered: true });
+    return () => observer.disconnect();
+  }
+
   /** Requests for media files, as the browser recorded them. */
   private noteResources(entries: PerformanceEntryList): void {
-    const items: RawItem[] = [];
     for (const entry of entries as PerformanceResourceTiming[]) {
-      if (!RESOURCE_INITIATORS.has(entry.initiatorType) || !RESOURCE_PATTERN.test(entry.name)) {
-        continue;
+      const { name: url, initiatorType, startTime } = entry;
+      if (!RESOURCE_INITIATORS.has(initiatorType) || !RESOURCE_PATTERN.test(url)) continue;
+      if (classifyScheme(url) !== 'http' || url.length > 8192) continue;
+      if (PLAYLIST_PATTERN.test(url)) {
+        this.playback.noteRequest(url, startTime);
+      } else if (this.requests.length < MAX_ITEMS_PER_PAGE) {
+        const found = item(url, 'resource', {
+          initiator: initiatorOf(initiatorType),
+          // Chromium 109+ and Firefox expose the status; cross-origin entries report 0.
+          partial: (entry as { responseStatus?: number }).responseStatus === 206,
+        });
+        this.requests.push({ item: found, at: startTime });
       }
-      if (classifyScheme(entry.name) !== 'http' || entry.name.length > 8192) continue;
-      items.push({
-        url: entry.name,
-        source: 'resource',
-        mime: null,
-        width: null,
-        height: null,
-        duration: null,
-        live: false,
-        title: null,
-        thumbnailUrl: null,
-        track: null,
-        variants: [],
-        ad: false,
-        thumbnailOf: null,
-        element: null,
-        player: null,
-        initiator: initiatorOf(entry.initiatorType),
-        // Chromium 109+ and Firefox expose the status; cross-origin entries report 0.
-        partial: (entry as { responseStatus?: number }).responseStatus === 206,
-      });
+      this.scheduleFlush();
     }
-    if (items.length > 0) this.enqueue(items);
   }
 
   private readonly onMediaEvent = (event: Event) => {
     const target = event.target as Element | null;
     if (!target || this.stopped) return;
-    const name = target.localName;
-    if (name === 'video' || name === 'audio' || name === 'img') {
-      this.enqueue(scanElement(target, this.base(), this.ads));
+    if (event.type === 'durationchange') this.followLength(target);
+    else if (isMediaElement(target) || target.localName === 'img') {
+      this.enqueue(this.scan(target, event.timeStamp));
     }
   };
+
+  /** The length of a stream may become known little by little. It is read again, ever more rarely. */
+  private followLength(element: Element): void {
+    const content = this.playback.contentOf(elementKeyOf(element));
+    if (!content || this.lengthTimers.has(content)) return;
+    const checks = this.lengthChecks.get(content) ?? 0;
+    this.lengthChecks.set(content, checks + 1);
+    const timer = setTimeout(
+      () => {
+        this.lengthTimers.delete(content);
+        if (element.isConnected) this.enqueue(this.scan(element));
+      },
+      LENGTH_CHECK_MS * 2 ** Math.min(checks, MAX_LENGTH_DOUBLINGS),
+    );
+    this.lengthTimers.set(content, timer);
+  }
 
   /** The background tells detectors to stop when their site is no longer allowed. */
   private listenForStop(): void {
@@ -513,6 +714,12 @@ class Detector implements DetectorHandle {
   private listen(): void {
     this.listenForMediaEvents(document);
 
+    const onClick = (event: MouseEvent) => {
+      if (event.isTrusted) this.clickedAt = event.timeStamp;
+    };
+    window.addEventListener('click', onClick, { capture: true, passive: true });
+    this.cleanups.push(() => window.removeEventListener('click', onClick, { capture: true }));
+
     const onNavigate = () => this.checkUrl();
     window.addEventListener('popstate', onNavigate);
     this.cleanups.push(() => window.removeEventListener('popstate', onNavigate));
@@ -525,7 +732,7 @@ class Detector implements DetectorHandle {
     const onPageShow = (event: PageTransitionEvent) => {
       if (!event.persisted) return;
       // Restored from the back/forward cache: the background treated this page as gone.
-      this.sent.clear();
+      this.startOver();
       void this.hello(true).then((response) => this.continueAfterNavigation(response));
     };
     window.addEventListener('pageshow', onPageShow);
@@ -533,8 +740,14 @@ class Detector implements DetectorHandle {
   }
 
   private enterRoute(url: string): void {
+    const now = performance.now();
+    this.checkGone(now);
+    this.pendingElements();
     this.currentUrl = url;
-    this.routeStartedAt = performance.now();
+    this.previousRouteStartedAt = this.routeStartedAt;
+    // What appeared since the click that led here belongs to the new route already.
+    const clicked = now - this.clickedAt <= MAX_LEAD_MS && this.clickedAt > this.routeStartedAt;
+    this.routeStartedAt = clicked ? this.clickedAt : now;
     this.titleUpdates = 0;
     this.players.clear();
   }
@@ -560,8 +773,17 @@ class Detector implements DetectorHandle {
     // Same-document navigation (single-page app), such as the next lesson of a
     // course: start a fresh page. A detector the user started keeps its manual
     // status, so the new route is scanned without reopening the popup.
-    this.sent.clear();
+    this.startOver();
     void this.hello(true).then((response) => this.continueAfterNavigation(response));
+  }
+
+  /** The list is empty again: everything on the page has to be reported anew. */
+  private startOver(): void {
+    this.sent.clear();
+    this.queue = [];
+    this.gone = [];
+    this.inherited.clear();
+    this.inheritedPlaylists.clear();
   }
 
   private continueAfterNavigation(response: { active?: boolean } | undefined): void {

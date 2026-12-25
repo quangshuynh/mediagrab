@@ -58,6 +58,10 @@ export function createRecord(classified: ClassifiedMedia, context: PageContext):
     provider: classified.provider,
     player: classified.player,
     scripted: classified.scripted,
+    documentId: classified.documentId,
+    playback: classified.playback,
+    preview: classified.preview ?? false,
+    inherited: classified.inherited ?? false,
   };
 }
 
@@ -123,6 +127,11 @@ export function mergeRecord(
     provider: existing.provider ?? incoming.provider,
     player: mergePlayer(existing.player, incoming.player),
     scripted: existing.scripted === true && incoming.scripted,
+    documentId: existing.documentId ?? incoming.documentId,
+    playback: incoming.playback ?? existing.playback,
+    preview: incoming.preview ?? existing.preview,
+    // Once it is seen as part of the current route, it stays that.
+    inherited: existing.inherited === true && incoming.inherited !== false,
   };
 }
 
@@ -179,6 +188,10 @@ export function joinEmbed(embed: MediaRecord, inner: MediaRecord): MediaRecord {
     methods: union(embed.methods, inner.methods),
     domSources: union(embed.domSources, inner.domSources),
     lastSeenAt: Math.max(embed.lastSeenAt, inner.lastSeenAt),
+    // Its streams are requested by the frame.
+    documentId: inner.documentId ?? embed.documentId,
+    playback: inner.playback ?? embed.playback,
+    preview: inner.preview,
     unsupported: encrypted ? unsupported('encrypted') : embed.unsupported,
     player: {
       ...outer,
@@ -206,6 +219,10 @@ export function absorbRecord(requested: MediaRecord, final: MediaRecord): MediaR
         method,
         domSource: null,
         elementKey: null,
+        playback: final.playback ?? null,
+        documentId: final.documentId ?? null,
+        preview: final.preview ?? null,
+        inherited: final.inherited ?? null,
         scripted: final.scripted ?? false,
       },
       final.lastSeenAt,
