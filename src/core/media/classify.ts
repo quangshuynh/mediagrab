@@ -467,8 +467,8 @@ function classifyHttp(candidate: MediaCandidate): ClassificationResult {
     mime,
     container,
     codecs,
-    width: best?.width ?? base.width,
-    height: best ? null : base.height,
+    width: category === 'audio' ? null : (best?.width ?? base.width),
+    height: category === 'audio' || best ? null : base.height,
     // The size of a playlist says nothing about the media that it lists.
     size: category === 'stream' ? null : base.size,
     capability,

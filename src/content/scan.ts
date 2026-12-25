@@ -580,7 +580,7 @@ function linkTitle(value: string | null): string | null {
     .replace(LINK_FIGURES, ' ')
     .match(/[\p{L}\p{M}\p{N}]+/gu);
   const says = words?.some((word) => !LINK_WORDS.has(word) && lookupExtension(word) == null);
-  return says ? text : null;
+  return says && text ? text.replace(/ download$/i, '') : null;
 }
 
 function scanLink(element: Element, base: string, ads: AdContainerCache): RawItem[] {

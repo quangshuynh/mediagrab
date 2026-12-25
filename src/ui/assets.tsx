@@ -85,12 +85,14 @@ export function extrasOf({ primary, alternatives, subtitles, cover, parts }: Ass
   const versions = formats.includes(formatLabel(primary))
     ? `Also in ${plural(alternatives.length, 'other version')}`
     : `Also as ${formatList(formats)}`;
-  const languages = subtitles.map(
-    (record) => record.subtitle?.label ?? record.subtitle?.language ?? mediaName(record),
-  );
+  const isChapters = ({ subtitle }: MediaRecord) => subtitle?.kind?.toLowerCase() === 'chapters';
+  const languages = subtitles
+    .filter((record) => !isChapters(record))
+    .map((record) => record.subtitle?.label ?? record.subtitle?.language ?? mediaName(record));
   return [
     ...(alternatives.length > 0 ? [versions] : []),
     ...(languages.length > 0 ? [`Subtitles: ${formatList([...new Set(languages)])}`] : []),
+    ...(subtitles.some(isChapters) ? ['Chapters'] : []),
     ...(cover ? ['Cover picture'] : []),
     ...(parts.length > 0 ? [plural(parts.length, 'more playlist')] : []),
   ];

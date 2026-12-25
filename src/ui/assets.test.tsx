@@ -140,6 +140,14 @@ describe('extrasOf', () => {
     expect(extrasOf(asset(film, { alternatives: [record(), record()] }))).toEqual([
       'Also in 2 other versions',
     ]);
+    const chapters = record({
+      category: 'subtitle',
+      subtitle: { kind: 'chapters', label: null, language: null },
+    });
+    expect(extrasOf(asset(film, { subtitles: [subtitles('English'), chapters] }))).toEqual([
+      'Subtitles: English',
+      'Chapters',
+    ]);
   });
 });
 

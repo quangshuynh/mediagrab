@@ -382,6 +382,12 @@ describe('scanRoot', () => {
     },
   );
 
+  it('leaves out the word "download" at the end of a link text', () => {
+    // As archive.org writes it for screen readers.
+    setBody('<a href="/files/1.mp3">1 Laying Plans <span class="sr-only">download</span></a>');
+    expect(scan()[0]?.title).toBe('1 Laying Plans');
+  });
+
   it('prefers a tooltip to a link text that says nothing about the file', () => {
     setBody('<a href="/files/talk.mp4" title="Opening talk">Download</a>');
     expect(scan()[0]?.title).toBe('Opening talk');

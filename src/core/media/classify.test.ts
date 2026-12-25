@@ -183,6 +183,17 @@ describe('classifyCandidate: direct files', () => {
     ).toBe('audio');
   });
 
+  it('gives a sound no picture size, whatever the page says of its player', () => {
+    // archive.org describes its audio player as a video of 300 by 50 pixels.
+    const player = { domSource: 'meta', width: 300, height: 50, duration: 12 } as const;
+    const found = (url: string) => {
+      const { category, width, height } = media(classifyCandidate(candidate(url, player)));
+      return [category, width, height];
+    };
+    expect(found('https://x.test/chapter-1.mp3')).toEqual(['audio', null, null]);
+    expect(found('https://x.test/film.mp4')).toEqual(['video', 300, 50]);
+  });
+
   it('treats track sources as subtitles even without an extension', () => {
     const result = media(
       classifyCandidate(
