@@ -72,6 +72,56 @@ describe('scanRoot', () => {
     ]);
   });
 
+  describe('the size of the picture of several sources', () => {
+    const facts = () =>
+      scan().map(({ url, width, height, duration }) => [url.slice(18), width, height, duration]);
+    /** Lets the video load one of its sources: a minute in Full HD. */
+    const loadSource = (url: string) =>
+      Object.defineProperties(document.querySelector('video'), {
+        currentSrc: { value: url },
+        videoWidth: { value: 1920 },
+        videoHeight: { value: 1080 },
+        duration: { value: 60 },
+      });
+
+    it('is only that of the loaded one if they are qualities, in the same format', () => {
+      setBody(`<video>
+        <source src="/talk-large.mp4">
+        <source src="/talk-small.mp4" data-width="854" data-height="480">
+        <source src="/talk-tiny.mp4">
+      </video>`);
+      expect(facts()).toEqual([
+        ['talk-large.mp4', null, null, null],
+        ['talk-small.mp4', 854, 480, null],
+        ['talk-tiny.mp4', null, null, null],
+      ]);
+      loadSource('https://site.test/talk-large.mp4');
+      expect(facts()).toEqual([
+        ['talk-large.mp4', 1920, 1080, 60],
+        ['talk-small.mp4', 854, 480, 60],
+        ['talk-tiny.mp4', null, null, 60],
+      ]);
+    });
+
+    it('is that of the loaded one for all of them if each has a format of its own', () => {
+      setBody(`<video>
+        <source src="/talk?as=webm" type='video/webm; codecs="vp9"'>
+        <source src="/talk.mp4">
+      </video>`);
+      loadSource('https://site.test/talk?as=webm');
+      expect(facts()).toEqual([
+        ['talk?as=webm', 1920, 1080, 60],
+        ['talk.mp4', 1920, 1080, 60],
+      ]);
+    });
+
+    it('is not that of a stream for the file that stands in for it', () => {
+      setBody('<video><source src="/fallback.mp4"></video>');
+      loadSource('blob:https://site.test/1');
+      expect(facts()).toEqual([['fallback.mp4', null, null, 60]]);
+    });
+  });
+
   it('reports audio elements as audio', () => {
     setBody('<audio src="song.mp3"></audio>');
     expect(scan()[0]).toMatchObject({

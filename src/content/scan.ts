@@ -274,19 +274,23 @@ function showsCall(media: HTMLMediaElement): boolean {
   return typeof MediaStream === 'function' && media.srcObject instanceof MediaStream;
 }
 
-/** The addresses a media element plays from, or can choose from, with the types given for them. */
+/** The addresses a media element plays from, or can choose from, and what the page says of each. */
 function sourcesOf(
   element: Element,
   base: string,
-): { urls: string[]; sourceTypes: Map<string, string | null> } {
+): { urls: string[]; declared: Map<string, Partial<RawItem>> } {
   const media = element as HTMLMediaElement;
-  const sourceTypes = new Map<string, string | null>();
+  const declared = new Map<string, Partial<RawItem>>();
   const urls: string[] = [];
   const addSources = (attribute: 'src' | 'data-src') => {
     for (const source of sourceElementsIn(element)) {
       const url = resolve(source.getAttribute(attribute), base, true);
       if (!url) continue;
-      sourceTypes.set(url, mimeOf(source.getAttribute('type')));
+      declared.set(url, {
+        mime: mimeOf(source.getAttribute('type')),
+        width: dimension(Number(source.getAttribute('data-width'))),
+        height: dimension(Number(source.getAttribute('data-height'))),
+      });
       urls.push(url);
     }
   };
@@ -299,7 +303,7 @@ function sourcesOf(
   if (current && !urls.includes(current)) urls.unshift(current);
   // Pages that load a video only once it is in sight name its files here until then.
   if (urls.length === 0 && !media.srcObject) addSources('data-src');
-  return { urls, sourceTypes };
+  return { urls, declared };
 }
 
 /** The `<source>` elements that belong to a media element or a picture. */
@@ -369,13 +373,12 @@ function scanMediaElement(element: Element, base: string, ads: AdContainerCache)
   const kind = element.localName === 'audio' ? 'audio' : 'video';
   const media = element as HTMLMediaElement;
   if (showsCall(media)) return [];
-  const { urls, sourceTypes } = sourcesOf(element, base);
+  const { urls, declared } = sourcesOf(element, base);
 
   const rawDuration = typeof media.duration === 'number' ? media.duration : Number.NaN;
   const video = kind === 'video' ? (element as HTMLVideoElement) : null;
+  const picture = { width: dimension(video?.videoWidth), height: dimension(video?.videoHeight) };
   const shared: Partial<RawItem> = {
-    width: dimension(video?.videoWidth),
-    height: dimension(video?.videoHeight),
     duration: Number.isFinite(rawDuration) && rawDuration > 0 ? rawDuration : null,
     live: rawDuration === Infinity,
     title: titleOf(element),
@@ -386,7 +389,18 @@ function scanMediaElement(element: Element, base: string, ads: AdContainerCache)
   };
   const files = urls.filter((url) => !url.startsWith('blob:'));
   if (files.length > 0) {
-    return files.map((url) => item(url, kind, { ...shared, mime: sourceTypes.get(url) ?? null }));
+    const loaded = resolve(media.currentSrc || element.getAttribute('src'), base, true);
+    const formatOf = (url: string) =>
+      declared.get(url)?.mime?.split(';')[0] ?? extensionFromUrl(url) ?? url;
+    // Sources in different formats show the same picture. Several in one format are
+    // qualities, and each has a size of its own.
+    const isSamePicture =
+      files.some((url) => url === loaded) && new Set(files.map(formatOf)).size === files.length;
+    return files.map((url) => {
+      const own = declared.get(url);
+      const isKnown = picture.width != null && (url === loaded || (isSamePicture && !own?.width));
+      return item(url, kind, { ...shared, ...own, ...(isKnown ? picture : {}) });
+    });
   }
   // No file address: a Media Source player, or one that has not loaded anything yet.
   const blobUrl = urls[0] ?? null;
@@ -398,6 +412,7 @@ function scanMediaElement(element: Element, base: string, ads: AdContainerCache)
   return [
     item(url, kind, {
       ...shared,
+      ...picture,
       player: {
         started: !media.paused || media.currentTime > 0,
         encrypted: media.mediaKeys != null,
