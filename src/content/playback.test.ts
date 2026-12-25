@@ -75,6 +75,45 @@ describe('PlaybackLog', () => {
     });
   });
 
+  describe('on a page with hundreds of clips', () => {
+    const clip = (element: string, address = `${element}.mp4`) =>
+      log.noteElement(element, { ...NOTHING, addresses: [address], at: null });
+    const clips = Array.from({ length: 250 }, (_, index) => `clip${index}`);
+
+    it('still counts what each of them plays, and does not begin anew', () => {
+      clips.forEach((element) => clip(element));
+      expect(clip('clip0', 'another.mp4').play).toBe(2);
+      expect(clip('clip1').play).toBe(1);
+    });
+
+    it('does not give a number twice to an element that was gone for long', () => {
+      clip('m1', 'first.mp4');
+      const { play } = clip('m1', 'second.mp4');
+      log.noteGone('m1', 5);
+      for (const element of clips) {
+        clip(element);
+        log.noteGone(element, 10);
+      }
+      expect(clip('m1', 'third.mp4').play).toBeGreaterThan(play);
+      expect(log.size).toBeLessThan(300);
+    });
+
+    it('still knows the player whose stream was loaded', () => {
+      plays('m1', 'lesson', 100, [LESSON_1]);
+      log.noteRequest(master(LESSON_1), 110);
+      clips.forEach((element) => clip(element));
+      expect(owners()).toEqual({ b7Kq: 'm1-1' });
+    });
+
+    it('takes note of one that begins to stream', () => {
+      clips.forEach((element) => clip(element));
+      plays('clip0', 'lesson', 5000);
+      log.noteRequest(master(LESSON_1), 5010);
+      clips.slice(1).forEach((element) => clip(element));
+      expect(owners()).toEqual({ b7Kq: 'clip0-2' });
+    });
+  });
+
   describe('files that the page names for an element', () => {
     const STREAM = 'https://cdn.test/lesson-1/master.m3u8';
     const FILE = 'https://cdn.test/lesson-1.mp4';

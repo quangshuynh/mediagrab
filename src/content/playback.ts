@@ -15,7 +15,7 @@ import { playlistKey, playlistNames } from '../core/media/canonical';
 /** One thing that a media element plays, until it goes on to the next. */
 export interface Content {
   element: string;
-  /** 1 for the first thing this element plays, 2 for the next. */
+  /** 1 for the first thing this element plays, and a higher number for each that follows. */
   play: number;
   /** When it began to load; null when that was before the detector looked. */
   startedAt: number | null;
@@ -71,13 +71,17 @@ interface PlaylistRequest {
 const NEAR_MS = 2000;
 /** That one player took the place of another is noticed when the script which did it has finished. */
 const NOTICED_MS = 50;
+/** So many are looked through for who asked for a playlist. */
 const MAX_CONTENTS = 100;
 const MAX_REQUESTS = 300;
 
 export class PlaybackLog {
   private contents: Content[] = [];
   private requests: PlaylistRequest[] = [];
+  /** What each element plays, for as long as it is on the page. */
   private readonly current = new Map<string, Content>();
+  /** The highest count of an element that was forgotten. If it comes back, it goes on from there. */
+  private forgottenPlays = 0;
 
   /** Notes what an element plays. Sharing an address with what it played before, it is the same. */
   noteElement(element: string, now: Playing): Content {
@@ -101,13 +105,14 @@ export class PlaybackLog {
       for (const identifier of identifiersOf(now, known.addresses)) {
         known.identifiers.add(identifier);
       }
+      this.keep(known);
       return known;
     }
     if (known) known.endedAt ??= now.at ?? known.startedAt ?? 0;
     const begun = beginning(now, known ? [...known.addresses, ...known.offered] : []);
     const content: Content = {
       element,
-      play: (known?.play ?? 0) + 1,
+      play: (known?.play ?? this.forgottenPlays) + 1,
       ...begun,
       endedAt: null,
       loadedAt: null,
@@ -115,15 +120,16 @@ export class PlaybackLog {
       identifiers: identifiersOf(now, begun.addresses),
     };
     this.current.set(element, content);
-    this.contents.push(content);
-    if (this.contents.length > MAX_CONTENTS) this.dropOldestContent();
+    this.keep(content);
     return content;
   }
 
   /** The element is no longer on the page. It may come back. */
   noteGone(element: string, at: number): void {
     const content = this.current.get(element);
-    if (content) content.endedAt ??= at;
+    if (!content) return;
+    content.endedAt ??= at;
+    if (!this.contents.includes(content)) this.forget(content);
   }
 
   /** Notes whether an element has all of its video. It may give that up, for another quality. */
@@ -238,10 +244,26 @@ export class PlaybackLog {
     return over && first ? owner : { content: before.content, possible: before.possible };
   }
 
-  private dropOldestContent(): void {
-    const oldest = this.contents.find((content) => content.endedAt != null) ?? this.contents[0];
-    this.contents = this.contents.filter((content) => content !== oldest);
-    if (oldest && this.current.get(oldest.element) === oldest) this.current.delete(oldest.element);
+  /**
+   * Keeps a content among those that may have asked for a playlist. When there
+   * are too many, those that play a file make room first, then what has ended.
+   */
+  private keep(content: Content): void {
+    if (this.contents.includes(content)) return;
+    this.contents.push(content);
+    if (this.contents.length <= MAX_CONTENTS) return;
+    const least =
+      this.contents.find(({ mediaSource, addresses }) => !mediaSource && addresses.length > 0) ??
+      this.contents.find(({ endedAt }) => endedAt != null) ??
+      this.contents[0];
+    this.contents = this.contents.filter((one) => one !== least);
+    if (least?.endedAt != null) this.forget(least);
+  }
+
+  private forget(content: Content): void {
+    if (this.current.get(content.element) !== content) return;
+    this.current.delete(content.element);
+    this.forgottenPlays = Math.max(this.forgottenPlays, content.play);
   }
 }
 
