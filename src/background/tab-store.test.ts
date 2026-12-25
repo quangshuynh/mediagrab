@@ -1636,6 +1636,25 @@ describe('TabStore media of earlier pages', () => {
     expect(names(store.earlier(1))).toEqual(['mini.mp4']);
   });
 
+  it('has what it showed back when the user returns to it while that plays on', () => {
+    const { store } = createStore();
+    const episode = file('episode.mp4', { elementKey: 'm1', play: 1 });
+    const visit = (path: string) =>
+      store.startPage(1, { ...page(1), pageUrl: `https://site1.test/${path}` }, { force: true });
+    visit('episode');
+    store.ingest(1, [episode], 0);
+    for (const path of ['home', 'episode']) {
+      visit(path);
+      store.ingest(1, [{ ...episode, inherited: true }], 0);
+    }
+    // The page has the only entry, so it has to stay when the player is closed.
+    expect(store.earlier(1)).toEqual([]);
+    store.leave(1, [episode]);
+    expect(names(store.records(1))).toEqual(['episode.mp4']);
+    visit('about');
+    expect(store.earlier(1).map(({ pageUrl }) => pageUrl)).toEqual(['https://site1.test/episode']);
+  });
+
   it('knows what each page says about itself', () => {
     const { store } = createStore();
     const about = (siteName: string) => ({

@@ -80,6 +80,8 @@ export interface TabState {
   records: Record<string, MediaRecord>;
   /** Pages that the tab showed before, the latest last. */
   earlier?: EarlierPage[];
+  /** What this page had shown when it was open before (ids of records). */
+  own?: string[];
   /** The page was left, and nothing is known yet about the one that the tab shows now. */
   left?: boolean;
   segmentCount: number;
@@ -296,6 +298,9 @@ const SEGMENTED_KEY_PREFIX = 'segmented:';
 const ROUTE_CHANGE_GRACE_MS = 5000;
 const EVICTION_ORDER: MediaCategory[] = ['image', 'subtitle', 'audio', 'video', 'stream'];
 
+const isSamePage = (a: { pageUrl: string }, b: { pageUrl: string }) =>
+  pageAddress(a.pageUrl) === pageAddress(b.pageUrl);
+
 const keyOf = (tabId: number) => `${KEY_PREFIX}${tabId}`;
 const idOf = ({ id }: MediaRecord) => id;
 
@@ -497,6 +502,8 @@ export class TabStore {
       earlier: existing ? this.earlierPages(existing, page) : [],
     };
     if (before) {
+      const isThis = (known: EarlierPage) => isSamePage(known, page);
+      state.own = before.earlier?.find(isThis)?.records.map(idOf);
       state.pieces = before.pieces;
       const streamed = before.segmentCount > 0 || Object.values(before.records).some(loadsSegments);
       state.segmentsFrom = streamed ? now + ROUTE_CHANGE_GRACE_MS : before.segmentsFrom;
@@ -529,10 +536,7 @@ export class TabStore {
           .map((record) => withLatest(record, stayed.get(record.id))),
       })),
       { pageUrl: left.pageUrl, meta: left.meta, records },
-    ].filter(
-      ({ pageUrl }) =>
-        next?.documentId == null || pageAddress(pageUrl) !== pageAddress(next.pageUrl),
-    );
+    ].filter((known) => next?.documentId == null || !isSamePage(known, next));
     for (const page of pages) excess += page.records.length;
     for (const page of pages) {
       // The oldest make room.
@@ -601,7 +605,7 @@ export class TabStore {
 
   /** The browser shows a page again that it had kept, with all that it has loaded. */
   private comeBack(tab: TabState): void {
-    const isThis = ({ pageUrl }: EarlierPage) => pageAddress(pageUrl) === pageAddress(tab.pageUrl);
+    const isThis = (known: EarlierPage) => isSamePage(known, tab);
     const records = tab.earlier?.find(isThis)?.records ?? [];
     tab.records = Object.fromEntries(records.map((record) => [record.id, record]));
     tab.earlier = tab.earlier?.filter((page) => !isThis(page));
@@ -675,14 +679,18 @@ export class TabStore {
     const now = this.options.now();
     for (const found of items) {
       if (options.fromNetwork && isOfPreviousRoute(tab, found, now)) continue;
-      const item = isShownStill(tab, found) ? { ...found, inherited: true } : found;
+      const id = recordId(tabId, found.key);
+      // The user may come back to the page on which a player began that is still there.
+      const isOwn = tab.own?.includes(id) === true;
+      const inherited = isOwn ? false : isShownStill(tab, found) || found.inherited;
+      const item = { ...found, inherited };
       if (item.category === 'stream' && isStreamPart(tab, item.url)) {
         noteRejected(tab, 'stream-part');
         continue;
       }
       if (isTrackingPixel(item)) {
         // Its size is known only now if it was still loading when the page was read.
-        delete tab.records[recordId(tabId, item.key)];
+        delete tab.records[id];
         noteRejected(tab, 'tracking-pixel');
         continue;
       }
@@ -696,7 +704,6 @@ export class TabStore {
         const keyOf = item.category === 'stream' ? playlistKey : canonicalKey;
         this.noteRedirect(tab, keyOf(options.requestedUrl), item.key);
       }
-      const id = recordId(tabId, item.key);
       const existing = tab.records[id];
       tab.records[id] = existing
         ? mergeRecord(takeOver(tab, existing, item), item, now)
