@@ -111,7 +111,8 @@ export class StreamAnalyzer {
     try {
       result = await streams.analyze(url, stream.protocol);
     } catch (error) {
-      result = { ok: false, error: lastErrorMessage(error), code: 'invalid' };
+      console.warn('MediaGrab: could not read a stream', error);
+      result = { ok: false, error: lastErrorMessage(error), code: 'internal' };
     } finally {
       this.release();
     }

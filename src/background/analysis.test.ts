@@ -3,6 +3,7 @@ import { emptyCandidate } from '../core/media/candidate';
 import { classifyCandidate } from '../core/media/classify';
 import type { MediaRecord, StreamAnalysis } from '../core/media/types';
 import type { AnalyzeResult } from '../core/offscreen-protocol';
+import { isUnavailable } from '../core/streaming/failure';
 import { StreamAnalyzer } from './analysis';
 import { MemoryPersistence, TabStore } from './tab-store';
 
@@ -276,6 +277,18 @@ describe('StreamAnalyzer', () => {
     await Promise.all(ids.map((id) => analyzer.analyze(1, id)));
     expect(analyze).toHaveBeenCalledTimes(10);
     expect(most).toBeLessThanOrEqual(4);
+  });
+
+  it('does not blame the server when the reader of streams does not answer', async () => {
+    const [id = ''] = add('https://cdn.test/one.m3u8');
+    answer = () => {
+      throw new Error('Could not establish connection. Receiving end does not exist.');
+    };
+    await analyzer.analyze(1, id);
+    expect(stream(id)?.failure).toMatchObject({ reason: 'internal', status: null, origin: null });
+    expect(stream(id)?.error).toMatch(/inside MediaGrab.*Check again/);
+    // Nothing is known about the stream yet, so it is not called unavailable either.
+    expect(isUnavailable(stream(id))).toBe(false);
   });
 
   it('survives a stream that is gone when the answer arrives', async () => {

@@ -107,6 +107,7 @@ const UNAVAILABLE_LABELS: Record<UnavailableReason, string> = {
   timeout: 'No answer in time',
   network: 'Server could not be reached',
   invalid: 'Invalid stream manifest',
+  internal: 'Not read, because of a problem in MediaGrab',
   unchecked: 'Not checked, as the server refused others',
   encrypted: 'Encrypted or protected by DRM',
   'live-stream': 'Live stream',

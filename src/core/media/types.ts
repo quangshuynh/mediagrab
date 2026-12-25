@@ -125,6 +125,8 @@ export const STREAM_FAILURE_REASONS = [
   'network',
   /** The answer is no manifest, or a broken one. */
   'invalid',
+  /** MediaGrab's own reader of streams did not work. Nothing is known about the stream. */
+  'internal',
 ] as const;
 export type StreamFailureReason = (typeof STREAM_FAILURE_REASONS)[number];
 

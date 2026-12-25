@@ -50,7 +50,8 @@ function reasonOfAnswer(status: number, url: string, now: number): StreamFailure
 export function failureOf(failed: FailedAnalysis, context: FailureContext): StreamFailure {
   const { request } = failed;
   let reason: StreamFailureReason;
-  if (!request) reason = failed.code === 'network' ? 'network' : 'invalid';
+  if (failed.code === 'internal') reason = 'internal';
+  else if (!request) reason = failed.code === 'network' ? 'network' : 'invalid';
   else if (request.status != null) {
     reason = reasonOfAnswer(request.status, request.url, context.now);
   } else if (request.timedOut) reason = 'timeout';
@@ -148,5 +149,7 @@ export function describeFailure(failure: StreamFailure, error: string, earlier =
       return `MediaGrab could not reach ${host}. Check your connection, then try again.`;
     case 'invalid':
       return `The server's answer is not a stream that MediaGrab can read. ${error}`;
+    case 'internal':
+      return 'Something went wrong inside MediaGrab, so this stream has not been read. Check again.';
   }
 }

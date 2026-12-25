@@ -70,7 +70,7 @@ export class StreamCoordinator {
         protocol,
       });
       return (
-        result ?? { ok: false, error: 'The stream analyser did not respond.', code: 'invalid' }
+        result ?? { ok: false, error: 'The stream analyser did not respond.', code: 'internal' }
       );
     } finally {
       this.analyses -= 1;
