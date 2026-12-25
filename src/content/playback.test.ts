@@ -369,7 +369,7 @@ describe('PlaybackLog', () => {
       expect(ownerOf(LESSON)).toEqual(['clip', 'lesson']);
       log.noteRequest(LESSON, 610);
       expect(ownerOf(LESSON)).toBe('lesson');
-      expect(ownerOf(CLIP_STREAM)).toEqual(['clip', 'lesson']);
+      expect(ownerOf(CLIP_STREAM)).toBe('clip');
     });
 
     it('also when the other one began just before the page asked first', () => {
@@ -405,14 +405,14 @@ describe('PlaybackLog', () => {
       expect(ownerOf(LESSON)).toEqual(['clip', 'lesson']);
     });
 
-    it('may be of either when the new player asked for something else', () => {
+    it('stays with the first when the new player asked for something else', () => {
       plays('live', 'one', 0);
       log.noteRequest(LESSON, 300);
       plays('clip', 'two', 1000);
       log.noteRequest(CLIP_STREAM, 1005);
       // A live playlist is loaded every few seconds.
       log.noteRequest(LESSON, 1010);
-      expect(ownerOf(LESSON)).toEqual(['live', 'clip']);
+      expect(ownerOf(LESSON)).toBe('live');
     });
 
     it('is of the new player when that took the place of the other', () => {
@@ -432,6 +432,91 @@ describe('PlaybackLog', () => {
       log.noteRequest(LESSON, 6005);
       expect(ownerOf(LESSON)).toBe('live');
     });
+  });
+
+  describe('a quality that is asked for shortly before the next video begins', () => {
+    /** Nothing in this address says that it is a quality. */
+    const quality = (name: string) => `https://cdn.test/${name}/video.m3u8`;
+    const NEXT = 'https://cdn.test/second/master.m3u8';
+    const ownerOf = (address: string) => {
+      const { content, possible = [] } = log.playlists().find(({ url }) => url === address) ?? {};
+      return content?.play ?? possible.map(({ play }) => play);
+    };
+    /** Another player takes the place of the first, or the same one goes on. */
+    const goesOn = (element: string, at: number) => {
+      if (element !== 'm1') log.noteGone('m1', at);
+      plays(element, 'two', at);
+    };
+
+    it.each([
+      ['m1', 2],
+      ['m2', 1],
+    ])('is not of that one, which began with another playlist (%s)', (element, play) => {
+      plays('m1', 'one', 0);
+      log.noteRequest(quality('medium'), 58_500);
+      log.noteRequest(quality('high'), 59_600);
+      // This player waits for its playlist before it takes hold of the element.
+      log.noteRequest(NEXT, 60_000, false, 60_300);
+      goesOn(element, 60_310);
+      log.noteRequest(quality('low'), 60_320);
+      expect(ownerOf(quality('medium'))).toEqual([1]);
+      expect(ownerOf(quality('high'))).toEqual([1]);
+      expect(ownerOf(NEXT)).toBe(play);
+      expect(ownerOf(quality('low'))).toBe(play);
+    });
+
+    it.each([
+      ['m1', 2],
+      ['m2', 1],
+    ])('is not of that one, which asks for a playlist when it begins (%s)', (element, play) => {
+      plays('m1', 'one', 0);
+      log.noteRequest(quality('medium'), 58_500, false, 58_600);
+      log.noteRequest(quality('high'), 59_600, false, 59_700);
+      goesOn(element, 60_000);
+      log.noteRequest(NEXT, 60_002, false, 60_300);
+      log.noteRequest(quality('low'), 60_310);
+      expect(ownerOf(quality('medium'))).toEqual([1]);
+      expect(ownerOf(quality('high'))).toEqual([1]);
+      expect(ownerOf(NEXT)).toBe(play);
+      expect(ownerOf(quality('low'))).toBe(play);
+    });
+
+    it('is of the video that began a moment ago when the element soon goes on again', () => {
+      log.noteRequest('https://cdn.test/first/master.m3u8', 90, false, 98);
+      plays('m1', 'one', 100);
+      log.noteRequest(quality('low'), 102, false, 110);
+      log.noteRequest(quality('high'), 330, false, 340);
+      log.noteRequest(NEXT, 385, false, 395);
+      plays('m1', 'two', 400);
+      log.noteRequest(quality('next'), 402);
+      expect(owners()).toEqual({ fir: 'm1-1', low: 'm1-1', hig: 'm1-1', sec: 'm1-2', nex: 'm1-2' });
+    });
+
+    it('is told apart by its name when its answer comes just as the next video begins', () => {
+      plays('m1', 'one', 0);
+      log.noteRequest(rendition('high'), 59_900, false, 59_990);
+      plays('m1', 'two', 60_000);
+      log.noteRequest(master(LESSON_2), 60_002);
+      expect(owners()).toEqual({ hig: ['m1-1'], d4Lp: 'm1-2' });
+    });
+  });
+
+  it('knows what a player waited for, however long that took', () => {
+    log.noteRequest(master(LESSON_1), 90, false, 98);
+    plays('m1', 'one', 100);
+    log.noteRequest(master(LESSON_2), 600, false, 1700);
+    plays('m1', 'two', 1705);
+    expect(owners()).toEqual({ b7Kq: 'm1-1', d4Lp: 'm1-2' });
+  });
+
+  it('says that either may have asked when a new player next to another begins', () => {
+    plays('older', 'one', 0);
+    log.noteRequest(master(LESSON_1), 50, false, 95);
+    log.noteRequest(master(LESSON_2), 60, false, 96);
+    plays('m1', 'two', 100);
+    plays('m2', 'three', 101);
+    const all = ['older-1', 'm1-1', 'm2-1'];
+    expect(owners()).toEqual({ b7Kq: all, d4Lp: all });
   });
 
   describe('a player that has all of its video', () => {

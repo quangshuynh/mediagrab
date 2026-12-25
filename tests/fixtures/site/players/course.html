@@ -16,6 +16,7 @@
   //   restricted       the service answers only the pages of its own site
   //   again=N          the player asks for the stream N more times, as after a pause or an error
   //   climb=MS         the player goes on to each higher quality this long after the one before
+  //   ahead            the player takes hold of its element before it asks for the stream
   //   preview          a silent clip that repeats is shown next to the lesson
   //   early=MS         the next lesson starts to load this long before the address changes
   //   anonymous        nothing near the players says which video they show
@@ -52,7 +53,8 @@
     }
     load(video) {
       const address = signedAddress(assets.get(this));
-      return MiniPlayer.playAdaptive(video, address, number('climb', 0)).catch(() => undefined);
+      const how = { pause: number('climb', 0), ahead: options.has('ahead') };
+      return MiniPlayer.playAdaptive(video, address, how).catch(() => undefined);
     }
   }
   customElements.define('lesson-player', class extends SignedPlayer {
@@ -99,6 +101,9 @@
       frame = document.createElement('iframe');
       Object.assign(frame, { width: 360, height: 220, allow: 'autoplay; fullscreen' });
       const about = new URLSearchParams({ page: location.origin, run: options.get('run') ?? '' });
+      for (const name of ['climb', 'ahead']) {
+        if (options.has(name)) about.set(name, options.get(name));
+      }
       frame.src = `${delivery}/players/course-frame.html?${about}`;
       const loaded = new Promise((done) => frame.addEventListener('load', done, { once: true }));
       frame.title = lessonTitle(lesson);

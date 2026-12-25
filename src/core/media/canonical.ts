@@ -101,6 +101,9 @@ export function canonicalKey(url: string): string {
   return parsed ? `${parsed.protocol}//${parsed.host}${parsed.pathname}${parsed.search}` : value;
 }
 
+/** Playlists that say themselves that they are one quality or track of a stream. */
+const RENDITION_NAME = /\/(?:rendition|chunk-?list|variant|level)s?(?:[-_][\w-]+)?\.m3u8$/i;
+
 /** What the address of a playlist says. */
 export interface PlaylistNames {
   /**
@@ -120,11 +123,14 @@ export interface PlaylistNames {
    * videos apart.
    */
   shape: string | null;
+  /** Its name says that it is one quality or track of a stream. */
+  rendition: boolean;
 }
 
 export function playlistNames(url: string): PlaylistNames {
   const key = canonicalKey(url);
-  const unnamed = { key, path: null, identifier: null, shape: null };
+  const rendition = RENDITION_NAME.test(url.replace(/[?#].*$/, ''));
+  const unnamed = { key, path: null, identifier: null, shape: null, rendition };
   if (!/^https?:/.test(key)) return unnamed;
   const { pathname, searchParams } = new URL(key);
   const folders = pathname.split('/').filter((folder) => !SIGNED_FOLDER.test(folder));
@@ -143,6 +149,7 @@ export function playlistNames(url: string): PlaylistNames {
     path,
     identifier,
     shape: `${ownerDomain(url)}${pattern.join('/')}`,
+    rendition,
   };
 }
 

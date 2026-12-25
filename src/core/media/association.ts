@@ -22,8 +22,6 @@ import {
  * are kept, so that the interface can show them instead of a guess.
  */
 
-/** Playlists that say themselves that they are one quality or track of a stream. */
-const RENDITION_NAME = /\/(?:rendition|chunk-?list|variant|level)s?(?:[-_][\w-]+)?\.m3u8$/i;
 /** Lengths are equal within this many seconds, or this part of the whole. */
 const LENGTH_TOLERANCE_S = 1.5;
 const LENGTH_TOLERANCE = 0.005;
@@ -215,7 +213,7 @@ function describe(record: MediaRecord): Stream {
   if (known) return known;
   const { url, stream, playback, shownBy } = record;
   const analysis = stream?.analysis;
-  const { key: own, path, identifier, shape } = playlistNames(url);
+  const { key: own, path, identifier, shape, rendition } = playlistNames(url);
   const playlists = analysis ? namesIn(record, analysis).filter(({ key }) => key !== own) : [];
   const address = url.replace(/[?#].*$/, '');
   const { host, pathname } = new URL(url);
@@ -229,7 +227,7 @@ function describe(record: MediaRecord): Stream {
     kind: shape ?? url,
     pattern: address.replace(/\d+/g, '#'),
     identifier,
-    rendition: RENDITION_NAME.test(address),
+    rendition,
     master: playlists.length > 0,
     single: analysis != null && playlists.length === 0,
     content: playback ?? (shownBy?.by ? shownBy.content : null),

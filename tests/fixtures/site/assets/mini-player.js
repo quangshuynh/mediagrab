@@ -83,8 +83,12 @@
   /**
    * Plays an HLS fMP4 master playlist as adaptive players do: they begin with
    * the lowest quality and go up, and so request the playlist of each quality.
+   * Some take hold of the element before they ask for the stream (`ahead`).
    */
-  async function playAdaptive(video, masterUrl, pause) {
+  async function playAdaptive(video, masterUrl, { pause = 0, ahead = false } = {}) {
+    const source = new MediaSource();
+    const opened = new Promise((done) => source.addEventListener('sourceopen', done, { once: true }));
+    if (ahead) video.src = URL.createObjectURL(source);
     const master = await text(masterUrl);
     const lines = master.split(/\r?\n/);
     const qualities = lines.flatMap((line, index) => {
@@ -92,9 +96,8 @@
       return codec ? [{ codec: codec[1], url: resolveUrl(lines[index + 1], masterUrl) }] : [];
     });
     const audio = /#EXT-X-MEDIA:TYPE=AUDIO.*URI="([^"]+)"/.exec(master);
-    const source = new MediaSource();
-    video.src = URL.createObjectURL(source);
-    await new Promise((resolve) => source.addEventListener('sourceopen', resolve, { once: true }));
+    if (!ahead) video.src = URL.createObjectURL(source);
+    await opened;
     // Both buffers exist before either gets data: later the source takes no more of them.
     const highest = qualities[qualities.length - 1];
     const picture = source.addSourceBuffer(`video/mp4; codecs="${highest.codec}"`);

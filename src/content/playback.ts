@@ -70,7 +70,11 @@ interface PlaylistRequest {
   url: string;
   key: string;
   identifier: string | null;
+  /** Its name says that it is one quality of a stream. */
+  rendition: boolean;
   at: number;
+  /** When the answer was there. */
+  answeredAt: number;
   /** The browser asked for it, to play a stream by itself. */
   byBrowser: boolean;
 }
@@ -92,6 +96,8 @@ export class PlaybackLog {
   private readonly current = new Map<string, Content>();
   /** The highest count of an element that was forgotten. If it comes back, it goes on from there. */
   private forgottenPlays = 0;
+  /** What each player began with, as far as this was looked for already. */
+  private readonly openings = new Map<Content, PlaylistRequest | null>();
 
   /** Notes what an element plays. Sharing an address with what it played before, it is the same. */
   noteElement(element: string, now: Playing): Content {
@@ -153,16 +159,17 @@ export class PlaybackLog {
     return this.current.get(element) ?? null;
   }
 
-  noteRequest(url: string, at: number, byBrowser = false): void {
+  noteRequest(url: string, at: number, byBrowser = false, answeredAt = at): void {
     if (this.requests.some((request) => request.at === at && request.url === url)) return;
-    const { key, identifier } = playlistNames(url);
-    this.requests.push({ url, at, key, identifier, byBrowser });
+    const { key, identifier, rendition } = playlistNames(url);
+    this.requests.push({ url, at, answeredAt, key, identifier, rendition, byBrowser });
     this.requests.sort((a, b) => a.at - b.at);
     if (this.requests.length > MAX_REQUESTS) this.requests.shift();
   }
 
   /** The playlists asked for, in order, with what they were loaded for. */
   playlists(): Playlist[] {
+    this.openings.clear();
     const known = new Map<string, Playlist>();
     for (const request of this.requests) {
       const before = known.get(request.key) ?? null;
@@ -207,6 +214,56 @@ export class PlaybackLog {
     // It asks for nothing before it begins.
     const begun = streams.filter(({ startedAt }) => (startedAt ?? 0) <= at + NOTICED_MS);
     return begun.length > 0 ? begun : streams;
+  }
+
+  /**
+   * Those of these players that may have asked for something. While one is there, the next begins
+   * with one playlist and learns the others from it: what is asked for before is not for the next.
+   */
+  private askingFor(request: PlaylistRequest, players: Content[]): Content[] {
+    const isThere = ({ startedAt }: Content) => (startedAt ?? 0) <= request.at;
+    const there = players.filter(isThere);
+    if (there.length === 0) return players;
+    const goesOn = ({ element }: Content) => there.some((one) => one.element === element);
+    const next = players.filter((content) => {
+      if (isThere(content) || request.rendition) return false;
+      if (this.openingOf(content)?.key === request.key) return true;
+      // With several new players it is not certain which of them began with what.
+      return !goesOn(content) && isJustBefore(request, content);
+    });
+    // An element that began anew with this did not ask for it before.
+    const begun = next.filter((content) => isJustBefore(request, content));
+    return [
+      ...there.filter(({ element }) => begun.every((content) => content.element !== element)),
+      ...next,
+    ];
+  }
+
+  /**
+   * What a player began with. Many wait for the playlist before they take hold of their element,
+   * others ask for it at that moment.
+   */
+  private openingOf(content: Content): PlaylistRequest | null {
+    const known = this.openings.get(content);
+    if (known !== undefined) return known;
+    const start = content.startedAt ?? 0;
+    let waitedFor: PlaylistRequest | null = null;
+    let atOnce: PlaylistRequest | null = null;
+    let before: PlaylistRequest | null = null;
+    for (const request of this.requests) {
+      const { at, answeredAt, byBrowser, rendition } = request;
+      if (byBrowser || rendition || at <= start - NEAR_MS || at > start + AT_ONCE_MS) continue;
+      const isAnswered = answeredAt <= start && start - answeredAt <= AT_ONCE_MS;
+      if (isAnswered && answeredAt >= (waitedFor?.answeredAt ?? 0)) waitedFor = request;
+      const distance = Math.abs(at - start);
+      if (distance <= AT_ONCE_MS && distance < Math.abs((atOnce?.at ?? Infinity) - start)) {
+        atOnce = request;
+      }
+      if (at <= start) before = request;
+    }
+    const opening = waitedFor ?? atOnce ?? before;
+    this.openings.set(content, opening);
+    return opening;
   }
 
   /** Those of them that had all of their video, unless that leaves none that could have asked. */
@@ -258,7 +315,8 @@ export class PlaybackLog {
       if (before) return { content: before.content, possible: before.possible };
       return among(this.playedByBrowser(at), at);
     }
-    const players = this.playersAt(at).filter((content) => !finished.includes(content));
+    const unfinished = this.playersAt(at).filter((content) => !finished.includes(content));
+    const players = this.askingFor(request, unfinished);
     const loading = players.filter((content) => began(content, at));
     // A page may also load a video in advance while another one plays.
     const owner = loading.length > 0 ? among(loading, at) : { content: null, possible: players };
@@ -386,6 +444,12 @@ function began(content: Content, at: number): boolean {
     Math.abs(content.startedAt - at) <= NEAR_MS &&
     (content.endedAt ?? Infinity) > at
   );
+}
+
+/** Whether a player began when the answer to this had come, or just when it was asked for. */
+function isJustBefore({ at, answeredAt }: PlaylistRequest, { startedAt }: Content): boolean {
+  const start = startedAt ?? 0;
+  return start - at <= AT_ONCE_MS || (answeredAt <= start && start - answeredAt <= AT_ONCE_MS);
 }
 
 /** Whether it had ended by then, or was just being replaced. */

@@ -13,7 +13,9 @@
   window.addEventListener('message', (event) => {
     if (event.source !== window.parent || event.origin !== options.get('page')) return;
     const asset = SignedStreams.assetOf(Number(event.data.lesson));
-    void MiniPlayer.playAdaptive(video, SignedStreams.address(location.origin, asset, options));
+    const how = { pause: Number(options.get('climb') ?? 0), ahead: options.has('ahead') };
+    const address = SignedStreams.address(location.origin, asset, options);
+    MiniPlayer.playAdaptive(video, address, how).catch(() => undefined);
   });
 </script>
 </body>

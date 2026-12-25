@@ -807,11 +807,12 @@ class Detector implements DetectorHandle {
   /** Requests for media files, as the browser recorded them. */
   private noteResources(entries: PerformanceEntryList): void {
     for (const entry of entries as PerformanceResourceTiming[]) {
-      const { name: url, initiatorType, startTime } = entry;
+      const { name: url, initiatorType, startTime, responseEnd } = entry;
       if (!RESOURCE_INITIATORS.has(initiatorType) || !RESOURCE_PATTERN.test(url)) continue;
       if (classifyScheme(url) !== 'http' || url.length > 8192) continue;
       if (PLAYLIST_PATTERN.test(url)) {
-        this.playback.noteRequest(url, startTime, initiatorOf(initiatorType) === 'media');
+        const byBrowser = initiatorOf(initiatorType) === 'media';
+        this.playback.noteRequest(url, startTime, byBrowser, responseEnd || startTime);
       } else if (this.requests.length < MAX_MINOR_ITEMS_PER_PAGE) {
         const found = item(url, 'resource', {
           initiator: initiatorOf(initiatorType),

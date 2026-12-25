@@ -27,20 +27,32 @@ async function requestsOf(run: string) {
     const { pathname, searchParams } = new URL(entry.path, CDN);
     if (!pathname.startsWith('/signed/')) return [];
     const [, , ticket = '', file] = pathname.split('/');
-    const claims = file == null ? (searchParams.get('token')?.split('.')[1] ?? '') : ticket;
-    try {
-      const { run: marked } = JSON.parse(Buffer.from(claims, 'base64url').toString()) as {
-        run?: string;
-      };
-      if (marked !== run) return [];
-    } catch {
-      return [];
-    }
+    const claims = readClaims(
+      file == null ? (searchParams.get('token')?.split('.')[1] ?? '') : ticket,
+    );
+    if (claims?.run !== run) return [];
     const kind = file == null ? 'stream' : file.endsWith('.m3u8') ? 'quality' : 'segment';
     // Requests of the page say where they come from. MediaGrab's do not.
-    return [{ kind, status: entry.status, own: entry.referer == null }];
+    const own = entry.referer == null;
+    return [{ kind, status: entry.status, own, quality: claims.playlist?.split('/').at(-2) }];
   });
 }
+
+/** What an address of the video service says about itself. */
+interface Claims {
+  run?: string;
+  /** The file behind the address of a quality, and the answer that named this address. */
+  playlist?: string;
+  answer?: number;
+}
+function readClaims(encoded: string): Claims | null {
+  try {
+    return JSON.parse(Buffer.from(encoded, 'base64url').toString()) as Claims;
+  } catch {
+    return null;
+  }
+}
+const isPlaylist = (request: { kind: string }) => request.kind === 'quality';
 const askedByMediaGrab = async (run: string) =>
   (await requestsOf(run)).filter((request) => request.own);
 
@@ -184,6 +196,43 @@ test.describe('a course page with signed streams', () => {
     });
     expect(streamOf(read, PREVIEW)).toMatchObject({ preview: true, shownBy: { by: 'length' } });
   });
+});
+
+test.describe('the last quality that a player asks for', () => {
+  for (const [place, framed] of [
+    ['on the page itself', ''],
+    ['in one frame for all lessons', '&framed=stays'],
+  ] as const) {
+    for (const [moment, option, reached] of [
+      ['just before the user goes on', 'climb=600&ahead', 'high'],
+    ] as const) {
+      test(`is not taken for the next lesson, ${place}: ${moment}`, async ({ mg }) => {
+        const run = newRun('climb');
+        const page = await mg.openPage(`/players/course.html?${option}${framed}&run=${run}`);
+        const tabId = await mg.tabId(page);
+        const askedByPage = async (quality: string) =>
+          (await requestsOf(run)).filter((request) => !request.own && request.quality === quality);
+        await expect.poll(async () => (await askedByPage(reached)).length).toBeGreaterThan(0);
+        await page.click('[data-lesson="2"]');
+        await mg.waitForRecords(tabId, (records) => streamOf(records, lesson(2)) != null);
+        // Both lessons went up to the best quality.
+        await expect
+          .poll(async () => (await askedByPage('high')).filter(isPlaylist).length)
+          .toBe(2);
+        const popup = await mg.popupFor(page);
+        await popup.waitForTimeout(1000);
+        const records = await settled(mg, tabId);
+        const streams = records.filter((record) => record.stream && !record.partOf);
+        expect(streams.map(({ title }) => title)).toEqual(['Lesson 2: Your first project']);
+        // The qualities that are counted to it were all named by one answer of the service.
+        const answers = parts(records).map(
+          ({ url }) => readClaims(new URL(url).pathname.split('/')[2] ?? '')?.answer,
+        );
+        expect(answers.length).toBeGreaterThan(0);
+        expect(new Set(answers).size).toBe(1);
+      });
+    }
+  }
 });
 
 test.describe('lessons that a video service plays in a frame', () => {
