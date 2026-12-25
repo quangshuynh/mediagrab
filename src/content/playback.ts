@@ -86,6 +86,8 @@ interface PlaylistRequest {
   answeredAt: number;
   /** The browser asked for it, to play a stream by itself. */
   byBrowser: boolean;
+  /** Where it is kept: its qualities mostly lie there too. Null when that is all of a server. */
+  folder: string | null;
 }
 
 /** A player asks for its playlist shortly before or after it begins to load, or begins with the answer. */
@@ -94,6 +96,8 @@ const NEAR_MS = 2000;
 const AT_ONCE_MS = 100;
 /** That one player took the place of another is noticed when the script which did it has finished. */
 const NOTICED_MS = 50;
+/** The folder of an address. */
+const FOLDER = /^https?:\/\/[^/?#]+\/(?:[^/?#]+\/)+/i;
 /** So many are looked through for who asked for a playlist. */
 const MAX_CONTENTS = 100;
 const MAX_REQUESTS = 300;
@@ -175,7 +179,8 @@ export class PlaybackLog {
   noteRequest(url: string, at: number, byBrowser = false, answeredAt = at): void {
     if (this.requests.some((request) => request.at === at && request.url === url)) return;
     const { key, identifier, rendition } = playlistNames(url);
-    this.requests.push({ url, at, answeredAt, key, identifier, rendition, byBrowser });
+    const folder = FOLDER.exec(url)?.[0] ?? null;
+    this.requests.push({ url, at, answeredAt, key, identifier, rendition, byBrowser, folder });
     this.requests.sort((a, b) => a.at - b.at);
     if (this.requests.length > MAX_REQUESTS) this.requests.shift();
   }
@@ -264,7 +269,9 @@ export class PlaybackLog {
     const goesOn = ({ element }: Content) => there.some((one) => one.element === element);
     const next = players.filter((content) => {
       if (isThere(content)) return false;
-      if (this.openingOf(content)?.key === request.key) return true;
+      const opening = this.openingOf(content);
+      // Its element may come to the page only after it has asked for more.
+      if (opening && (opening.key === request.key || isLearnedFrom(request, opening))) return true;
       // With several new players it is not certain which of them began with what.
       return !request.rendition && !goesOn(content) && isJustBefore(request, content);
     });
@@ -292,12 +299,27 @@ export class PlaybackLog {
         (at > start - NEAR_MS || hasWaited(answeredAt, start)),
     );
     const streams = near.filter(({ rendition }) => !rendition);
-    const opening =
+    const own = streams.filter(
+      (request) => !hasWaited(request.answeredAt, start) || !this.isAwaited(request),
+    );
+    const nearest =
+      closestTo(start, own) ??
       closestTo(start, streams) ??
-      streams.findLast(({ at }) => at <= start) ??
-      closestTo(start, near);
+      streams.findLast(({ at }) => at <= start);
+    const opening = nearest ? originOf(nearest, streams) : closestTo(start, near);
     this.openings.set(content, opening);
     return opening;
+  }
+
+  /** Whether a player that was there before the answer began with this. */
+  private isAwaited(request: PlaylistRequest): boolean {
+    return this.contents.some(
+      (content) =>
+        content.mediaSource &&
+        content.startedAt != null &&
+        content.startedAt < request.answeredAt &&
+        this.openingOf(content) === request,
+    );
   }
 
   /** Those of them that had all of their video, unless that leaves none that could have asked. */
@@ -365,8 +387,11 @@ export class PlaybackLog {
         (content.endedAt != null &&
           Math.min(content.endedAt, next?.startedAt ?? Infinity) <= at + NOTICED_MS),
     );
-    const first = next && !others.some((other) => other.content === next);
-    return (again || over) && first
+    const opening = next && this.openingOf(next);
+    const isItsOwn =
+      !others.some((other) => other.content === next) ||
+      (opening != null && isLearnedFrom(request, opening));
+    return next && (again || over) && isItsOwn
       ? { content: next, possible: [] }
       : { content: before.content, possible: before.possible };
   }
@@ -491,6 +516,24 @@ function closestTo(start: number, requests: PlaylistRequest[]): PlaylistRequest 
     }
   }
   return waitedFor ?? atOnce;
+}
+
+/** Whether a playlist seems to be named by a stream: it lies there, and was asked for afterwards. */
+function isLearnedFrom({ url, at }: PlaylistRequest, stream: PlaylistRequest): boolean {
+  return (
+    stream.folder != null &&
+    url.startsWith(stream.folder) &&
+    at > stream.at &&
+    at >= stream.answeredAt
+  );
+}
+
+/** The stream that this is a quality of, if it was asked for as soon as the stream was there. */
+function originOf(request: PlaylistRequest, streams: PlaylistRequest[]): PlaylistRequest {
+  const stream = streams.find(
+    (one) => isLearnedFrom(request, one) && request.at - one.answeredAt <= AT_ONCE_MS,
+  );
+  return stream ? originOf(stream, streams) : request;
 }
 
 /** Whether a player may have begun with this playlist, and has learned the others from it. */

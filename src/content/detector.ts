@@ -895,9 +895,21 @@ class Detector implements DetectorHandle {
       // The advertisement before a video ends without a word: only what is around it changes.
       if (this.inAds.has(target)) this.enqueue(this.scan(target));
     } else if (isMediaElement(target) || target.localName === 'img') {
-      this.enqueue(this.scan(target, event.timeStamp));
+      const cameAt = event.type === 'loadedmetadata' ? this.cameAt(target) : null;
+      this.enqueue(this.scan(target, cameAt ?? event.timeStamp));
     }
   };
+
+  /**
+   * When an element came to the page, if it was not looked at since. One that began to load before
+   * does not tell of that any more, only that it goes on.
+   */
+  private cameAt(element: Element): number | null {
+    for (const [root, addedAt] of this.pending) {
+      if (addedAt != null && root.contains(element)) return addedAt;
+    }
+    return null;
+  }
 
   /** Reads a media element again after a while, and ever more rarely as long as it plays the same. */
   private lookAgain(element: Element): void {

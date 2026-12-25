@@ -575,6 +575,57 @@ describe('PlaybackLog', () => {
     });
   });
 
+  it('goes on with a player that takes the place of one with the same stream', () => {
+    const load = (at: number) => {
+      log.noteRequest('https://cdn.test/one/master.m3u8', at, false, at + 150);
+      log.noteRequest('https://cdn.test/one/rendition_720.m3u8', at + 152, false, at + 300);
+    };
+    plays('m1', 'one', 100);
+    load(108);
+    log.noteGone('m1', 400);
+    plays('m2', 'two', 400);
+    load(408);
+    expect(log.playlists().map(({ content }) => content?.element)).toEqual(['m2', 'm2']);
+  });
+
+  describe('what a player asks for before its element is on the page', () => {
+    const file = (path: string) => `https://cdn.test/${path}.m3u8`;
+    const ownerOf = (path: string) => {
+      const playlist = log.playlists().find(({ url }) => url === file(path));
+      return playlist?.content?.element ?? playlist?.possible.map(({ element }) => element);
+    };
+
+    /** The names of qualities, and how long after the first request the element comes to the page. */
+    const cases = ['720p', 'rendition_720', 'video/720p/index'].flatMap((name) =>
+      [5, 64, 150, 1500].map((after) => [name, after] as const),
+    );
+
+    it.each(cases)('is the stream and its quality (%s, %i ms later)', (name, after) => {
+      plays('m1', 'one', 100);
+      log.noteRequest(file('one/master'), 102, false, 160);
+      log.noteRequest(file(`one/${name}`), 162, false, 220);
+      log.noteRequest(file('two/master'), 20_000, false, 20_060);
+      log.noteRequest(file(`two/${name}`), 20_062, false, 20_120);
+      log.noteGone('m1', 20_000 + after);
+      plays('m2', 'two', 20_000 + after);
+      expect(ownerOf('two/master')).toBe('m2');
+      expect(ownerOf(`two/${name}`)).toBe('m2');
+      expect(ownerOf('one/master')).toBe('m1');
+      expect(ownerOf(`one/${name}`)).toBe('m1');
+    });
+
+    it('is not what the player before asked for just then', () => {
+      plays('m1', 'one', 100);
+      log.noteRequest(file('one/master'), 102, false, 160);
+      log.noteRequest(file('one/1080p'), 19_900, false, 19_950);
+      log.noteRequest(file('two/master'), 20_000, false, 20_060);
+      log.noteGone('m1', 20_064);
+      plays('m2', 'two', 20_064);
+      expect(ownerOf('two/master')).toBe('m2');
+      expect(ownerOf('one/1080p')).toEqual(['m1']);
+    });
+  });
+
   describe('a stream whose own playlist is named like a quality', () => {
     const stream = (name: string) => `https://cdn.test/${name}/variant.m3u8`;
     /** When the page asks for the second one, when the answer is there, and when a player has it. */

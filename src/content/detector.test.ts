@@ -1115,7 +1115,7 @@ describe('players and their streams', () => {
     sent = [];
     changeRoute('/the-film-by-its-name');
     await settle();
-    expect(names(reported())).toEqual(['The film', 'master.m3u8']);
+    expect(names(reported())).toEqual(['720p.m3u8', 'The film', 'master.m3u8']);
     expect(gone()).toEqual([]);
   });
 
@@ -1137,6 +1137,32 @@ describe('players and their streams', () => {
     changeRoute('/the-film-in-another-place');
     await settle();
     expect(names(reported())).toContain('master.m3u8');
+  });
+
+  it('knows when a player came to the page that had begun to load before', async () => {
+    startDetector();
+    await settle();
+    addPlayer('0', 'Another video');
+    request('https://cdn.test/other/master.m3u8', performance.now());
+    await vi.advanceTimersByTimeAsync(20_000);
+    sent = [];
+    const video = document.createElement('video');
+    video.controls = true;
+    video.title = 'The film';
+    const asked = performance.now();
+    stream(video, '1');
+    await vi.advanceTimersByTimeAsync(5);
+    document.body.append(video);
+    request('https://cdn.test/film/master.m3u8', asked, 'fetch', asked + 60);
+    request('https://cdn.test/film/720p.m3u8', asked + 62, 'fetch', asked + 122);
+    // Only this event is heard: the element was not on the page when it began.
+    await vi.advanceTimersByTimeAsync(250);
+    video.dispatchEvent(new Event('loadedmetadata'));
+    await settle();
+    const film = reported().filter(({ url }) => url.startsWith('https://cdn.test/film/'));
+    const player = reported().find(({ title }) => title === 'The film')?.element;
+    expect(player).toBeTruthy();
+    expect(film.map(({ element }) => element)).toEqual([player, player]);
   });
 
   it('keeps a stream whose manifest took long, though the address changed meanwhile', async () => {
