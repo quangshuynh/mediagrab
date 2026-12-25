@@ -71,6 +71,18 @@ See [architecture.md](architecture.md#code-layout). In short:
   (`node scripts/check-source-chars.mjs --fix` rewrites them as escapes).
 - Conventional Commits (`feat(scope): …`, `fix(scope): …`).
 
+## Dependencies
+
+CI refuses known vulnerabilities: moderate ones in what ends up in the packages,
+severe ones in the build tools as well (`npm audit`). `overrides` in
+`package.json` puts a corrected version in place of one that another package
+still asks for. There is one entry:
+
+- `domutils` (since 2026-12-25): WXT reads the project's own HTML files with
+  `linkedom`, whose parsers ask for versions with known vulnerabilities. The
+  packages are the same byte for byte with and without the entry. It can go as
+  soon as `npm audit` finds nothing without it.
+
 ## Debugging
 
 - **Service worker:** `chrome://extensions` → MediaGrab → _Inspect views:
