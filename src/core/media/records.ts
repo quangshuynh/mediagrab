@@ -76,7 +76,8 @@ export function createRecord(classified: ClassifiedMedia, context: PageContext):
  *   latest known observation.
  * - A player starts, stops and goes on to the next video: its title, and the
  *   reason why it has no file of its own, follow the latest report.
- * - User state (hidden) and stream analysis results are preserved.
+ * - User state (hidden) and stream analysis results are preserved. Who hides a
+ *   player hides the video that it shows, not the ones that follow.
  */
 export function mergeRecord(
   existing: MediaRecord,
@@ -91,6 +92,7 @@ export function mergeRecord(
   const preferIncomingUrl =
     isPlayer || (RANGE_QUERY.test(existing.url) && !RANGE_QUERY.test(incoming.url));
   const url = preferIncomingUrl ? incoming.url : freshestUrl(existing.url, incoming.url);
+  const goesOn = isPlayer && incoming.playback != null && incoming.playback !== existing.playback;
 
   return {
     ...existing,
@@ -136,6 +138,7 @@ export function mergeRecord(
     preview: incoming.preview ?? existing.preview,
     // Once it is seen as part of the current route, it stays that.
     inherited: existing.inherited === true && incoming.inherited !== false,
+    hidden: existing.hidden && !goesOn,
   };
 }
 

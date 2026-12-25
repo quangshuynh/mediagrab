@@ -169,6 +169,19 @@ describe('mergeRecord', () => {
     expect(mergeRecord(hidden, classify('https://cdn.test/a.mp4'), 2000).hidden).toBe(true);
   });
 
+  it('shows a hidden player again once it goes on to another video', () => {
+    const player = (play: number) =>
+      classify('blob:https://site.test/1', {
+        domSource: 'video',
+        elementKey: 'm1',
+        play,
+        player: { started: true, encrypted: false, mediaSource: true, audio: false },
+      });
+    const hidden = { ...createRecord(player(1), { ...page, now: 1000 }), hidden: true };
+    expect(mergeRecord(hidden, player(1), 2000).hidden).toBe(true);
+    expect(mergeRecord(hidden, player(2), 2000).hidden).toBe(false);
+  });
+
   it('marks a record as an ad if any observation says so', () => {
     const merged = mergeRecord(base(), classify('https://cdn.test/a.mp4', { adHint: true }), 2000);
     expect(merged.likelyAd).toBe(true);
