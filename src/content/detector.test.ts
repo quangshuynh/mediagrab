@@ -538,6 +538,24 @@ describe('players and their streams', () => {
     expect(last('after')).toMatchObject({ play: 2, notFor: [] });
   });
 
+  it.each([
+    ['frame', '<iframe src="https://video.test/player" allow="autoplay; fullscreen"></iframe>'],
+    ['video', '<video src="https://cdn.test/lesson.mp4"></video>'],
+  ])('takes note when the page gives a %s another name', async (kind, player) => {
+    document.body.innerHTML = player;
+    document.body.firstElementChild?.setAttribute('title', 'Lesson 1');
+    startDetector();
+    await settle();
+    expect(reported().map(({ title }) => title)).toEqual(['Lesson 1']);
+    changeRoute(`/another-name-for-a-${kind}`);
+    await settle();
+    sent = [];
+    document.body.firstElementChild?.setAttribute('title', 'Lesson 2');
+    await settle();
+    // The player is still the one that was there before.
+    expect(reported()).toMatchObject([{ title: 'Lesson 2', inherited: true }]);
+  });
+
   it('counts the videos of a player that goes on to the next', async () => {
     startDetector();
     await settle();

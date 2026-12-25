@@ -244,20 +244,26 @@ test.describe('lessons that a video service plays in a frame', () => {
       .filter((record) => record.stream && !record.partOf)
       .map((record) => Number(/fixtureLesson(\d+)/.exec(record.url)?.[1]));
 
-  test('are kept when a new frame takes the place of the one before', async ({ mg }) => {
-    const page = await mg.openPage(`/players/course.html?framed=anew&after=700&run=anew`);
-    const tabId = await mg.tabId(page);
-    await mg.waitForRecords(tabId, (items) => lessonsIn(items).includes(1));
-    for (const number of [2, 3]) {
-      await page.click(`[data-lesson="${number}"]`);
-      await mg.waitForRecords(tabId, (items) => lessonsIn(items).includes(number));
-      // By then the page has told that the frame before has gone.
-      await page.waitForTimeout(2000);
-      const { records } = await mg.tabState(tabId);
-      expect(lessonsIn(records)).toEqual([number]);
-      expect(streamOf(records, lesson(number))?.title).toMatch(new RegExp(`^Lesson ${number}`));
-    }
-  });
+  for (const [name, framed] of [
+    ['when a new frame takes the place of the one before', 'anew'],
+    ['when the frame goes on and has its new name later than its address', 'stays'],
+  ] as const) {
+    test(`are kept with their names ${name}`, async ({ mg }) => {
+      const page = await mg.openPage(`/players/course.html?framed=${framed}&after=700&run=framed`);
+      const tabId = await mg.tabId(page);
+      await mg.waitForRecords(tabId, (items) => lessonsIn(items).includes(1));
+      await settled(mg, tabId);
+      for (const number of [2, 3]) {
+        await page.click(`[data-lesson="${number}"]`);
+        await mg.waitForRecords(tabId, (items) => lessonsIn(items).includes(number));
+        // By then the page has told what has become of the frame.
+        await page.waitForTimeout(2000);
+        const { records } = await mg.tabState(tabId);
+        expect(lessonsIn(records)).toEqual([number]);
+        expect(streamOf(records, lesson(number))?.title).toMatch(new RegExp(`^Lesson ${number}`));
+      }
+    });
+  }
 
   test('are earlier ones once the frame has gone on to the next', async ({ mg }) => {
     const page = await mg.openPage(`/players/course.html?framed=stays&run=one-frame`);

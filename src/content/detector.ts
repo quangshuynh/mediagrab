@@ -66,11 +66,13 @@ const OBSERVED_ATTRIBUTES = [
   'data-lazy-src',
   'data-original',
 ];
+/** These name a player. On anything else they are of no interest, and may change all the time. */
+const NAME_ATTRIBUTES = ['title', 'aria-label'];
 const MUTATION_OPTIONS: MutationObserverInit = {
   childList: true,
   subtree: true,
   attributes: true,
-  attributeFilter: OBSERVED_ATTRIBUTES,
+  attributeFilter: [...OBSERVED_ATTRIBUTES, ...NAME_ATTRIBUTES],
 };
 const MEDIA_EVENTS = ['loadstart', 'loadedmetadata', 'durationchange', 'progress', 'load'] as const;
 const RESOURCE_INITIATORS = new Set([
@@ -122,6 +124,10 @@ function limitOf({ player, source, url }: RawItem): number {
   const plays =
     player != null || ['video', 'audio', 'source'].includes(source) || PLAYLIST_PATTERN.test(url);
   return plays ? MAX_ITEMS_PER_PAGE : MAX_MINOR_ITEMS_PER_PAGE;
+}
+
+function isPlayer(element: Element): boolean {
+  return isMediaElement(element) || element.localName === 'iframe';
 }
 
 /** The top page's origin as the browser reports it to this frame (frames only). */
@@ -719,9 +725,14 @@ class Detector implements DetectorHandle {
   private observeMutations(): void {
     this.observer = new MutationObserver((mutations) => {
       const now = performance.now();
-      for (const { type, target, addedNodes, removedNodes } of mutations) {
+      let isNews = false;
+      for (const { type, target, attributeName, addedNodes, removedNodes } of mutations) {
+        const isName = attributeName != null && NAME_ATTRIBUTES.includes(attributeName);
+        if (isName && !isPlayer(target as Element)) continue;
+        isNews = true;
         if (type === 'attributes') {
-          this.changedAt.set(target as Element, now);
+          // It does not begin anew with another name.
+          if (!isName) this.changedAt.set(target as Element, now);
           this.addPending(target as Element, null);
           this.headChanged ||= mayNameMedia(target);
         } else {
@@ -733,7 +744,7 @@ class Detector implements DetectorHandle {
           this.headChanged ||= [...addedNodes, ...removedNodes].some(mayNameMedia);
         }
       }
-      this.scheduleMutationScan();
+      if (isNews) this.scheduleMutationScan();
     });
     this.observer.observe(document.documentElement, MUTATION_OPTIONS);
   }
