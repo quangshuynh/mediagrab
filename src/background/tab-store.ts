@@ -379,7 +379,10 @@ export class TabStore {
         delete tab.records[recordId(tabId, player)];
         delete tab.embedded?.[player];
       }
-      if (options.requestedUrl) this.noteRedirect(tab, options.requestedUrl, item.key);
+      if (options.requestedUrl) {
+        const keyOf = item.category === 'stream' ? playlistKey : canonicalKey;
+        this.noteRedirect(tab, keyOf(options.requestedUrl), item.key);
+      }
       const id = recordId(tabId, item.key);
       const existing = tab.records[id];
       const record = existing
@@ -578,8 +581,7 @@ export class TabStore {
   }
 
   /** Remembers where a request led. The oldest make room. */
-  private noteRedirect(tab: TabState, requestedUrl: string, finalKey: string): void {
-    const requestedKey = canonicalKey(requestedUrl);
+  private noteRedirect(tab: TabState, requestedKey: string, finalKey: string): void {
     if (requestedKey === finalKey) return;
     const redirects = (tab.redirects ??= {});
     delete redirects[finalKey];

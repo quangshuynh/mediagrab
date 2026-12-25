@@ -1,5 +1,6 @@
 import { isSensitiveParam } from '../security/url';
 import { hashString } from '../util/text';
+import { expiryOf } from './expiry';
 
 /**
  * Query parameters that never identify different media: analytics tags,
@@ -27,10 +28,52 @@ const IGNORED_PARAMS = new Set([
   'byterange',
 ]);
 
+/** In a path: a UUID, or a hash or another long mix of letters and digits. No two videos share it. */
+const IDENTIFIER = /[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}|(?=[a-z]*\d)(?=\d*[a-z])[a-z\d]{16,}/i;
+
+/**
+ * Parameters that sign an address or limit its life. They change with every
+ * answer of a server and never say which file is meant.
+ */
+const SIGNING_PARAM =
+  /^(?:signature|sig|hmac|policy|key-pair-id|exp|expires?|expiry|expiration|x-(?:amz|goog)-.*|hdn(?:ts|ea|tl)|__gda__)$/i;
+
+/** Folders that sign an address: "exp=1700000000~acl=%2F*~hmac=0a1b". */
+const SIGNED_FOLDER = /(?:^|~)(?:hmac|signature)=/i;
+
+/** Parameters that say from where, and signed by which key, a file is sent. */
+const DELIVERY_PARAM = /^(?:cdn|skid)$/i;
+
+/** The path says which file is meant: it ends with an extension or holds an identifier. */
+function namesFile(pathname: string): boolean {
+  return /\.[a-z\d]{2,5}$/i.test(pathname) || IDENTIFIER.test(pathname);
+}
+
+/** An address without its fragment and what never tells files apart, its parameters in order. */
+function normalize(url: string, keep: (name: string) => boolean = () => true): URL | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  const params = [...parsed.searchParams]
+    .filter(([name]) => {
+      const lowerName = name.toLowerCase();
+      return !IGNORED_PARAMS.has(lowerName) && !lowerName.startsWith('utm_') && keep(name);
+    })
+    .sort(([nameA, valueA], [nameB, valueB]) =>
+      nameA === nameB ? compare(valueA, valueB) : compare(nameA, nameB),
+    );
+  parsed.search = new URLSearchParams(params).toString();
+  parsed.hash = '';
+  return parsed;
+}
+
 /**
  * Deduplication key for a media URL. Equivalent URLs (different fragment,
- * parameter order, tracking parameters or byte ranges) share one key. The key
- * is only used for identity; downloads always use the original URL.
+ * parameter order, tracking parameters, byte ranges or signatures) share one
+ * key. The key is only used for identity; downloads always use the original URL.
  */
 export function canonicalKey(url: string): string {
   const value = url.trim();
@@ -40,28 +83,21 @@ export function canonicalKey(url: string): string {
     return `data:${mime}#${hashString(value)}`;
   }
   if (lower === 'blob:') return value;
-  try {
-    const parsed = new URL(value);
-    const params = [...parsed.searchParams.entries()]
-      .filter(([name]) => {
-        const lowerName = name.toLowerCase();
-        return !IGNORED_PARAMS.has(lowerName) && !lowerName.startsWith('utm_');
-      })
-      .sort(([nameA, valueA], [nameB, valueB]) =>
-        nameA === nameB ? compare(valueA, valueB) : compare(nameA, nameB),
-      );
-    const search = new URLSearchParams(params).toString();
-    return `${parsed.protocol}//${parsed.host}${parsed.pathname}${search ? `?${search}` : ''}`;
-  } catch {
-    return value;
+  let parsed = normalize(value);
+  if (parsed && namesFile(parsed.pathname)) {
+    parsed = normalize(value, (name) => !SIGNING_PARAM.test(name));
   }
+  return parsed ? `${parsed.protocol}//${parsed.host}${parsed.pathname}${parsed.search}` : value;
 }
 
-/** In a path: a UUID, or a hash or another long mix of letters and digits. No two videos share it. */
-const IDENTIFIER = /[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}|(?=[a-z]*\d)(?=\d*[a-z])[a-z\d]{16,}/i;
-
-/** Parameters that say from where, until when and signed by which key a file is sent. */
-const DELIVERY_PARAM = /^(?:cdn|skid|exp|expires?|expiry|expiration|x-(?:amz|goog)-.*)$/i;
+/** The path of a playlist's address without signed folders, when it holds an identifier. */
+export function playlistPath(url: string): string | null {
+  const key = canonicalKey(url);
+  if (!/^https?:/.test(key)) return null;
+  const folders = new URL(key).pathname.split('/');
+  const pathname = folders.filter((folder) => !SIGNED_FOLDER.test(folder)).join('/');
+  return IDENTIFIER.test(pathname) ? pathname : null;
+}
 
 /**
  * Key of a streaming playlist. Some services answer every request with other
@@ -71,21 +107,24 @@ const DELIVERY_PARAM = /^(?:cdn|skid|exp|expires?|expiry|expiration|x-(?:amz|goo
  */
 export function playlistKey(url: string): string {
   const key = canonicalKey(url);
-  if (!/^https?:/.test(key)) return key;
-  const { pathname, searchParams } = new URL(key);
-  if (!IDENTIFIER.test(pathname)) return key;
-  const params = [...searchParams].filter(
+  const pathname = playlistPath(key);
+  if (pathname == null) return key;
+  const params = [...new URL(key).searchParams].filter(
     ([name, value]) => !DELIVERY_PARAM.test(name) && !isSensitiveParam(name, value),
   );
   return `${pathname}?${new URLSearchParams(params).toString()}`;
 }
 
-/** The path of a playlist's address, when an identifier in it says which playlist it is. */
-export function playlistPath(url: string): string | null {
-  const key = canonicalKey(url);
-  if (!/^https?:/.test(key)) return null;
-  const { pathname } = new URL(key);
-  return IDENTIFIER.test(pathname) ? pathname : null;
+/**
+ * Of two addresses with the same key, the one to use. An address that was
+ * signed anew replaces the one before, unless it says that it ends sooner;
+ * otherwise the address seen first stays.
+ */
+export function freshestUrl(known: string, seen: string): string {
+  const [before, after] = [normalize(known), normalize(seen)];
+  if (known === seen || !before || !after || before.href === after.href) return known;
+  const [knownEnd, seenEnd] = [expiryOf(known), expiryOf(seen)];
+  return knownEnd != null && seenEnd != null && seenEnd < knownEnd ? known : seen;
 }
 
 /**

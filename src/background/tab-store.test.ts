@@ -883,3 +883,41 @@ describe('TabStore detectors', () => {
     expect(Object.keys(store.detectors(1))).toEqual(['frame-doc']);
   });
 });
+
+describe('TabStore streams with signed addresses', () => {
+  const lesson = (video: string, token: string, host = 'stream.video.test') =>
+    classified(`https://${host}/${video}.m3u8?token=${token}`, { method: 'network' });
+  const one = 'b7Kq02mZxW9sLessonOne';
+  const two = 'c3Rt81nYvU6pLessonTwo';
+
+  it('lists a stream once however often the page asks for it with a new token', () => {
+    const { store, clock } = createStore();
+    store.startPage(1, page(1));
+    for (const token of ['first', 'second', 'third']) {
+      clock.now += 1000;
+      store.ingest(1, [lesson(one, token)], 0, { fromNetwork: true });
+    }
+    // The latest address counts: the ones before stop working first.
+    expect(store.records(1).map((record) => record.url)).toEqual([
+      `https://stream.video.test/${one}.m3u8?token=third`,
+    ]);
+  });
+
+  it('keeps videos with different identifiers apart', () => {
+    const { store } = createStore();
+    store.startPage(1, page(1));
+    store.ingest(1, [lesson(one, 'a'), lesson(two, 'a')], 0);
+    expect(store.records(1)).toHaveLength(2);
+  });
+
+  it('keeps the address that works longer, whichever is seen last', () => {
+    const { store } = createStore();
+    store.startPage(1, page(1));
+    const signed = (expires: number) =>
+      classified(`https://cdn.test/video/lesson.mp4?expires=${expires}&signature=s${expires}`);
+    store.ingest(1, [signed(1_800_000_000), signed(1_700_000_000)], 0);
+    expect(store.records(1).map((record) => record.url)).toEqual([
+      'https://cdn.test/video/lesson.mp4?expires=1800000000&signature=s1800000000',
+    ]);
+  });
+});

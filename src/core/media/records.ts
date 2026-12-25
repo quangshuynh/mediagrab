@@ -1,4 +1,5 @@
 import { hashString } from '../util/text';
+import { freshestUrl } from './canonical';
 import { unsupported, type ClassifiedMedia } from './classify';
 import { extensionOfFilename, lookupExtension } from './formats';
 import type { MediaRecord, PlayerDetails, QualityVariant } from './types';
@@ -86,7 +87,7 @@ export function mergeRecord(
 
   return {
     ...existing,
-    url: preferIncomingUrl ? incoming.url : existing.url,
+    url: preferIncomingUrl ? incoming.url : freshestUrl(existing.url, incoming.url),
     category: takeFormat ? incoming.category : existing.category,
     mime: takeFormat ? (incoming.mime ?? existing.mime) : (existing.mime ?? incoming.mime),
     container: takeFormat

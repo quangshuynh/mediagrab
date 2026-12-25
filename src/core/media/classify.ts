@@ -2,7 +2,7 @@ import { classifyScheme } from '../security/url';
 import { cleanText, hashString } from '../util/text';
 import { isAdHost } from './ads';
 import type { CandidateVariant, MediaCandidate } from './candidate';
-import { canonicalKey } from './canonical';
+import { canonicalKey, playlistKey } from './canonical';
 import {
   extensionForMime,
   extensionFromUrl,
@@ -406,6 +406,7 @@ function classifyHttp(candidate: MediaCandidate): ClassificationResult {
 
   return {
     ...base,
+    key: category === 'stream' ? playlistKey(url) : base.key,
     category,
     mime,
     container,

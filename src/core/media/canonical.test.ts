@@ -32,6 +32,21 @@ describe('canonicalKey', () => {
     );
   });
 
+  it('drops what signs an address or limits its life, which changes with every answer', () => {
+    const signed = (query: string) => `https://cdn.test/course/lesson.mp4?id=4&${query}`;
+    expect(
+      canonicalKey(signed('Expires=1700000000&Signature=ab~&Key-Pair-Id=K1&Policy=e30_')),
+    ).toBe('https://cdn.test/course/lesson.mp4?id=4');
+    expect(
+      canonicalKey(signed('X-Amz-Date=20260101T000000Z&X-Amz-Expires=300&X-Amz-Signature=ab')),
+    ).toBe(canonicalKey(signed('hdnts=exp=1700000000~acl=/*~hmac=0a')));
+  });
+
+  it('keeps a signature where nothing else says which file is meant', () => {
+    const download = (signature: string) => `https://site.test/download?signature=${signature}`;
+    expect(canonicalKey(download('a'))).not.toBe(canonicalKey(download('b')));
+  });
+
   it('keeps path case, which is significant on most servers', () => {
     expect(canonicalKey('https://x.test/A.png')).not.toBe(canonicalKey('https://x.test/a.png'));
   });
@@ -69,6 +84,12 @@ describe('playlistKey', () => {
     expect(playlistKey(plain('a.test', 'x'))).toBe(canonicalKey(plain('a.test', 'x')));
     expect(playlistKey(plain('a.test', 'x'))).not.toBe(playlistKey(plain('b.test', 'x')));
     expect(playlistKey(plain('a.test', 'x'))).not.toBe(playlistKey(plain('a.test', 'y')));
+  });
+
+  it('looks past a signature that is a folder of the path', () => {
+    const signed = (exp: number, hmac: string) =>
+      `https://vod.test/exp=${exp}~acl=%2F${id}%2F*~hmac=${hmac}/${id}/playlist.m3u8?omit=av1`;
+    expect(playlistKey(signed(17, 'aa'))).toBe(playlistKey(signed(18, 'bb')));
   });
 
   it('does not take long words for an identifier', () => {
