@@ -31,7 +31,7 @@ import { DetectionService, type StoppedDetectors } from './detection';
 import { DownloadManager } from './downloads';
 import { DetectorRegistration, injectDetector } from './injection';
 import { PortHub } from './ports';
-import { buildJobs, buildLibrary, buildTabState } from './requests';
+import { buildLibrary, buildTabState, latestAddress, startDownloads } from './requests';
 import { StreamCoordinator } from './streams';
 import { TabStore } from './tab-store';
 
@@ -71,6 +71,7 @@ export function setupBackground(): void {
     recordInventory: putInventoryItem,
     notifyComplete,
     privateWindowOpen: async () => (await ext.windows.getAll()).some((window) => window.incognito),
+    latestAddress: (job) => latestAddress(job, store),
   });
   const access = new GrantedAccess();
   const registration = new DetectorRegistration(() => settings);
@@ -177,17 +178,16 @@ export function setupBackground(): void {
       case 'media/set-hidden':
         store.setHidden(request.tabId, request.mediaIds, request.hidden);
         return { ok: true };
-      case 'download/start': {
-        const result = buildJobs(request.items, request.saveAs, {
+      case 'download/start':
+        return startDownloads(request.items, request.saveAs, {
           store,
           settings,
-          now: Date.now(),
+          now: Date.now,
           newId: () => crypto.randomUUID(),
           language: navigator.language,
+          read: (tabId, mediaId) => analyzer.analyze(tabId, mediaId),
+          enqueue: (jobs) => downloads.enqueue(jobs),
         });
-        downloads.enqueue(result.jobs);
-        return result;
-      }
       case 'download/action':
         await downloads.action(request.jobId, request.action);
         return { ok: true };

@@ -383,7 +383,23 @@ export function sortVideoRenditions(renditions: StreamRendition[]): StreamRendit
   );
 }
 
+/**
+ * Gives the tracks of a playlist ids from what it says of each. A service may
+ * sign their addresses anew for every answer, and what the user chose has to
+ * outlast that. Tracks that are described alike are told apart by their order.
+ */
+function trackIds(): (...description: Array<string | number | null>) => string {
+  const seen = new Map<string, number>();
+  return (...description) => {
+    const text = JSON.stringify(description);
+    const count = (seen.get(text) ?? 0) + 1;
+    seen.set(text, count);
+    return hashString(`${text}#${count}`);
+  };
+}
+
 export function analyzeHls(playlist: HlsPlaylist): StreamAnalysis {
+  const idOf = trackIds();
   if (playlist.kind === 'media') {
     const encryptedSegment = playlist.segments.find((segment) => segment.key != null);
     return {
@@ -394,7 +410,7 @@ export function analyzeHls(playlist: HlsPlaylist): StreamAnalysis {
       duration: playlist.totalDuration,
       video: [
         baseRendition({
-          id: hashString(playlist.url),
+          id: idOf('single'),
           type: 'video',
           uri: playlist.url,
           label: 'Single stream',
@@ -423,7 +439,15 @@ export function analyzeHls(playlist: HlsPlaylist): StreamAnalysis {
       !separateAudio &&
       (group != null || variant.codecs == null || AUDIO_CODEC.test(variant.codecs));
     return baseRendition({
-      id: hashString(variant.uri),
+      id: idOf(
+        'video',
+        variant.width,
+        variant.height,
+        variant.bandwidth,
+        variant.frameRate,
+        variant.codecs,
+        variant.audioGroup,
+      ),
       type: 'video',
       uri: variant.uri,
       width: variant.width,
@@ -437,11 +461,10 @@ export function analyzeHls(playlist: HlsPlaylist): StreamAnalysis {
 
   const seen = new Set<string>();
   const toRendition = (rendition: HlsRendition, type: 'audio' | 'subtitle') => {
-    const uri = rendition.uri ?? '';
     return baseRendition({
-      id: hashString(uri),
+      id: idOf(type, rendition.groupId, rendition.name, rendition.language, rendition.channels),
       type,
-      uri,
+      uri: rendition.uri ?? '',
       label: [rendition.name, rendition.language].filter(Boolean).join(' · ') || type,
       language: rendition.language,
       isDefault: rendition.isDefault,

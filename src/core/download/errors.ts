@@ -50,15 +50,23 @@ const RETRYABLE = new Set([
   'CRASH',
 ]);
 
+/** How servers answer when an address is not, or no longer, valid. */
+const REFUSALS = new Set(['SERVER_FORBIDDEN', 'SERVER_UNAUTHORIZED', 'SERVER_BAD_CONTENT']);
+
 export interface InterruptDescription {
   message: string;
   retryable: boolean;
   cancelled: boolean;
 }
 
-export function describeInterruptReason(reason: string): InterruptDescription {
+/** `expired`: the file's address has said itself that it works no longer. */
+export function describeInterruptReason(reason: string, expired = false): InterruptDescription {
+  const refused = REFUSALS.has(reason);
   return {
-    message: MESSAGES[reason] ?? `The download failed (${reason}).`,
+    message:
+      refused && expired
+        ? 'The address of this file has expired. Reload the page, then retry the download.'
+        : (MESSAGES[reason] ?? `The download failed (${reason}).`),
     retryable: RETRYABLE.has(reason),
     cancelled: reason === 'USER_CANCELED',
   };

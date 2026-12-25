@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { createJob, transition } from '../core/download/state';
 import type { StreamJobInfo } from '../core/download/types';
-import { jobPercent, JobStatus } from './media';
+import { describeStart, jobPercent, JobStatus } from './media';
 
 const queued = createJob({
   id: 'job-1',
@@ -55,6 +55,9 @@ describe('progress of a stream', () => {
       videoUri: 'v',
       audioUri: 'a',
       subtitleUri: null,
+      videoId: 'v',
+      audioId: 'a',
+      subtitleId: null,
       segmentsDone: 0,
       segmentsTotal: 2,
       phase: 'fetching' as const,
@@ -94,5 +97,23 @@ describe('progress of a stream', () => {
     );
     expect(jobPercent(job)).toBeNull();
     expect(renderToStaticMarkup(<JobStatus job={job} />)).toContain('Saving file');
+  });
+});
+
+describe('describeStart', () => {
+  const failed = (...messages: string[]) =>
+    messages.map((message, index) => ({ mediaId: `item-${index}`, message }));
+
+  it('counts what was added', () => {
+    expect(describeStart({ jobs: [queued], errors: [] })).toBe('Added 1 download to the queue.');
+  });
+
+  it('says why the rest could not be downloaded', () => {
+    expect(
+      describeStart({ jobs: [queued, queued], errors: failed('No access.', 'No access.') }),
+    ).toBe('Added 2 downloads to the queue. 2 could not be downloaded. No access.');
+    expect(describeStart({ jobs: [], errors: failed('No access.', 'It is live.') }, 1)).toBe(
+      'Added 0 downloads to the queue. 3 could not be downloaded. The first problem: No access.',
+    );
   });
 });

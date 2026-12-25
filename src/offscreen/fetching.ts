@@ -11,8 +11,7 @@ function httpError(status: number, what: string, url: string): StreamError {
   const retryable = status >= 500 || status === 408 || status === 429;
   let hint = '';
   if (!retryable && isExpired(url, Date.now())) {
-    hint =
-      ' The address has expired: reload the page, then start the download from the list again.';
+    hint = ' The address has expired. Reload the page, then retry the download.';
   } else if (status === 401 || status === 403) {
     hint = ' The server refused access; the stream may require signing in or may be restricted.';
   }

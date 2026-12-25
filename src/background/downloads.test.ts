@@ -15,6 +15,7 @@ function createManager(overrides: Partial<DownloadDependencies> = {}) {
     recordInventory: () => Promise.resolve(),
     notifyComplete: () => Promise.resolve(),
     privateWindowOpen: () => Promise.resolve(true),
+    latestAddress: (job) => job.url,
     ...overrides,
   });
 }
@@ -205,6 +206,19 @@ const states = (manager: DownloadManager) =>
 
 describe('DownloadManager queue', () => {
   beforeEach(() => fakeBrowser.reset());
+
+  it('uses the address under which a page shows the file now', async () => {
+    const browser = fakeDownloads();
+    const manager = createManager({
+      latestAddress: (job) => `${job.url}?signed=again`,
+    });
+    const [job] = numbered(1);
+    if (!job) throw new Error('one job');
+    manager.enqueue([job]);
+    await settle();
+    expect(browser.waiting.map((file) => file.url)).toEqual([`${job.url}?signed=again`]);
+    expect(manager.list()[0]?.url).toBe(`${job.url}?signed=again`);
+  });
 
   it('starts other downloads while one waits for a slow server', async () => {
     const browser = fakeDownloads();
@@ -489,6 +503,7 @@ describe('DownloadManager stream files', () => {
       recordInventory: () => Promise.resolve(),
       notifyComplete: () => Promise.resolve(),
       privateWindowOpen: () => Promise.resolve(true),
+      latestAddress: (job) => job.url,
       ...overrides,
     });
     const [job] = numbered(1, { kind: 'stream', maxAttempts: 3 });
@@ -499,6 +514,9 @@ describe('DownloadManager stream files', () => {
       videoUri: 'v',
       audioUri: 'a',
       subtitleUri: null,
+      videoId: 'v',
+      audioId: 'a',
+      subtitleId: null,
       segmentsDone: 0,
       segmentsTotal: 0,
       phase: 'planning',
@@ -529,6 +547,18 @@ describe('DownloadManager stream files', () => {
       },
     ],
   };
+
+  it('asks for the stream under the address that its page shows now', async () => {
+    const latest = 'https://video.test/lesson.m3u8?token=new';
+    const { streams } = streamManager({ latestAddress: () => latest });
+    await settle();
+    expect(streams.start).toHaveBeenCalledWith(
+      expect.objectContaining({
+        url: latest,
+        stream: expect.objectContaining({ manifestUrl: latest }) as unknown,
+      }),
+    );
+  });
 
   it('completes when every file of the stream is saved', async () => {
     const browser = fakeDownloads();

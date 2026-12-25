@@ -410,6 +410,16 @@ export async function startDownloads(
   });
 }
 
+/** What became of a request for several downloads; `skipped` items were not asked for at all. */
+export function describeStart({ jobs, errors }: DownloadStartResponse, skipped = 0): string {
+  const added = `Added ${jobs.length} ${jobs.length === 1 ? 'download' : 'downloads'} to the queue.`;
+  const failed = errors.length + skipped;
+  if (failed === 0) return added;
+  const [reason, ...others] = new Set(errors.map((error) => error.message));
+  const why = !reason ? '' : others.length > 0 ? ` The first problem: ${reason}` : ` ${reason}`;
+  return `${added} ${failed} could not be downloaded.${why}`;
+}
+
 /** The address to copy: the media file, or for a player the video's public page. */
 export function copyableUrl(record: MediaRecord): string | null {
   if (record.player) {

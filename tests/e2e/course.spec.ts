@@ -1,4 +1,5 @@
 import type { Page } from '@playwright/test';
+import type { DownloadJob } from '../../src/core/download/types';
 import { type MediaRecord } from '../../src/core/media/types';
 import type { LibraryEntry } from '../../src/core/api';
 import { CDN, expect, type ExtensionSession, SITE, test, until } from './harness';
@@ -311,6 +312,75 @@ test.describe('lessons that were open before', () => {
       .toEqual(['Lesson 1: Welcome']);
     await mg.updateSettings({ privacy: { keepEarlierMedia: false } });
     await expect.poll(listed).toEqual([]);
+  });
+});
+
+test.describe('saving lessons', () => {
+  const names = (jobs: DownloadJob[]) =>
+    jobs.map((job) => job.filename.split('/').at(-1)?.replace(/ \[.*/, '')).sort();
+  const completed = (count: number) => (jobs: DownloadJob[]) =>
+    jobs.filter((job) => job.state === 'completed').length === count;
+
+  test('works for several at once, also for those nobody has looked at', async ({ mg }) => {
+    const run = newRun('several');
+    const page = await mg.openPage(`/players/course.html?run=${run}`);
+    const tabId = await mg.tabId(page);
+    await settled(mg, tabId);
+    for (const number of [2, 3]) {
+      await page.click(`[data-lesson="${number}"]`);
+      await page.waitForFunction((n) => document.title.startsWith(`Lesson ${n}`), number);
+      await settled(mg, tabId);
+    }
+    const manager = await mg.extensionPage('manager.html#library');
+    await expect(manager.getByRole('checkbox', { name: /^Select Lesson/ })).toHaveCount(3);
+    for (const box of await manager.getByRole('checkbox', { name: /^Select Lesson/ }).all()) {
+      await box.check();
+    }
+    await manager.getByRole('button', { name: 'Download selected' }).click();
+    await expect(manager.getByText('Added 3 downloads to the queue.')).toBeVisible();
+    const jobs = await mg.waitForJobs(completed(3));
+    expect(names(jobs).map((name) => name?.slice(0, 8))).toEqual([
+      'Lesson 1',
+      'Lesson 2',
+      'Lesson 3',
+    ]);
+    const streams = (await askedByMediaGrab(run)).filter((request) => request.kind === 'stream');
+    expect(streams).toHaveLength(3);
+  });
+
+  test('asks for the qualities anew when their addresses have run out', async ({ mg }) => {
+    const run = newRun('renewed');
+    const page = await mg.openPage(`/players/course.html?parts=2&run=${run}`);
+    const tabId = await mg.tabId(page);
+    const records = await settled(mg, tabId);
+    const popup = await mg.popupFor(page);
+    const quality = popup.getByRole('combobox', { name: 'Video quality' });
+    await quality.selectOption({ index: 1 });
+    const chosen = await quality.locator('option:checked').textContent();
+    await page.waitForTimeout(3100);
+    await popup.getByRole('button', { name: 'Download', exact: true }).click();
+    const [job] = await mg.waitForJobs(completed(1));
+    expect(chosen).toContain(job?.media?.quality ?? 'a quality');
+    const kinds = (await askedByMediaGrab(run)).map((request) => [request.kind, request.status]);
+    expect(kinds.filter(([kind]) => kind === 'stream')).toHaveLength(2);
+    // Addresses that have run out are not even tried.
+    expect(kinds.filter(([, status]) => status !== 200)).toEqual([]);
+    expect(streamOf(records, lesson(1))).toBeDefined();
+  });
+
+  test('works after all once the page has been loaded again', async ({ mg }) => {
+    const page = await mg.openPage('/players/course.html?ttl=8&run=again');
+    const tabId = await mg.tabId(page);
+    const popup = await mg.popupFor(page);
+    await expect(popup.getByRole('combobox', { name: 'Video quality' })).toBeVisible();
+    await page.waitForTimeout(9100);
+    await popup.getByRole('button', { name: 'Download', exact: true }).click();
+    const [failed] = await mg.waitForJobs((jobs) => jobs.some((job) => job.state === 'failed'));
+    expect(failed?.error).toContain('The address has expired. Reload the page');
+    await page.reload();
+    await settled(mg, tabId);
+    await mg.send({ type: 'download/action', jobId: failed?.id, action: 'retry' });
+    await mg.waitForJobs(completed(1));
   });
 });
 

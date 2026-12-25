@@ -91,6 +91,9 @@ export class StreamCoordinator {
         videoUri: job.stream.videoUri,
         audioUri: job.stream.audioUri,
         subtitleUri: job.stream.subtitleUri,
+        videoId: job.stream.videoId,
+        audioId: job.stream.audioId,
+        subtitleId: job.stream.subtitleId,
         bitrate: null,
       });
       if (!response?.ok) throw new Error(response?.error ?? 'The stream assembler did not start.');

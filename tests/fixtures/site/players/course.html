@@ -11,6 +11,7 @@
   //   lesson=N         the lesson that is open
   //   delivery=ORIGIN  the video service (default: the fixture "CDN")
   //   ttl=S            how long an address is valid
+  //   parts=S          how long the addresses of the qualities are valid, when less than that
   //   restricted       the service answers only the pages of its own site
   //   again=N          the player asks for the stream N more times, as after a pause or an error
   //   preview          a silent clip that repeats is shown next to the lesson
@@ -29,6 +30,7 @@
   function signedAddress(asset) {
     const claims = {
       exp: Math.floor(Date.now() / 1000) + number('ttl', 3600),
+      parts: number('parts', 0),
       page: options.has('restricted'),
       run: options.get('run') ?? '',
       issued: performance.now(),

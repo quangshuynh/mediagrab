@@ -109,9 +109,11 @@ function withCounter(path: string, counter: number): string {
     : `${directory}${file} (${counter})`;
 }
 
-/** Makes paths unique within a batch (case-insensitively, like Windows and macOS). */
-export function uniquePaths(paths: string[]): string[] {
-  const used = new Set<string>();
+/**
+ * Makes paths unique within a batch (case-insensitively, like Windows and
+ * macOS). `used` holds those of the batch's earlier parts, and gets these too.
+ */
+export function uniquePaths(paths: string[], used = new Set<string>()): string[] {
   return paths.map((path) => {
     let candidate = path;
     let counter = 1;

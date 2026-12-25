@@ -40,6 +40,7 @@ import { request, useCopy } from '../ui/hooks';
 import {
   canPreview,
   copyableUrl,
+  describeStart,
   DetailsView,
   JobStatus,
   latestJobsByMedia,
@@ -178,15 +179,23 @@ export function LibraryView({
       setMessage({ tone: 'danger', text: 'None of the selected items can be downloaded.' });
       return;
     }
+    const unread = downloadable.filter(
+      ({ stream }) => stream && stream.state !== 'ready' && stream.state !== 'unsupported',
+    ).length;
+    if (unread > 0) {
+      setMessage({
+        tone: 'info',
+        text: `Reading ${unread === 1 ? 'the stream' : `${unread} streams`} before downloading…`,
+      });
+    }
     try {
       const response = await startDownloads(
         downloadable.map((record) => ({ record, stream: options.stream })),
         options.saveAs ?? settings.downloads.saveAs,
       );
-      const skipped = items.length - downloadable.length + response.errors.length;
       setMessage({
         tone: response.errors.length > 0 ? 'danger' : 'info',
-        text: `Added ${response.jobs.length} ${response.jobs.length === 1 ? 'download' : 'downloads'} to the queue${skipped > 0 ? `; ${skipped} could not be downloaded` : ''}.`,
+        text: describeStart(response, items.length - downloadable.length),
       });
       setSelected(new Set());
     } catch (error) {

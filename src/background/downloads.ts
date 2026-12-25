@@ -9,6 +9,7 @@ import { jobsToStart } from '../core/download/queue';
 import { isActive, isTerminal, transition } from '../core/download/state';
 import type { DownloadEvent, DownloadJob, StreamJobOutput } from '../core/download/types';
 import type { InventoryItem } from '../core/inventory/types';
+import { isExpired } from '../core/media/expiry';
 import type { DownloadAction } from '../core/messages';
 import type { OffscreenEvent } from '../core/offscreen-protocol';
 import type { Settings } from '../core/settings/settings';
@@ -41,6 +42,8 @@ export interface DownloadDependencies {
   recordInventory: (item: InventoryItem) => Promise<void>;
   notifyComplete: (job: DownloadJob) => Promise<void>;
   privateWindowOpen: () => Promise<boolean>;
+  /** The address under which a page has shown the job's media last. */
+  latestAddress: (job: DownloadJob) => string;
 }
 
 type StreamOutputs = Extract<OffscreenEvent, { type: 'stream/ready' }>['outputs'];
@@ -245,7 +248,8 @@ export class DownloadManager {
       let reason = delta.error?.current;
       if (!reason)
         [{ error: reason } = { error: undefined }] = await ext.downloads.search({ id: delta.id });
-      const description = describeInterruptReason(reason ?? 'FAILED');
+      const expired = isExpired(job.url, this.deps.now());
+      const description = describeInterruptReason(reason ?? 'FAILED', expired);
       this.apply(
         jobId,
         description.cancelled
@@ -307,8 +311,9 @@ export class DownloadManager {
   }
 
   private async startJob(jobId: string): Promise<void> {
-    const job = this.apply(jobId, { type: 'start' });
-    if (job?.state !== 'starting') return;
+    const starting = this.apply(jobId, { type: 'start' });
+    if (starting?.state !== 'starting') return;
+    const job = this.renewAddress(starting);
     const start = Symbol(jobId);
     this.starts.set(jobId, start);
     if (job.kind === 'direct') {
@@ -323,6 +328,14 @@ export class DownloadManager {
       event = { type: 'fail', error: lastErrorMessage(error), retryable: false };
     }
     if (this.isCurrent(jobId, start)) this.apply(jobId, event);
+  }
+
+  private renewAddress(job: DownloadJob): DownloadJob {
+    const url = this.deps.latestAddress(job);
+    if (url === job.url) return job;
+    const stream = job.stream && { ...job.stream, manifestUrl: url };
+    this.patch(job.id, { url, stream });
+    return { ...job, url, stream };
   }
 
   /** Whether a job still works on a start. The user may have cancelled it, or it began anew. */

@@ -2,9 +2,13 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { fakeBrowser } from 'wxt/testing/fake-browser';
 import { emptyCandidate, type MediaCandidate } from '../core/media/candidate';
 import { classifyCandidate } from '../core/media/classify';
+import type { DownloadJob } from '../core/download/types';
+import type { StreamAnalysis } from '../core/media/types';
 import { DEFAULT_SETTINGS } from '../core/settings/settings';
+import { applyStreamAnalysis, applyStreamFailure } from '../core/streaming/apply';
+import { analyzeHls, parseHlsPlaylist } from '../core/streaming/hls';
 import { ext } from '../platform/browser';
-import { buildLibrary, buildTabState } from './requests';
+import { buildLibrary, buildTabState, latestAddress, startDownloads } from './requests';
 import { MemoryPersistence, TabStore, type PageStart } from './tab-store';
 
 const NOW = 1_750_000_000_000;
@@ -101,5 +105,134 @@ describe('buildTabState', () => {
     expect(await stateOf(tab)).toMatchObject({ incognito: false, elsewhere: null });
     store.setHidden(hidden, ids, false);
     expect(await stateOf(tab)).toMatchObject({ elsewhere: 'site' });
+  });
+});
+
+describe('startDownloads', () => {
+  const PAGE = 'https://school.test/lesson';
+  const STREAM = 'https://video.test/lesson.m3u8';
+  const analysis: StreamAnalysis = {
+    ...analyzeHls(
+      parseHlsPlaylist(
+        '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=9000,RESOLUTION=1280x720\nhigh.m3u8\n' +
+          '#EXT-X-STREAM-INF:BANDWIDTH=2000,RESOLUTION=640x360\nlow.m3u8',
+        STREAM,
+      ),
+    ),
+    duration: 60,
+  };
+  let queued: DownloadJob[];
+  let started: string[];
+  let read: (tabId: number, mediaId: string) => Promise<unknown>;
+
+  beforeEach(() => {
+    queued = [];
+    started = [];
+    read = (tabId, mediaId) => {
+      started.push(mediaId);
+      store.updateRecord(tabId, mediaId, (record) => applyStreamAnalysis(record, analysis));
+      return Promise.resolve();
+    };
+  });
+
+  const start = (tabId: number, files: string[], choice: { videoId?: string } = {}) =>
+    startDownloads(
+      files.map((file) => ({
+        tabId,
+        mediaId: store.records(tabId).find((record) => record.url.endsWith(file))?.id ?? file,
+        variantUrl: null,
+        stream: choice.videoId
+          ? { videoId: choice.videoId, audioId: null, subtitleId: null }
+          : null,
+      })),
+      false,
+      {
+        store,
+        settings: DEFAULT_SETTINGS,
+        now: () => NOW,
+        newId: () => crypto.randomUUID(),
+        language: 'en',
+        read: (...stream) => read(...stream),
+        enqueue: (jobs) => queued.push(...jobs),
+      },
+    );
+
+  it('reads a stream that nobody has looked at yet, and then downloads it', async () => {
+    const tab = await show(PAGE, [STREAM]);
+    const { jobs, errors } = await start(tab, [STREAM]);
+    expect(errors).toEqual([]);
+    expect(jobs).toMatchObject([
+      { kind: 'stream', stream: { videoUri: 'https://video.test/high.m3u8' } },
+    ]);
+    expect(queued).toEqual(jobs);
+    // What is known is not asked for again.
+    await start(tab, [STREAM], { videoId: analysis.video[1]?.id ?? '' });
+    expect(started).toHaveLength(1);
+    expect(queued[1]?.stream?.videoUri).toBe('https://video.test/low.m3u8');
+  });
+
+  it('lets nothing wait for a stream that takes long to read', async () => {
+    const tab = await show(PAGE, [
+      STREAM,
+      'https://video.test/slow.m3u8',
+      'https://cdn.test/a.mp4',
+    ]);
+    let answer: () => void = () => undefined;
+    const { read: quick } = { read };
+    read = (tabId, mediaId) =>
+      store.find(tabId, mediaId)?.url.includes('slow')
+        ? new Promise<void>((done) => (answer = done)).then(() => quick(tabId, mediaId))
+        : quick(tabId, mediaId);
+    const all = start(tab, ['slow.m3u8', 'lesson.m3u8', 'a.mp4']);
+    await new Promise((done) => setTimeout(done, 0));
+    expect(queued.map((job) => job.url)).toEqual(['https://cdn.test/a.mp4', STREAM]);
+    answer();
+    expect((await all).jobs).toHaveLength(3);
+  });
+
+  it('says why a stream could not be read', async () => {
+    const tab = await show(PAGE, [STREAM]);
+    read = (tabId, mediaId) => {
+      const failure = {
+        reason: 'refused' as const,
+        status: 403,
+        origin: 'https://video.test',
+        access: true,
+        at: NOW,
+      };
+      store.updateRecord(tabId, mediaId, (record) => applyStreamFailure(record, failure, ''));
+      return Promise.resolve();
+    };
+    const { jobs, errors } = await start(tab, [STREAM]);
+    expect(jobs).toEqual([]);
+    expect(errors[0]?.message).toContain('video.test refused the request (HTTP 403)');
+  });
+
+  it('gives files of one name different ones, also when some start later', async () => {
+    const tab = await show(PAGE, ['https://a.test/clip.mp4', 'https://b.test/clip.mp4', STREAM]);
+    store
+      .records(tab)
+      .forEach(({ id }) =>
+        store.updateRecord(tab, id, (record) => ({ ...record, title: 'Welcome' })),
+      );
+    const { jobs } = await start(tab, ['a.test/clip.mp4', 'b.test/clip.mp4', STREAM]);
+    expect(new Set(jobs.map((job) => job.filename)).size).toBe(3);
+  });
+
+  it('knows the address that a page has shown the media under since', async () => {
+    const signed = (expires: number, file = 'one.mp4') =>
+      `https://cdn.test/${file}?expires=${expires}&signature=x${expires}`;
+    const tab = await show(PAGE, [signed(1_760_000_000), signed(1_760_000_000, 'two.mp4')]);
+    const { jobs } = await start(tab, ['x1760000000']);
+    const [job] = jobs;
+    if (!job) throw new Error('expected a job');
+    expect(latestAddress(job, store)).toBe(signed(1_760_000_000));
+    await show(PAGE, [signed(1_770_000_000)], { tab });
+    expect(latestAddress(job, store)).toBe(signed(1_770_000_000));
+    // Another size of a picture is a file of its own.
+    const other = { ...job, url: 'https://cdn.test/one-small.mp4' };
+    expect(latestAddress(other, store)).toBe(other.url);
+    store.removeTab(tab);
+    expect(latestAddress(job, store)).toBe(job.url);
   });
 });

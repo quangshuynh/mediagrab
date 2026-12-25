@@ -324,7 +324,7 @@ export function analyzeDash(manifest: DashManifest): StreamAnalysis {
     for (const representation of set.representations) {
       const locator = `0/${setIndex}/${representation.id}`;
       const rendition: StreamRendition = {
-        id: hashString(`${manifest.url}#${locator}`),
+        id: hashString(locator),
         type: 'video',
         label: '',
         uri: locator,

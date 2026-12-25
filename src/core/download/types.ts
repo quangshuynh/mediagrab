@@ -45,6 +45,10 @@ export interface StreamJobInfo {
   videoUri: string | null;
   audioUri: string | null;
   subtitleUri: string | null;
+  /** Ids of the chosen tracks, by which they are found when their addresses have changed. */
+  videoId: string | null;
+  audioId: string | null;
+  subtitleId: string | null;
   segmentsDone: number;
   segmentsTotal: number;
   phase: 'planning' | 'fetching' | 'converting' | 'saving' | 'done';

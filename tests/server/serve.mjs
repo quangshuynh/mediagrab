@@ -123,9 +123,10 @@ function decodeClaims(text) {
  *   /signed/<ticket>/rendition.m3u8?cdn=&expires=&skid=&signature=
  *   /signed/<ticket>/<segment>?skid=&signature=
  *
- * A token's claims are written by the page: `exp` (seconds since 1970), `page`, for a service that
- * answers only requests of its own site's pages, which it knows by their Referer header, and
- * `run`, by which a test finds its own requests in the log. What the service refuses gets status
+ * A token's claims are written by the page: `exp` (seconds since 1970), `parts`, for a service
+ * whose rendition addresses work only that many seconds, `page`, for a service that answers only
+ * requests of its own site's pages, which it knows by their Referer header, and `run`, by which a
+ * test finds its own requests in the log. What the service refuses gets status
  * 403, whatever the reason, as with real services.
  */
 function createSignedDelivery() {
@@ -140,16 +141,19 @@ function createSignedDelivery() {
     const host = request.headers.host ?? '';
     const region = answers % 2 === 0 ? 'east' : 'west';
     const deliveredBy = host.replace(/^stream\./, `manifest-${region}.`);
+    const exp = claims.parts
+      ? Math.min(claims.exp, Math.floor(Date.now() / 1000) + claims.parts)
+      : claims.exp;
     const ticket = encodeClaims({
       playlist,
-      exp: claims.exp,
+      exp,
       page: claims.page === true,
       run: claims.run,
       answer: answers,
     });
     const query = new URLSearchParams({
       cdn: region,
-      expires: String(claims.exp),
+      expires: String(exp),
       skid: 'default',
       signature: hash(`${ticket}:${playlist}`),
     });
