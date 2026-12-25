@@ -937,6 +937,53 @@ describe('TabStore players that go on to the next video', () => {
       'Lesson 2: Recap',
     ]);
   });
+
+  describe('with what each of them asked for', () => {
+    const asked = (lesson: number) =>
+      classified(`https://cdn.site.test/${lesson}/master.m3u8`, {
+        method: 'resource-timing',
+        elementKey: 'm1',
+        play: lesson,
+      });
+    const plays = (lesson: number, more: Partial<MediaCandidate>) =>
+      classified(`blob:https://site1.test/${lesson}`, {
+        domSource: 'video',
+        elementKey: 'm1',
+        play: lesson,
+        player: { started: true, encrypted: false, mediaSource: true, audio: false },
+        ...more,
+      });
+    const second = (store: TabStore) =>
+      store.records(1).find((record) => record.url === asked(2).url);
+
+    it('does not compare a stream with the length of the video before', () => {
+      const { store } = createStore();
+      store.startPage(1, page(1));
+      store.ingest(1, [asked(1), plays(1, { title: 'Lesson 1', duration: 600 })], 0);
+      // The second waits for a click, so that its length is not known to the player yet.
+      store.ingest(1, [asked(2), plays(2, { title: 'Lesson 2' })], 0);
+      store.updateRecord(1, second(store)?.id ?? '', (record) =>
+        applyStreamAnalysis(record, { ...streamAnalysis([]), duration: 900 }),
+      );
+      expect(second(store)).toMatchObject({ title: 'Lesson 2', shownBy: { by: 'page' } });
+    });
+
+    it('takes a name that comes a little later, also for a stream loaded in advance', () => {
+      const { store, clock } = createStore();
+      store.startPage(1, page(1));
+      store.ingest(1, [asked(1), plays(1, { title: 'Lesson 1' })], 0);
+      store.ingest(1, [classified(asked(2).url, { method: 'network' })], 0);
+      clock.now += 60_000;
+      store.ingest(1, [asked(2), plays(2, { title: 'Lesson 1' })], 0);
+      clock.now += 1000;
+      store.ingest(1, [plays(2, { title: 'Lesson 2' })], 0);
+      expect(second(store)?.title).toBe('Lesson 2');
+      // Much later it is the name of the next one.
+      clock.now += 60_000;
+      store.ingest(1, [plays(2, { title: 'Lesson 3' })], 0);
+      expect(second(store)?.title).toBe('Lesson 2');
+    });
+  });
 });
 
 describe('TabStore stream parts', () => {

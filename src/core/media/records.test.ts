@@ -169,17 +169,47 @@ describe('mergeRecord', () => {
     expect(mergeRecord(hidden, classify('https://cdn.test/a.mp4'), 2000).hidden).toBe(true);
   });
 
-  it('shows a hidden player again once it goes on to another video', () => {
-    const player = (play: number) =>
-      classify('blob:https://site.test/1', {
+  describe('a player that goes on to another video', () => {
+    const player = (play: number, more: Partial<MediaCandidate> = {}) =>
+      classify(`blob:https://site.test/${play}`, {
         domSource: 'video',
         elementKey: 'm1',
         play,
         player: { started: true, encrypted: false, mediaSource: true, audio: false },
+        ...more,
       });
-    const hidden = { ...createRecord(player(1), { ...page, now: 1000 }), hidden: true };
-    expect(mergeRecord(hidden, player(1), 2000).hidden).toBe(true);
-    expect(mergeRecord(hidden, player(2), 2000).hidden).toBe(false);
+    const record = (item: ClassifiedMedia) => createRecord(item, { ...page, now: 1000 });
+    const picture = (name: string) => ({ thumbnailUrl: `https://site.test/${name}.jpg` });
+
+    it('is shown again when the one before was hidden', () => {
+      const hidden = { ...record(player(1)), hidden: true };
+      expect(mergeRecord(hidden, player(1), 2000).hidden).toBe(true);
+      expect(mergeRecord(hidden, player(2), 2000).hidden).toBe(false);
+    });
+
+    it('keeps nothing of the one before', () => {
+      const facts = { duration: 600, width: 1280, height: 720, ...picture('1') };
+      const first = record(player(1, { title: 'Lesson 1', ...facts }));
+      // What does not know better does not change what is known of the same video.
+      expect(mergeRecord(first, player(1), 2000)).toMatchObject({ title: 'Lesson 1', ...facts });
+      const next = mergeRecord(first, player(2), 2000);
+      expect(next).toEqual({
+        ...record(player(2)),
+        lastSeenAt: 2000,
+        player: { ...record(player(2)).player, wentOnAt: 2000 },
+      });
+      const later = mergeRecord(next, player(2, { duration: 900 }), 3000);
+      expect(later).toMatchObject({ duration: 900, player: { wentOnAt: 2000 } });
+    });
+
+    it('has the picture that the page gives it last', () => {
+      const first = record(player(1, picture('1')));
+      // Some pages change it only after the video.
+      const next = mergeRecord(first, player(2, picture('1')), 2000);
+      const changed = mergeRecord(next, player(2, picture('2')), 3000);
+      expect(changed.thumbnailUrl).toBe('https://site.test/2.jpg');
+      expect(mergeRecord(changed, player(2), 4000).thumbnailUrl).toBe('https://site.test/2.jpg');
+    });
   });
 
   describe('what a playlist was loaded for', () => {

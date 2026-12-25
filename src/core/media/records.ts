@@ -81,19 +81,20 @@ export function createRecord(classified: ClassifiedMedia, context: PageContext):
  *   player hides the video that it shows, not the ones that follow.
  */
 export function mergeRecord(
-  existing: MediaRecord,
+  record: MediaRecord,
   incoming: ClassifiedMedia,
   now: number,
 ): MediaRecord {
+  // A player is known by its element: its address changes with what it plays.
+  const isPlayer = incoming.player?.kind === 'element';
+  const goesOn = isPlayer && incoming.playback != null && incoming.playback !== record.playback;
+  const existing = goesOn ? withoutVideo(record, incoming, now) : record;
   const stronger = incoming.confidence > existing.confidence;
   const analysisLocked = existing.stream != null && existing.stream.state !== 'pending';
   const takeFormat = stronger && !analysisLocked;
-  // A player is known by its element: its address changes with what it plays.
-  const isPlayer = incoming.player?.kind === 'element';
   const preferIncomingUrl =
     isPlayer || (RANGE_QUERY.test(existing.url) && !RANGE_QUERY.test(incoming.url));
   const url = preferIncomingUrl ? incoming.url : freshestUrl(existing.url, incoming.url);
-  const goesOn = isPlayer && incoming.playback != null && incoming.playback !== existing.playback;
   const isNamed = takesTitle(existing, incoming.player);
   const title = isNamed ? (incoming.title ?? existing.title) : (existing.title ?? incoming.title);
   const { titleFromPage = false, titleFromFrame = false } = existing.player ?? {};
@@ -122,7 +123,9 @@ export function mergeRecord(
       ? union(existing.domSources, [incoming.domSource])
       : existing.domSources,
     lastSeenAt: Math.max(existing.lastSeenAt, now),
-    thumbnailUrl: existing.thumbnailUrl ?? incoming.thumbnailUrl,
+    thumbnailUrl: isPlayer
+      ? (incoming.thumbnailUrl ?? existing.thumbnailUrl)
+      : (existing.thumbnailUrl ?? incoming.thumbnailUrl),
     title,
     variants: mergeVariants(existing.variants, incoming.variants),
     likelyAd: mergeAdMark(existing, incoming),
@@ -143,7 +146,21 @@ export function mergeRecord(
       existing.inherited == null
         ? incoming.inherited
         : existing.inherited && incoming.inherited !== false,
-    hidden: existing.hidden && !goesOn,
+  };
+}
+
+/** The entry of a player that goes on to `next`: nothing of the video before is true of that. */
+function withoutVideo(record: MediaRecord, next: ClassifiedMedia, now: number): MediaRecord {
+  const { title, thumbnailUrl, width, height, duration, player } = next;
+  return {
+    ...record,
+    title,
+    thumbnailUrl,
+    width,
+    height,
+    duration,
+    player: player && { ...player, wentOnAt: now },
+    hidden: false,
   };
 }
 
@@ -245,6 +262,7 @@ function mergePlayer(
   const known = {
     ...incoming,
     titleFromPage: existing.titleFromPage || incoming.titleFromPage,
+    ...(existing.wentOnAt != null ? { wentOnAt: existing.wentOnAt } : {}),
     ...(latest != null ? { renamedAt: latest } : {}),
   };
   if (incoming.kind === 'element') return known;

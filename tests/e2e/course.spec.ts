@@ -269,6 +269,7 @@ test.describe('lessons that a script plays in one player', () => {
       expect(found.sort()).toEqual(kept.map((number) => [lesson(number), `Lesson ${number}`]));
       const player = records.find((record) => record.player);
       expect(player?.title).toBe('Lesson 3');
+      expect(player?.thumbnailUrl).toBe(`${SITE}/media/images/photo-1280.jpg`);
       expect(streamOf(records, lesson(3))?.shownBy).toMatchObject({ players: [player?.id] });
       expect(records.filter((record) => !record.stream && !record.player)).toEqual([]);
     });

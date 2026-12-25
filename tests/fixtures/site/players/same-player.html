@@ -18,7 +18,12 @@
   const address = (lesson) => SignedStreams.address(delivery, SignedStreams.assetOf(lesson), options);
 
   const video = document.createElement('video');
-  Object.assign(video, { controls: true, muted: true, width: 320, height: 180, title: 'Lesson 1' });
+  Object.assign(video, { controls: true, muted: true, width: 320, height: 180 });
+  function describe(lesson) {
+    video.title = `Lesson ${lesson}`;
+    video.poster = ['', '/media/images/photo-320.jpg', '/media/images/photo-640.jpg', '/media/images/photo-1280.jpg'][lesson];
+  }
+  describe(1);
   const source = document.createElement('source');
   Object.assign(source, { type: 'application/vnd.apple.mpegurl', src: address(1) });
   video.append(source);
@@ -33,7 +38,7 @@
     video.removeAttribute('src');
     video.load();
     await new Promise((done) => setTimeout(done, Number(options.get('gap') ?? 0)));
-    video.title = `Lesson ${lesson}`;
+    describe(lesson);
     await MiniPlayer.playHls(video, lesson === 1 ? source.src : address(lesson));
   }
 
