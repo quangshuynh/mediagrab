@@ -71,27 +71,53 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-function foundText(summary: DiagnosticsSummary): string {
-  const { counts } = summary;
-  const parts = [
+function foundText({ counts }: DiagnosticsSummary): string {
+  return [
     plural(counts.direct, 'file'),
-    plural(counts.manifests, 'stream'),
+    plural(counts.manifests - counts.parts, 'stream'),
     plural(counts.players, 'player'),
-  ];
-  if (counts.unsupported > 0) parts.push(`${counts.unsupported} unsupported`);
-  return parts.join(', ');
+  ].join(', ');
 }
 
 /** What was left out of the list, naming only the kinds that occurred. */
 export function filteredText(counts: DiagnosticsSummary['counts']): string {
-  const items = counts.filtered - counts.segments;
-  const parts = [
+  const items = counts.filtered - counts.segments - counts.parts;
+  const left = [
     ...(items > 0
       ? [plural(items, 'ad, thumbnail or hidden item', 'ads, thumbnails or hidden items')]
       : []),
+    ...(counts.parts > 0
+      ? [plural(counts.parts, 'playlist of another stream', 'playlists of other streams')]
+      : []),
     ...(counts.segments > 0 ? [plural(counts.segments, 'stream fragment')] : []),
   ];
-  return parts.length > 0 ? parts.join(', ') : 'None';
+  return left.length > 0 ? left.join(', ') : 'None';
+}
+
+/** Items of one kind, with how many there are. */
+function CountedList({
+  title,
+  items,
+}: {
+  title: string;
+  items: Array<{ key: string; label: string; count: number }>;
+}) {
+  if (items.length === 0) return null;
+  return (
+    <section>
+      <h3 className="mb-1.5 text-[12px] font-semibold tracking-wide text-muted uppercase">
+        {title}
+      </h3>
+      <ul className="space-y-0.5">
+        {items.map((item) => (
+          <li key={item.key} className="flex justify-between gap-2">
+            <span>{item.label}</span>
+            <span className="text-muted tabular">{item.count}</span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
 }
 
 /** Whether MediaGrab reads a frame, and whether allowing its site could help. */
@@ -165,6 +191,15 @@ export function DiagnosticsView({
         </Row>
       </dl>
 
+      <CountedList
+        title="Not available"
+        items={summary.unavailable.map(({ reason, status, label, count }) => ({
+          key: `${reason} ${status}`,
+          label: status == null ? label : `${label} (HTTP ${status})`,
+          count,
+        }))}
+      />
+
       {summary.frames.length > 0 ? (
         <section>
           <h3 className="mb-1.5 text-[12px] font-semibold tracking-wide text-muted uppercase">
@@ -183,21 +218,10 @@ export function DiagnosticsView({
         </section>
       ) : null}
 
-      {summary.rejections.length > 0 ? (
-        <section>
-          <h3 className="mb-1.5 text-[12px] font-semibold tracking-wide text-muted uppercase">
-            Not listed
-          </h3>
-          <ul className="space-y-0.5">
-            {summary.rejections.map((entry) => (
-              <li key={entry.reason} className="flex justify-between gap-2">
-                <span>{entry.label}</span>
-                <span className="text-muted tabular">{entry.count}</span>
-              </li>
-            ))}
-          </ul>
-        </section>
-      ) : null}
+      <CountedList
+        title="Not listed"
+        items={summary.rejections.map((entry) => ({ ...entry, key: entry.reason }))}
+      />
 
       {summary.resourceBufferFull && summary.startedLate ? (
         <Notice tone="warning">

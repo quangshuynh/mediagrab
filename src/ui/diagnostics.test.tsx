@@ -3,7 +3,15 @@ import { describe, expect, it } from 'vitest';
 import type { FrameSummary } from '../core/diagnostics';
 import { FrameState, filteredText } from './diagnostics';
 
-const counts = { players: 0, direct: 0, manifests: 0, unsupported: 0, filtered: 0, segments: 0 };
+const counts = {
+  players: 0,
+  direct: 0,
+  manifests: 0,
+  parts: 0,
+  unsupported: 0,
+  filtered: 0,
+  segments: 0,
+};
 
 describe('filteredText', () => {
   it('names only the kinds of items that were left out', () => {
@@ -12,6 +20,9 @@ describe('filteredText', () => {
     expect(filteredText({ ...counts, filtered: 1 })).toBe('1 ad, thumbnail or hidden item');
     expect(filteredText({ ...counts, filtered: 4, segments: 1 })).toBe(
       '3 ads, thumbnails or hidden items, 1 stream fragment',
+    );
+    expect(filteredText({ ...counts, filtered: 25, manifests: 27, parts: 25 })).toBe(
+      '25 playlists of other streams',
     );
   });
 });

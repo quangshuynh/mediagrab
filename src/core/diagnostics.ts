@@ -1,5 +1,7 @@
 import type { FrameAccess, HostAccess, TabStateResponse } from './api';
+import { expiryOf } from './media/expiry';
 import {
+  isPreviewClip,
   mostActionable,
   originOf,
   pageStatus,
@@ -8,7 +10,12 @@ import {
   type PageStatus,
   type PlayerStatus,
 } from './media/status';
-import type { DetectionMethod, MediaRecord } from './media/types';
+import type {
+  DetectionMethod,
+  MediaRecord,
+  StreamFailureReason,
+  UnsupportedCode,
+} from './media/types';
 import { needsAccess } from './streaming/failure';
 
 /**
@@ -31,6 +38,18 @@ export interface FrameSummary extends FrameAccess {
   player: PlayerStatus | null;
 }
 
+/** `unchecked`: the server refused other streams of the page, so this one was not asked for. */
+export type UnavailableReason = StreamFailureReason | UnsupportedCode | 'unchecked';
+
+/** Files and streams that are listed but cannot be saved, all for the same reason. */
+export interface UnavailableSummary {
+  reason: UnavailableReason;
+  label: string;
+  /** The HTTP status that their servers answered with. */
+  status: number | null;
+  count: number;
+}
+
 export interface DiagnosticsSummary {
   status: PageStatus;
   statusLabel: string;
@@ -41,12 +60,16 @@ export interface DiagnosticsSummary {
   counts: {
     players: number;
     direct: number;
+    /** All playlists: those of streams, and `parts`. */
     manifests: number;
+    /** Playlists for one quality or track of a stream, which are not listed as streams. */
+    parts: number;
     unsupported: number;
-    /** Hidden by the user, likely ads, thumbnails, and streaming fragments. */
+    /** Hidden by the user, likely ads, thumbnails, parts of streams, and streaming fragments. */
     filtered: number;
     segments: number;
   };
+  unavailable: UnavailableSummary[];
   methods: Partial<Record<DetectionMethod, number>>;
   rejections: Array<{ reason: string; label: string; count: number }>;
   playerStatuses: Partial<Record<PlayerStatus, number>>;
@@ -71,6 +94,54 @@ const REJECTION_LABELS: Record<string, string> = {
   'tracking-pixel': 'Invisible image, such as a tracking pixel',
 };
 
+const UNAVAILABLE_LABELS: Record<UnavailableReason, string> = {
+  permission: 'Site access is missing',
+  refused: 'Refused by the server',
+  expired: 'Address has expired',
+  'not-found': 'Not on the server any more',
+  'rate-limited': 'Too many requests',
+  'server-error': 'Server error',
+  timeout: 'No answer in time',
+  network: 'Server could not be reached',
+  invalid: 'Invalid stream manifest',
+  unchecked: 'Not checked, as the server refused others',
+  encrypted: 'Encrypted or protected by DRM',
+  'live-stream': 'Live stream',
+  'segmented-playback': 'Sent in fragments without a manifest',
+  'unsupported-stream-format': 'Unsupported streaming format',
+  'unsupported-manifest': 'Unsupported kind of stream',
+  'empty-stream': 'Stream without video or sound',
+  'data-url-too-large': 'Part of the page, and too large to save',
+  'blob-url': 'Played by a script, without a file',
+  'official-download': "Only with the platform's own tools",
+  'embedded-player': 'Plays in a player of another site',
+  'player-not-started': 'Playback has not started',
+};
+
+/** What stands in the way of saving a listed file or stream. Players have a status of their own. */
+function obstacleOf(record: MediaRecord): Pick<UnavailableSummary, 'reason' | 'status'> | null {
+  const { stream, unsupported } = record;
+  if (record.player || record.partOf) return null;
+  if (stream?.state === 'failed') {
+    return { reason: stream.failure?.reason ?? 'invalid', status: stream.failure?.status ?? null };
+  }
+  if (stream?.state === 'pending' && stream.deferred) return { reason: 'unchecked', status: null };
+  return unsupported ? { reason: unsupported.code, status: null } : null;
+}
+
+function summarizeUnavailable(records: MediaRecord[]): UnavailableSummary[] {
+  const found = new Map<string, UnavailableSummary>();
+  for (const record of records) {
+    const obstacle = obstacleOf(record);
+    if (!obstacle) continue;
+    const key = `${obstacle.reason} ${obstacle.status}`;
+    const entry = found.get(key);
+    if (entry) entry.count += 1;
+    else found.set(key, { ...obstacle, label: UNAVAILABLE_LABELS[obstacle.reason], count: 1 });
+  }
+  return [...found.values()].sort((a, b) => b.count - a.count);
+}
+
 export function canReadOrigin(state: TabStateResponse, origin: string): boolean {
   if (state.hostAccess === 'all') return true;
   if (origin === originOf(state.pageUrl)) return state.hostAccess !== 'none' || state.scanned;
@@ -86,7 +157,7 @@ export function statusContext(state: TabStateResponse) {
 }
 
 function isFiltered(record: MediaRecord): boolean {
-  return record.hidden || record.likelyAd || record.thumbnailOf != null;
+  return record.hidden || record.likelyAd || record.thumbnailOf != null || record.partOf != null;
 }
 
 export function summarizeDiagnostics(state: TabStateResponse): DiagnosticsSummary {
@@ -123,11 +194,13 @@ export function summarizeDiagnostics(state: TabStateResponse): DiagnosticsSummar
       players: records.filter((record) => record.player).length,
       direct: records.filter((record) => record.capability === 'direct').length,
       manifests: records.filter((record) => record.stream != null).length,
+      parts: records.filter((record) => record.partOf != null).length,
       unsupported: records.filter((record) => record.capability === 'none' && !record.player)
         .length,
       filtered: records.filter(isFiltered).length + state.segmentCount,
       segments: state.segmentCount,
     },
+    unavailable: summarizeUnavailable(records),
     methods,
     rejections: Object.entries(state.diagnostics.rejected)
       .map(([reason, count]) => ({ reason, label: REJECTION_LABELS[reason] ?? reason, count }))
@@ -183,6 +256,35 @@ export interface DiagnosticsEnvironment {
   now: Date;
 }
 
+/** What an address says about its own end; null when it says nothing. */
+function timeLimit(url: string, now: Date): 'passed' | 'ahead' | null {
+  const end = expiryOf(url);
+  if (end == null) return null;
+  return end <= now.getTime() ? 'passed' : 'ahead';
+}
+
+/** What is known about a stream, and why it could not be read. */
+function streamReport({ stream, partOf, shownBy }: MediaRecord) {
+  if (!stream) return null;
+  const { state, deferred, failure } = stream;
+  return {
+    state,
+    unchecked: deferred === true,
+    failure: failure
+      ? {
+          reason: failure.reason,
+          status: failure.status,
+          server: failure.origin,
+          access: failure.access,
+        }
+      : null,
+    /** A quality or track of another stream. */
+    part: partOf != null,
+    /** What ties it to its player: see `PlayerLink`. */
+    playerBy: shownBy?.by ?? null,
+  };
+}
+
 /** A shareable report: statuses, counts and origins only. */
 export function diagnosticsReport(state: TabStateResponse, environment: DiagnosticsEnvironment) {
   const summary = summarizeDiagnostics(state);
@@ -219,6 +321,11 @@ export function diagnosticsReport(state: TabStateResponse, environment: Diagnost
       player,
     })),
     counts: summary.counts,
+    unavailable: summary.unavailable.map(({ reason, status, count }) => ({
+      reason,
+      status,
+      count,
+    })),
     methods: summary.methods,
     rejections: Object.fromEntries(summary.rejections.map((entry) => [entry.reason, entry.count])),
     rescanNeeded: summary.rescan != null,
@@ -230,6 +337,9 @@ export function diagnosticsReport(state: TabStateResponse, environment: Diagnost
       provider: record.provider,
       player: record.player ? record.player.kind : null,
       protocol: record.stream?.protocol ?? null,
+      stream: streamReport(record),
+      timeLimit: timeLimit(record.url, environment.now),
+      preview: isPreviewClip(record),
       container: record.container,
       methods: record.methods,
       sources: record.domSources,

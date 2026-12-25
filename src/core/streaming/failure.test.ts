@@ -93,6 +93,11 @@ describe('describeFailure', () => {
     expect(describeAs(answered(403))).not.toMatch(/allow access/i);
   });
 
+  it('tells a server that wants a sign-in from one that refuses', () => {
+    expect(describeAs(answered(401))).toMatch(/asks for a sign-in \(HTTP 401\)/);
+    expect(describeAs(answered(403))).not.toMatch(/sign-in/);
+  });
+
   it('says that a refusal may be about the sign-in it could not send', () => {
     expect(describeAs(answered(403), false)).toMatch(/could not ask with your sign-in/);
   });

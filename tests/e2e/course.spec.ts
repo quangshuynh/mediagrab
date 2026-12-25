@@ -237,6 +237,11 @@ test.describe('the course page in the popup', () => {
     await expect
       .poll(async () => (await askedByMediaGrab(run)).map((request) => request.status))
       .toEqual([403, 403]);
+
+    // The diagnostics say it too.
+    await popup.getByRole('button', { name: 'Diagnostics' }).click();
+    const dialog = popup.getByRole('dialog', { name: 'Diagnostics' });
+    await expect(dialog.getByText('Refused by the server (HTTP 403)')).toBeVisible();
   });
 
   test('says when the address of a lesson has expired, without asking for it', async ({ mg }) => {

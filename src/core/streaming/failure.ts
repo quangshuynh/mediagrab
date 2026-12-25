@@ -101,6 +101,12 @@ export function describeFailure(failure: StreamFailure, error: string, earlier =
           'could not ask with your sign-in for it.'
         );
       }
+      if (failure.status === 401) {
+        return (
+          `${host} asks for a sign-in${status}. Sign in on ` +
+          (earlier ? 'its page, start the video and check there.' : 'the page, then check again.')
+        );
+      }
       return (
         `${host} refused the request${status}. Some services answer only their own player, and ` +
         'MediaGrab does not get around that. ' +

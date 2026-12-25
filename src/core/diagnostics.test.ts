@@ -275,6 +275,35 @@ describe('summarizeDiagnostics', () => {
     expect(summary.rescan).toMatch(/Allow access/);
   });
 
+  it('says why media that is listed cannot be saved', () => {
+    const unchecked = stream();
+    if (unchecked.stream) unchecked.stream.deferred = true;
+    const summary = summarizeDiagnostics(
+      state([
+        record(),
+        stream(),
+        failedStream({}),
+        failedStream({}),
+        failedStream({ status: 401 }),
+        failedStream({ reason: 'expired', status: null }),
+        unchecked,
+        record({ capability: 'none', unsupported: { code: 'encrypted', message: '' } }),
+        // A player has a status of its own, and a part of a stream is no stream.
+        player({}),
+        { ...failedStream({}), partOf: { stream: null } },
+      ]),
+    );
+    expect(summary.unavailable).toEqual([
+      { reason: 'refused', status: 403, count: 2, label: 'Refused by the server' },
+      { reason: 'refused', status: 401, count: 1, label: 'Refused by the server' },
+      { reason: 'expired', status: null, count: 1, label: 'Address has expired' },
+      expect.objectContaining({ reason: 'unchecked', count: 1 }),
+      expect.objectContaining({ reason: 'encrypted', count: 1 }),
+    ]);
+    expect(summary.counts).toMatchObject({ manifests: 7, parts: 1, filtered: 1 });
+    expect(summarizeDiagnostics(state([record(), stream()])).unavailable).toEqual([]);
+  });
+
   const frames = (origins: string[]) => ({
     diagnostics: {
       frames: origins.map((origin) => ({ origin, detector: false, access: false })),
@@ -412,5 +441,51 @@ describe('diagnosticsReport', () => {
       'https://player.video.test',
     ]);
     expect(report.items[0]).toMatchObject({ provider: 'skool', protocol: 'hls' });
+  });
+
+  it('tells apart what may stand behind a refusal, still without any address', () => {
+    const now = new Date(1_750_000_000_000);
+    const signed = (seconds: number) =>
+      `https://stream.video.school.test/SECRET-PATH/a.m3u8?expires=${now.getTime() / 1000 + seconds}&signature=SECRET-SIG`;
+    const lesson = failedStream({ origin: 'https://edge.school.test' });
+    const report = diagnosticsReport(
+      state([
+        {
+          ...lesson,
+          url: signed(-5),
+          shownBy: { players: [], by: 'page', content: 'SECRET-CONTENT', named: true },
+        },
+        { ...stream(), url: signed(60), partOf: { stream: lesson.id } },
+        record({ preview: true, duration: 5 }),
+      ]),
+      { extensionVersion: '1.1.0', browser: ['Chromium 159'], now },
+    );
+    expect(report.items).toMatchObject([
+      {
+        timeLimit: 'passed',
+        preview: false,
+        stream: {
+          state: 'failed',
+          failure: {
+            reason: 'refused',
+            status: 403,
+            server: 'https://edge.school.test',
+            access: true,
+          },
+          part: false,
+          playerBy: 'page',
+        },
+      },
+      {
+        timeLimit: 'ahead',
+        stream: { state: 'pending', unchecked: false, failure: null, part: true, playerBy: null },
+      },
+      { timeLimit: null, preview: true, stream: null },
+    ]);
+    expect(report.unavailable).toEqual([{ reason: 'refused', status: 403, count: 1 }]);
+    const json = JSON.stringify(report);
+    expect(json).not.toContain('SECRET');
+    expect(json).not.toContain('It did not work.');
+    expect(json).not.toContain(lesson.id);
   });
 });
