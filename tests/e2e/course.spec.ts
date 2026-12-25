@@ -221,6 +221,8 @@ test.describe('the last quality that a player asks for', () => {
         await expect
           .poll(async () => (await askedByPage('high')).filter(isPlaylist).length)
           .toBe(2);
+        // For five seconds after a change of address, late requests are overlooked anyway.
+        await page.waitForTimeout(5000);
         const popup = await mg.popupFor(page);
         await popup.waitForTimeout(1000);
         const records = await settled(mg, tabId);

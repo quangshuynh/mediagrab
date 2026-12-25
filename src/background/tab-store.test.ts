@@ -1563,6 +1563,48 @@ describe('TabStore pages whose route changes', () => {
     expect(titles(store)).toEqual([[ONE, 'Lesson 1']]);
   });
 
+  describe('with a video that began just before the address changed', () => {
+    const QUALITY = 'https://cdn.site.test/d4Lp91cYtV5rLessonTwo/rendition.m3u8';
+    const closed = (after: number, shown: ClassifiedMedia[]) => {
+      const { store, clock, goOn } = start();
+      goOn();
+      store.ingest(1, shown, 0);
+      clock.now += after;
+      store.leave(1, shown);
+      return titles(store);
+    };
+    const before = { inherited: true };
+    const next = [
+      playing('m1', 'Lesson 2', { play: 2, ...before }),
+      loaded(TWO, 'm1', { play: 2, ...before }),
+    ];
+
+    it('keeps it when its player is closed, as no page has shown it before', () => {
+      expect(closed(60_000, next)).toEqual([[TWO, 'Lesson 2']]);
+    });
+
+    it('forgets it when it goes at once, as the page went on to another', () => {
+      expect(closed(1000, next)).toEqual([]);
+    });
+
+    it('forgets a late request of the player before, which nothing on the page has shown', () => {
+      const { store, clock, goOn } = start();
+      goOn();
+      const asked = (inherited: boolean | null) =>
+        classified(QUALITY, { method: 'resource-timing', inherited });
+      store.ingest(1, [asked(null)], 0);
+      clock.now += 60_000;
+      // By now its frame knows when the page went on.
+      store.leave(1, [asked(true)]);
+      expect(titles(store)).toEqual([]);
+    });
+
+    it('forgets what a player that stayed has asked for since', () => {
+      const stays = [playing('m1', 'Lesson 1', before), loaded(QUALITY, 'm1', before)];
+      expect(closed(60_000, stays)).toEqual([]);
+    });
+  });
+
   it('keeps what the new route shows as well', () => {
     const { store, goOn } = start();
     goOn();

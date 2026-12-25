@@ -258,21 +258,29 @@ function isOfPreviousRoute(tab: TabState, item: ClassifiedMedia, now: number): b
  * asked for, unless the frame says that it is for a video that no page has had.
  */
 function isInherited(tab: TabState, item: ClassifiedMedia): boolean | null {
-  const { documentId, key, stream, url, inherited, playback, requestedAt } = item;
+  const { documentId, stream, inherited, playback, requestedAt } = item;
   const frame = documentId === tab.documentId ? undefined : tab.detectors[documentId ?? ''];
   if (!frame) return inherited;
   if (frame.since === tab.routeCounter) return false;
   if (frame.route === tab.routeCounter && inherited === false) return false;
-  const known = tab.previousRouteKeys;
-  if (known?.[key] != null || (stream && lookUp(known, url) != null)) return true;
-  const before = (tab.earlier ?? []).flatMap(({ records }) => records);
-  if (before.some((record) => record.key === key)) return true;
+  if (wasShownBefore(tab, item)) return true;
   // The browser tells of an answer, not of when it was asked for.
   if (inherited == null) return null;
-  if (playback != null) return before.some((record) => record.playback === playback);
-  if (!stream) return false;
+  if (playback != null || !stream) return false;
   const isLate = (requestedAt ?? Infinity) + CLOCK_TOLERANCE_MS < (tab.routeStartedAt ?? 0);
   return isLate ? true : null;
+}
+
+/** Whether an earlier page has shown it, or the video that it is for. */
+function wasShownBefore(tab: TabState, item: ClassifiedMedia | MediaRecord): boolean {
+  const { key, stream, url, playback } = item;
+  const known = tab.previousRouteKeys;
+  if (known?.[key] != null || (stream && lookUp(known, url) != null)) return true;
+  return (tab.earlier ?? []).some(({ records }) =>
+    records.some(
+      (record) => record.key === key || (playback != null && record.playback === playback),
+    ),
+  );
 }
 
 /** Whether a frame came to the page on its current route. */
@@ -793,7 +801,8 @@ export class TabStore {
    * Something is no longer on the page. Players are forgotten, as they cannot
    * be used any more, and so is what the page still showed from the route
    * before, or never had: requests do not tell what they are for. Media that
-   * was found on the current route stays.
+   * was found on the current route stays. So does a video that began just
+   * before the address changed, once it was shown for a while.
    */
   leave(tabId: number, items: ClassifiedMedia[]): void {
     const tab = this.tabs.get(tabId);
@@ -808,9 +817,12 @@ export class TabStore {
     }
     let streamed = false;
     for (const record of Object.values(tab.records)) {
-      const { id, player, inherited, frameUrl, documentId } = record;
+      const { id, player, inherited, frameUrl, documentId, playback, domSources } = record;
       const isForeign = record.methods.every((method) => method === 'network');
-      const isNew = inherited === false && !isForeign && player?.kind !== 'element';
+      const isShown = playback != null || domSources.length > 0;
+      const stayed = !justChanged && isShown && !wasShownBefore(tab, record);
+      const isOwn = inherited === false || stayed;
+      const isNew = isOwn && !isForeign && player?.kind !== 'element';
       const goes = gone.has(id) && !isNew;
       // What a frame still showed goes with it, and what it loaded in its last moments. Another
       // frame with the same address may be in its place already.
