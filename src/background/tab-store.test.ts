@@ -398,6 +398,53 @@ describe('TabStore storage', () => {
     expect(size).toBeGreaterThan(1.5 * 1024 * 1024);
     expect(store.records(1).some((record) => record.category === 'video')).toBe(true);
   });
+
+  it('gives up what is written into the page, not the files beside it', () => {
+    const { store } = createStore(undefined, undefined, { maxRecordsPerTab: 50 });
+    const written = (letter: string, length: number) =>
+      `data:image/png;base64,${letter.repeat(length)}`;
+    const names = () => store.records(1).map((record) => record.filename);
+    store.startPage(1, page(1));
+    const files = ['one.mp4', 'two.mp4', 'three.mp4', 'talk.mp3', 'photo.jpg'];
+    // Posters that the page has made itself, of which two fit.
+    const posters = [written('A', 900_000), written('B', 950_000), written('C', 700_000)];
+    store.ingest(
+      1,
+      files.map((name, index) =>
+        classified(`https://cdn.test/${name}`, { thumbnailUrl: posters[index] ?? null }),
+      ),
+      0,
+    );
+    expect(names()).toEqual(files);
+    expect(store.records(1).map((record) => record.thumbnailUrl?.length ?? 0)).toEqual([
+      posters[0]?.length,
+      0,
+      posters[2]?.length,
+      0,
+      0,
+    ]);
+
+    // Pictures that are written into it make room among themselves, the longest first.
+    const pictures = [written('D', 200_000), written('E', 250_000), written('F', 230_000)];
+    store.ingest(
+      1,
+      pictures.map((url) => classified(url, { domSource: 'img', width: 300, height: 200 })),
+      0,
+    );
+    expect(names().slice(0, files.length)).toEqual(files);
+    expect(store.records(1).filter((record) => record.thumbnailUrl)).toHaveLength(1);
+    expect(names()).toHaveLength(files.length + pictures.length);
+    store.ingest(
+      1,
+      ['G', 'H', 'I', 'J', 'K', 'L', 'M'].map((letter, index) =>
+        classified(written(letter, 240_000 + index), { domSource: 'img', width: 300, height: 200 }),
+      ),
+      0,
+    );
+    expect(names().slice(0, files.length)).toEqual(files);
+    expect(store.records(1).some((record) => record.url === pictures[0])).toBe(true);
+    expect(store.records(1).some((record) => record.url === pictures[1])).toBe(false);
+  });
 });
 
 describe('TabStore players', () => {

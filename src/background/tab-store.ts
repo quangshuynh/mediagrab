@@ -238,6 +238,15 @@ const bytesOf = (text: string) => encoder.encode(text).length;
 const addressLength = ({ url, thumbnailUrl }: MediaRecord) =>
   url.length + (thumbnailUrl?.length ?? 0);
 
+/** A file that is written into the page: all of it is in its address. */
+const isWritten = (url: string | null) => url?.startsWith('data:') === true;
+
+/** Which of two records makes room first. */
+const byWorth = (a: MediaRecord, b: MediaRecord) =>
+  Number(b.partOf != null) - Number(a.partOf != null) ||
+  Number(b.likelyAd) - Number(a.likelyAd) ||
+  EVICTION_ORDER.indexOf(a.category) - EVICTION_ORDER.indexOf(b.category);
+
 /** Reads stored state, or returns null when it is none. */
 function parseState(value: unknown): TabState | null {
   if (typeof value !== 'string') return null;
@@ -1054,24 +1063,42 @@ export class TabStore {
 
   private evictRecords(tab: TabState): void {
     const records = Object.values(tab.records);
-    let excess = records.length - this.options.maxRecordsPerTab;
-    let tooLong = records.reduce(
-      (sum, record) => sum + addressLength(record),
-      -MAX_ADDRESSES_LENGTH,
-    );
-    if (excess <= 0 && tooLong <= 0) return;
-    records.sort(
+    const excess = records.length - this.options.maxRecordsPerTab;
+    if (excess > 0) {
+      records.sort((a, b) => byWorth(a, b) || a.lastSeenAt - b.lastSeenAt);
+      for (const record of records.splice(0, excess)) delete tab.records[record.id];
+    }
+    this.shortenAddresses(tab, records);
+  }
+
+  /**
+   * Keeps files that are written into the page within what is stored for a tab.
+   * Preview pictures go first, then whole files, the longest of each before the
+   * others. What only has an address like any other makes no room, so it stays.
+   */
+  private shortenAddresses(tab: TabState, records: MediaRecord[]): void {
+    let excess = records.reduce((sum, record) => sum + addressLength(record), 0);
+    excess -= MAX_ADDRESSES_LENGTH;
+    if (excess <= 0) return;
+    const previews = records
+      .filter(({ thumbnailUrl }) => isWritten(thumbnailUrl))
+      .sort((a, b) => (b.thumbnailUrl?.length ?? 0) - (a.thumbnailUrl?.length ?? 0));
+    for (const { id, thumbnailUrl } of previews) {
+      if (excess <= 0) return;
+      const record = tab.records[id];
+      if (record) tab.records[id] = { ...record, thumbnailUrl: null };
+      excess -= thumbnailUrl?.length ?? 0;
+    }
+    const files = Object.values(tab.records).sort(
       (a, b) =>
-        Number(b.partOf != null) - Number(a.partOf != null) ||
-        Number(b.likelyAd) - Number(a.likelyAd) ||
-        EVICTION_ORDER.indexOf(a.category) - EVICTION_ORDER.indexOf(b.category) ||
-        a.lastSeenAt - b.lastSeenAt,
+        Number(isWritten(b.url)) - Number(isWritten(a.url)) ||
+        byWorth(a, b) ||
+        addressLength(b) - addressLength(a),
     );
-    for (const record of records) {
-      if (excess <= 0 && tooLong <= 0) return;
+    for (const record of files) {
+      if (excess <= 0) return;
       delete tab.records[record.id];
-      excess -= 1;
-      tooLong -= addressLength(record);
+      excess -= addressLength(record);
     }
   }
 
