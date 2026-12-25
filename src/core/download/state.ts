@@ -132,6 +132,8 @@ export function transition(job: DownloadJob, event: DownloadEvent, now: number):
         bytesReceived: totalBytes ?? job.bytesReceived,
         totalBytes,
         finalPath: event.finalPath ?? job.finalPath,
+        // A file that was written into its page is all in its address. It is on disk now.
+        url: job.url.replace(/^(data:[^;,]*).*$/is, '$1,'),
         finishedAt: now,
         error: null,
         speed: null,

@@ -39,7 +39,7 @@ export class SessionPersistence implements Persistence {
     return Object.fromEntries(Object.entries(all).filter(([key]) => key.startsWith(this.prefix)));
   }
 
-  async set(items: Record<string, unknown>): Promise<void> {
+  async set(items: Record<string, string>): Promise<void> {
     await ext.storage.session.set(items);
   }
 
@@ -48,11 +48,13 @@ export class SessionPersistence implements Persistence {
   }
 }
 
+/** A value written by `sessionSet`. */
 export async function sessionGet<T>(key: string): Promise<T | undefined> {
-  const stored = await ext.storage.session.get(key);
-  return stored[key] as T | undefined;
+  const { [key]: text } = await ext.storage.session.get(key);
+  return typeof text === 'string' ? (JSON.parse(text) as T) : undefined;
 }
 
+/** Values are written as text: it takes less of the room that the browser gives, and less time. */
 export async function sessionSet(key: string, value: unknown): Promise<void> {
-  await ext.storage.session.set({ [key]: value });
+  await ext.storage.session.set({ [key]: JSON.stringify(value) });
 }

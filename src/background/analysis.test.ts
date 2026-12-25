@@ -59,6 +59,7 @@ describe('StreamAnalyzer', () => {
       maxEarlierPerTab: 100,
       keepEarlier: () => true,
       maxTabs: 3,
+      maxStoredBytes: 1_000_000,
       now: () => NOW,
       flushDelayMs: 0,
     });

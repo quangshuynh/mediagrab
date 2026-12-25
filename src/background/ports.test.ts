@@ -48,6 +48,7 @@ function hub(ready: Promise<unknown>) {
       maxEarlierPerTab: 100,
       keepEarlier: () => true,
       maxTabs: 3,
+      maxStoredBytes: 1_000_000,
       now: () => 1000,
       flushDelayMs: 0,
     }),

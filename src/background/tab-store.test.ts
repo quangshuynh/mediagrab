@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { emptyCandidate, type MediaCandidate } from '../core/media/candidate';
 import {
   classifyCandidate,
@@ -28,6 +28,7 @@ function createStore(
     maxRecordsPerTab: 5,
     maxEarlierPerTab: 3,
     maxTabs: 3,
+    maxStoredBytes: 1_000_000,
     keepEarlier: () => true,
     now: () => clock.now,
     flushDelayMs: 0,
@@ -296,6 +297,81 @@ describe('TabStore', () => {
     store.startPage(4, page(4));
     store.ingest(4, [classified('https://cdn.test/a.mp4')], 0);
     expect(changes).toEqual([4, 4]);
+  });
+});
+
+describe('TabStore storage', () => {
+  const many = (name: string, count: number) =>
+    Array.from({ length: count }, (_, index) =>
+      classified(`https://cdn.test/${name}-${index}.mp4`),
+    );
+  const visit = (store: TabStore, tabId: number, name: string, count: number) => {
+    const documentId = `${tabId}-${name}`;
+    store.startPage(tabId, { ...page(tabId), documentId, pageUrl: `https://${name}.test/` });
+    store.ingest(tabId, many(name, count), 0);
+  };
+  const stored = async (persistence: MemoryPersistence) =>
+    Object.keys(await persistence.getAll()).sort();
+
+  it('keeps within what the browser stores: earlier pages make room first, then old tabs', async () => {
+    const { store, persistence, clock } = createStore(undefined, undefined, {
+      maxRecordsPerTab: 50,
+      maxEarlierPerTab: 50,
+      maxStoredBytes: 50_000,
+    });
+    for (const tabId of [1, 2, 3]) {
+      visit(store, tabId, 'before', 12);
+      visit(store, tabId, 'now', 12);
+      clock.now += 1000;
+    }
+    await store.flush();
+    // The page before is gone from the tab that was used first, but not yet from the last.
+    expect(store.earlier(1)).toEqual([]);
+    expect(store.earlier(3)).toHaveLength(12);
+    expect([1, 2, 3].map((tabId) => store.records(tabId).length)).toEqual([12, 12, 12]);
+
+    visit(store, 3, 'now', 45);
+    visit(store, 3, 'next', 45);
+    await store.flush();
+    expect(store.tabIds()).toEqual([2, 3]);
+    expect(store.earlier(3)).toEqual([]);
+    expect(store.records(3)).toHaveLength(45);
+    expect(await stored(persistence)).toEqual(['tab:2', 'tab:3']);
+  });
+
+  it('writes again what could not be stored', async () => {
+    const { store, persistence } = createStore();
+    const set = vi.spyOn(persistence, 'set').mockRejectedValueOnce(new Error('full'));
+    visit(store, 1, 'one', 1);
+    await expect(store.flush()).rejects.toThrow('full');
+    visit(store, 2, 'two', 1);
+    await store.flush();
+    expect(set).toHaveBeenCalledTimes(2);
+    expect(await stored(persistence)).toEqual(['tab:1', 'tab:2']);
+  });
+
+  it('ignores what it cannot read', async () => {
+    const persistence = new MemoryPersistence();
+    await persistence.set({ 'tab:1': '{', 'tab:2': 'null', 'tab:3': '{"tabId":3}' });
+    const { store } = createStore(persistence);
+    await store.load();
+    expect(store.tabIds()).toEqual([]);
+    expect(await stored(persistence)).toEqual([]);
+  });
+
+  it('keeps only so much of the files that are written into a page', () => {
+    const { store } = createStore(undefined, undefined, { maxRecordsPerTab: 50 });
+    const picture = (index: number) =>
+      classified(`data:image/png;base64,${String(index).repeat(200_000)}`, { domSource: 'img' });
+    store.startPage(1, page(1));
+    store.ingest(1, [classified('https://cdn.test/a.mp4')], 0);
+    for (let index = 0; index < 9; index += 1) {
+      store.ingest(1, [picture(index), picture(index + 10)], 0);
+    }
+    const size = store.records(1).reduce((sum, record) => sum + record.url.length, 0);
+    expect(size).toBeLessThan(2.1 * 1024 * 1024);
+    expect(size).toBeGreaterThan(1.5 * 1024 * 1024);
+    expect(store.records(1).some((record) => record.category === 'video')).toBe(true);
   });
 });
 

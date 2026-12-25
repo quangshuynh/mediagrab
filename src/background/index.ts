@@ -47,6 +47,8 @@ import { TabStore } from './tab-store';
 const DAY_MS = 86_400_000;
 /** How often the running worker looks for media the user has not come back to. */
 const RETENTION_CHECK_MS = 60_000;
+/** The browser stores 10 MB for an extension while it runs. The download queue needs some of it. */
+const MAX_STORED_MEDIA_BYTES = 8 * 1024 * 1024;
 
 /**
  * Service worker setup. Every listener is registered synchronously during the
@@ -60,6 +62,7 @@ export function setupBackground(): void {
     maxRecordsPerTab: 400,
     maxEarlierPerTab: 100,
     maxTabs: 40,
+    maxStoredBytes: MAX_STORED_MEDIA_BYTES,
     keepEarlier: () => settings.privacy.keepEarlierMedia,
     now: Date.now,
     flushDelayMs: 250,

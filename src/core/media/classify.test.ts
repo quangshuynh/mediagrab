@@ -312,6 +312,9 @@ describe('classifyCandidate: unsupported media stays visible but not downloadabl
     );
     expect(huge.capability).toBe('none');
     expect(huge.unsupported?.code).toBe('data-url-too-large');
+    // Nothing can be done with the data, so it is not kept.
+    expect(huge.url).toBe('data:image/png,');
+    expect(huge.key).not.toBe(small.key);
   });
 });
 

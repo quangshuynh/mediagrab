@@ -22,6 +22,7 @@ beforeEach(() => {
     maxEarlierPerTab: 100,
     keepEarlier: () => true,
     maxTabs: 9,
+    maxStoredBytes: 1_000_000,
     now: () => NOW,
     flushDelayMs: 0,
   });

@@ -115,6 +115,7 @@ async function rememberVideo(lastSeenAt: number, nextPage?: string): Promise<num
     maxEarlierPerTab: 100,
     keepEarlier: () => true,
     maxTabs: 5,
+    maxStoredBytes: 1_000_000,
     now: () => lastSeenAt,
     flushDelayMs: 0,
   });
@@ -297,7 +298,8 @@ describe('background', () => {
     vi.spyOn(fakeBrowser.windows, 'getAll').mockImplementation(() =>
       Promise.resolve([...windows] as never),
     );
-    await fakeBrowser.storage.session.set({ 'downloads:jobs': [{ ...job, state: 'completed' }] });
+    const jobs = JSON.stringify([{ ...job, state: 'completed' }]);
+    await fakeBrowser.storage.session.set({ 'downloads:jobs': jobs });
     setupBackground();
     await settle();
     await fakeBrowser.windows.onRemoved.trigger(1);

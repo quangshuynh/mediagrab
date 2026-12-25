@@ -35,6 +35,7 @@ beforeEach(async () => {
     maxEarlierPerTab: 100,
     keepEarlier: () => true,
     maxTabs: 9,
+    maxStoredBytes: 1_000_000,
     now: Date.now,
     flushDelayMs: 0,
   });

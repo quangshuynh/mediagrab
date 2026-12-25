@@ -24,6 +24,7 @@ function newStore() {
     maxEarlierPerTab: 100,
     keepEarlier: () => true,
     maxTabs: 5,
+    maxStoredBytes: 1_000_000,
     now: () => 1000,
     flushDelayMs: 0,
   });

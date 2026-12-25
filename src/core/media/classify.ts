@@ -301,6 +301,8 @@ function classifyDataUrl(candidate: MediaCandidate, maxLength: number): Classifi
   const tooLarge = candidate.url.length > maxLength;
   return {
     ...baseResult(candidate, candidate.url),
+    // What cannot be saved need not be kept: all of the file is in its address.
+    ...(tooLarge ? { url: `data:${mime},` } : {}),
     category: info.category,
     mime,
     container: extension,

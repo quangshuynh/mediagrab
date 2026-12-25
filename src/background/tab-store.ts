@@ -29,12 +29,14 @@ import { stripHash } from '../core/security/url';
  * single-page app changes route) they are cleared, and what could be saved of
  * them is kept apart, as media of an earlier page. State is written to
  * `storage.session` (memory only, never to disk) so it survives Manifest V3
- * service worker restarts, and it is bounded in size.
+ * service worker restarts, and it is bounded in size: the browser refuses to
+ * store more than a fixed amount for an extension. State is written as text,
+ * which takes about a third of the room of objects, and a tenth of the time.
  */
 
 export interface Persistence {
   getAll(): Promise<Record<string, unknown>>;
-  set(items: Record<string, unknown>): Promise<void>;
+  set(items: Record<string, string>): Promise<void>;
   remove(keys: string[]): Promise<void>;
 }
 
@@ -46,8 +48,8 @@ export class MemoryPersistence implements Persistence {
     return Promise.resolve(Object.fromEntries(this.data));
   }
 
-  set(items: Record<string, unknown>): Promise<void> {
-    for (const [key, value] of Object.entries(items)) this.data.set(key, structuredClone(value));
+  set(items: Record<string, string>): Promise<void> {
+    for (const [key, value] of Object.entries(items)) this.data.set(key, value);
     return Promise.resolve();
   }
 
@@ -138,6 +140,8 @@ const MIN_PIECES = 3;
 /** Files this small hold the header of a stream, but no picture or sound. */
 const MAX_HEADER_BYTES = 4096;
 const MAX_DETECTOR_DOCUMENTS = 200;
+/** Files that are written into the page are all in their addresses. This much is kept for a tab. */
+const MAX_ADDRESSES_LENGTH = 2 * 1024 * 1024;
 
 export function emptyDiagnostics(): StoredDiagnostics {
   return {
@@ -211,6 +215,8 @@ export interface TabStoreOptions {
   /** How much media of its earlier pages is kept for each tab. */
   maxEarlierPerTab: number;
   maxTabs: number;
+  /** How many bytes the state of all tabs may take where it is stored. */
+  maxStoredBytes: number;
   /** Whether the user wants media of earlier pages to be kept. */
   keepEarlier: () => boolean;
   now: () => number;
@@ -222,10 +228,37 @@ const SEGMENTED_KEY_PREFIX = 'segmented:';
 const ROUTE_CHANGE_GRACE_MS = 5000;
 const EVICTION_ORDER: MediaCategory[] = ['image', 'subtitle', 'audio', 'video', 'stream'];
 
+const keyOf = (tabId: number) => `${KEY_PREFIX}${tabId}`;
+
+const encoder = new TextEncoder();
+const bytesOf = (text: string) => encoder.encode(text).length;
+
+const addressLength = ({ url, thumbnailUrl }: MediaRecord) =>
+  url.length + (thumbnailUrl?.length ?? 0);
+
+/** Reads stored state, or returns null when it is none. */
+function parseState(value: unknown): TabState | null {
+  if (typeof value !== 'string') return null;
+  let state: Partial<TabState> | null;
+  try {
+    state = JSON.parse(value) as Partial<TabState> | null;
+  } catch {
+    return null;
+  }
+  const valid =
+    typeof state?.tabId === 'number' &&
+    typeof state.pageKey === 'string' &&
+    typeof state.records === 'object' &&
+    state.records != null;
+  return valid ? { ...(state as TabState), detectors: state?.detectors ?? {} } : null;
+}
+
 export class TabStore {
   private readonly tabs = new Map<number, TabState>();
   private readonly dirty = new Set<number>();
   private readonly removed = new Set<number>();
+  /** Bytes that each tab takes where it is stored. */
+  private readonly sizes = new Map<number, number>();
   private readonly listeners = new Set<(tabId: number) => void>();
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private navigationCounter = 0;
@@ -241,23 +274,14 @@ export class TabStore {
     const stale: string[] = [];
     for (const [key, value] of Object.entries(stored)) {
       if (!key.startsWith(KEY_PREFIX)) continue;
-      const state = value as Partial<TabState> | null;
-      const valid =
-        state != null &&
-        typeof state.tabId === 'number' &&
-        typeof state.pageKey === 'string' &&
-        typeof state.records === 'object' &&
-        state.records != null;
-      if (!valid || (existingTabIds && !existingTabIds.has(state.tabId as number))) {
+      const state = parseState(value);
+      if (!state || (existingTabIds && !existingTabIds.has(state.tabId))) {
         stale.push(key);
         continue;
       }
-      if (!this.tabs.has(state.tabId as number)) {
-        this.tabs.set(state.tabId as number, {
-          ...(state as TabState),
-          detectors: state.detectors ?? {},
-        });
-      }
+      if (this.tabs.has(state.tabId)) continue;
+      this.tabs.set(state.tabId, state);
+      this.sizes.set(state.tabId, bytesOf(value as string));
     }
     if (stale.length > 0) await this.persistence.remove(stale);
   }
@@ -844,6 +868,7 @@ export class TabStore {
   removeTab(tabId: number): void {
     if (!this.tabs.delete(tabId)) return;
     this.dirty.delete(tabId);
+    this.sizes.delete(tabId);
     this.removed.add(tabId);
     this.scheduleFlush();
     this.notify(tabId);
@@ -853,6 +878,7 @@ export class TabStore {
     for (const tabId of this.tabs.keys()) this.removed.add(tabId);
     this.tabs.clear();
     this.dirty.clear();
+    this.sizes.clear();
     this.scheduleFlush();
     for (const tabId of this.removed) this.notify(tabId);
   }
@@ -870,16 +896,56 @@ export class TabStore {
       clearTimeout(this.flushTimer);
       this.flushTimer = null;
     }
-    const removedKeys = [...this.removed].map((tabId) => `${KEY_PREFIX}${tabId}`);
-    const items: Record<string, unknown> = {};
+    const texts = new Map<number, string>();
+    const write = (tab: TabState) => {
+      const text = JSON.stringify(tab);
+      texts.set(tab.tabId, text);
+      this.sizes.set(tab.tabId, bytesOf(text));
+    };
     for (const tabId of this.dirty) {
       const tab = this.tabs.get(tabId);
-      if (tab) items[`${KEY_PREFIX}${tabId}`] = tab;
+      if (tab) write(tab);
     }
+    this.makeRoom(write);
+    const removed = [...this.removed];
+    for (const tabId of removed) texts.delete(tabId);
     this.removed.clear();
     this.dirty.clear();
-    if (removedKeys.length > 0) await this.persistence.remove(removedKeys);
-    if (Object.keys(items).length > 0) await this.persistence.set(items);
+    try {
+      if (removed.length > 0) await this.persistence.remove(removed.map(keyOf));
+      const items = [...texts].map(([tabId, text]) => [keyOf(tabId), text] as const);
+      if (items.length > 0) await this.persistence.set(Object.fromEntries(items));
+    } catch (error) {
+      // The next time that something changes they are written along with it.
+      for (const tabId of removed) if (!this.tabs.has(tabId)) this.removed.add(tabId);
+      for (const tabId of texts.keys()) if (this.tabs.has(tabId)) this.dirty.add(tabId);
+      throw error;
+    }
+  }
+
+  /**
+   * Keeps all tabs together within what can be stored. Media of earlier pages
+   * makes room first, then whole tabs: those in which nothing has happened for
+   * the longest time. MediaGrab scans their pages again when it is opened there.
+   */
+  private makeRoom(write: (tab: TabState) => void): void {
+    const isTooMuch = () => {
+      let bytes = 0;
+      for (const size of this.sizes.values()) bytes += size;
+      return bytes > this.options.maxStoredBytes;
+    };
+    if (!isTooMuch()) return;
+    const oldestFirst = [...this.tabs.values()].sort((a, b) => a.updatedAt - b.updatedAt);
+    for (const tab of oldestFirst) {
+      if (!isTooMuch()) return;
+      if (!this.keepEarlierIf(tab, () => false)) continue;
+      write(tab);
+      this.notify(tab.tabId);
+    }
+    for (const { tabId } of oldestFirst.slice(0, -1)) {
+      if (!isTooMuch()) return;
+      this.removeTab(tabId);
+    }
   }
 
   private changed(tabId: number): void {
@@ -978,18 +1044,25 @@ export class TabStore {
 
   private evictRecords(tab: TabState): void {
     const records = Object.values(tab.records);
-    const excess = records.length - this.options.maxRecordsPerTab;
-    if (excess <= 0) return;
-    const victims = records
-      .sort(
-        (a, b) =>
-          Number(b.partOf != null) - Number(a.partOf != null) ||
-          Number(b.likelyAd) - Number(a.likelyAd) ||
-          EVICTION_ORDER.indexOf(a.category) - EVICTION_ORDER.indexOf(b.category) ||
-          a.lastSeenAt - b.lastSeenAt,
-      )
-      .slice(0, excess);
-    for (const victim of victims) delete tab.records[victim.id];
+    let excess = records.length - this.options.maxRecordsPerTab;
+    let tooLong = records.reduce(
+      (sum, record) => sum + addressLength(record),
+      -MAX_ADDRESSES_LENGTH,
+    );
+    if (excess <= 0 && tooLong <= 0) return;
+    records.sort(
+      (a, b) =>
+        Number(b.partOf != null) - Number(a.partOf != null) ||
+        Number(b.likelyAd) - Number(a.likelyAd) ||
+        EVICTION_ORDER.indexOf(a.category) - EVICTION_ORDER.indexOf(b.category) ||
+        a.lastSeenAt - b.lastSeenAt,
+    );
+    for (const record of records) {
+      if (excess <= 0 && tooLong <= 0) return;
+      delete tab.records[record.id];
+      excess -= 1;
+      tooLong -= addressLength(record);
+    }
   }
 
   private evictTabs(keepTabId: number): void {
