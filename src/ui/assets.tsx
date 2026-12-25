@@ -6,7 +6,7 @@ import { documentOf } from '../core/media/records';
 import type { MediaRecord } from '../core/media/types';
 import type { StreamSelection } from '../core/messages';
 import type { Settings } from '../core/settings/settings';
-import { formatList } from '../core/util/format';
+import { formatList, formatResolution } from '../core/util/format';
 import { Button, cx, IconButton } from './components';
 import { formatLabel, JobStatus, MediaFacts, mediaName } from './media';
 import { StreamControls } from './streams';
@@ -101,6 +101,13 @@ export function extrasOf({ primary, alternatives, subtitles, cover, parts }: Ass
   ];
 }
 
+/** Files of one video often have the same name: says which of them it is. */
+function fileLabel(record: MediaRecord): string {
+  const { width, height } = record;
+  const size = width == null && height == null ? '' : ` ${formatResolution(width, height)}`;
+  return `${mediaName(record)}, ${formatLabel(record)}${size}`;
+}
+
 type OnDownload = (record: MediaRecord, options?: { stream?: StreamSelection }) => void;
 
 interface RelatedProps {
@@ -162,7 +169,7 @@ function RelatedMedia({
                 </div>
                 {record.capability === 'direct' ? (
                   <IconButton
-                    label={`Download ${mediaName(record)}`}
+                    label={`Download ${fileLabel(record)}`}
                     icon={Download}
                     onClick={() => onDownload(record)}
                   />

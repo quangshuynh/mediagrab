@@ -201,6 +201,18 @@ describe('what lies beneath an entry', () => {
     expect(onDownload).toHaveBeenCalledWith(expect.objectContaining({ id: english.id }));
   });
 
+  it('names each version of a video by its format and size', () => {
+    const version = (container: string, width: number | null, height: number | null) =>
+      record({ title: 'Test pattern', container, width, height });
+    const alternatives = [version('webm', 1280, 720), version('ogv', null, null)];
+    render(<AssetExtras asset={asset(record(), { alternatives })} {...props} />);
+    act(() => button('Also as').click());
+    const names = [...document.querySelectorAll('li button')].map((one) =>
+      one.getAttribute('aria-label'),
+    );
+    expect(names).toEqual(['Download Test pattern, WEBM 1280×720', 'Download Test pattern, OGV']);
+  });
+
   it('shows nothing when there is nothing beneath it', () => {
     render(<AssetExtras asset={asset(record())} {...props} />);
     expect(document.getElementById('root')?.textContent).toBe('');
