@@ -333,6 +333,21 @@ test.describe('lessons that a script plays in one player', () => {
       expect(records.filter((record) => !record.stream && !record.player)).toEqual([]);
     });
   }
+
+  test('are listed once they were read, even if they are named like a quality', async ({ mg }) => {
+    const page = await mg.openPage(`/players/same-player.html?routes&named=variant&run=named`);
+    const tabId = await mg.tabId(page);
+    for (const number of [2, 3]) {
+      await settled(mg, tabId);
+      await page.click(`[data-lesson="${number}"]`);
+      await mg.waitForRecords(tabId, (records) => streamOf(records, lesson(number)) != null);
+    }
+    const popup = await mg.popupFor(page);
+    const entries = popup.getByRole('list', { name: 'Detected media' }).locator(':scope > li');
+    await expect(entries.first().getByRole('combobox', { name: 'Video quality' })).toBeVisible();
+    await expect(entries).toHaveCount(1);
+    await expect(entries.first()).toContainText('Lesson 3');
+  });
 });
 
 test.describe('the course page in the popup', () => {

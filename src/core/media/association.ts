@@ -179,6 +179,7 @@ interface Stream {
   /** Its address without the numbers that may tell it from others. */
   pattern: string;
   identifier: string | null;
+  /** It is named like a quality, and was not found to be a stream with qualities of its own. */
   rendition: boolean;
   /** It was read, and names playlists of its own. */
   master: boolean;
@@ -227,7 +228,7 @@ function describe(record: MediaRecord): Stream {
     kind: shape ?? url,
     pattern: address.replace(/\d+/g, '#'),
     identifier,
-    rendition,
+    rendition: rendition && playlists.length === 0,
     master: playlists.length > 0,
     single: analysis != null && playlists.length === 0,
     content: playback ?? (shownBy?.by ? shownBy.content : null),

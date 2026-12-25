@@ -12,6 +12,7 @@
   //   gap=MS   the script lets go of the element this long before it plays the next lesson. The
   //            browser then turns to the stream in the markup by itself, if it can play such streams.
   //   routes   each lesson has an address of its own
+  //   named=variant   the service names its streams the way others name one quality of a stream
   //   run=ID   marks the requests of one test in the server's log
   const options = new URLSearchParams(location.search);
   const delivery = 'http://localhost:' + (Number(location.port) + 1);

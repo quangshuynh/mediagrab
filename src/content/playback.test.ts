@@ -517,6 +517,45 @@ describe('PlaybackLog', () => {
     });
   });
 
+  describe('a stream whose own playlist is named like a quality', () => {
+    const stream = (name: string) => `https://cdn.test/${name}/variant.m3u8`;
+    /** When the page asks for the second one, when the answer is there, and when a player has it. */
+    const orders: Array<[string, number, number, number]> = [
+      ['just before it takes hold of the element', 59_998, 60_060, 60_000],
+      ['and waits for that', 59_900, 59_996, 60_000],
+      ['once it has the element', 60_008, 60_070, 60_000],
+    ];
+
+    it.each(orders)('is of the player that asks for it %s', (_, at, answeredAt, startedAt) => {
+      log.noteRequest(stream('one'), 98, false, 160);
+      plays('m1', 'one', 100);
+      log.noteRequest(stream('two'), at, false, answeredAt);
+      plays('m1', 'two', startedAt);
+      expect(owners()).toEqual({ one: 'm1-1', two: 'm1-2' });
+    });
+
+    it.each(orders)(
+      'also when that before came from elsewhere (%s)',
+      (_, at, answeredAt, start) => {
+        log.noteRequest(master(LESSON_1), 98, false, 160);
+        plays('m1', 'one', 100);
+        log.noteRequest(stream('two'), at, false, answeredAt);
+        plays('m2', 'two', start);
+        expect(owners()).toEqual({ b7Kq: 'm1-1', two: 'm2-1' });
+      },
+    );
+
+    it('has qualities with other names', () => {
+      log.noteRequest(stream('one'), 98, false, 130);
+      plays('m1', 'one', 100);
+      log.noteRequest('https://cdn.test/one-high/video.m3u8', 132, false, 160);
+      log.noteRequest(stream('two'), 59_998, false, 60_030);
+      plays('m1', 'two', 60_000);
+      log.noteRequest('https://cdn.test/two-high/video.m3u8', 60_032, false, 60_060);
+      expect(log.playlists().map(({ content }) => content?.play)).toEqual([1, 1, 2, 2]);
+    });
+  });
+
   it('knows what a player waited for, however long that took', () => {
     log.noteRequest(master(LESSON_1), 90, false, 98);
     plays('m1', 'one', 100);

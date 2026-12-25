@@ -20,7 +20,8 @@
       run: options.get('run') ?? '',
       issued: performance.now(),
     };
-    return `${delivery}/signed/${asset}.m3u8?token=${encode({ typ: 'JWT' })}.${encode(claims)}.fixture`;
+    const name = options.has('named') ? `${asset}/${options.get('named')}` : asset;
+    return `${delivery}/signed/${name}.m3u8?token=${encode({ typ: 'JWT' })}.${encode(claims)}.fixture`;
   }
 
   const assetOf = (lesson) => 'fixtureLesson' + String(lesson).padStart(7, '0');

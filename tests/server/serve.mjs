@@ -123,6 +123,8 @@ function decodeClaims(text) {
  *   /signed/<asset>.m3u8?token=<header>.<claims>.<signature>
  *       The master playlist. Each answer names its renditions by new addresses, which all end in
  *       rendition.m3u8 (on another host, when the request went to stream.<domain>).
+ *   /signed/<asset>/variant.m3u8?token=…
+ *       The same, for a service that names its streams the way others name one quality.
  *   /signed/<ticket>/rendition.m3u8?cdn=&expires=&skid=&signature=
  *   /signed/<ticket>/<segment>?skid=&signature=
  *
@@ -189,7 +191,7 @@ function createSignedDelivery() {
 
   return function deliver(request, response, url, sendFile) {
     const [, , first = '', file] = url.pathname.split('/');
-    const master = file == null;
+    const master = file == null || file === 'variant.m3u8';
     const claims = master
       ? decodeClaims((url.searchParams.get('token') ?? '').split('.')[1] ?? '')
       : decodeClaims(first);

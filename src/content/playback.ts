@@ -106,6 +106,8 @@ export class PlaybackLog {
   private forgottenPlays = 0;
   /** What each player began with, as far as this was looked for already. */
   private readonly openings = new Map<Content, PlaylistRequest | null>();
+  /** Whether the names of playlists tell which of them are qualities. */
+  private areNamesTelling: boolean | null = null;
 
   /** Notes what an element plays. Sharing an address with what it played before, it is the same. */
   noteElement(element: string, now: Playing): Content {
@@ -180,6 +182,7 @@ export class PlaybackLog {
   /** The playlists asked for, in order, with what they were loaded for. */
   playlists(): Playlist[] {
     this.openings.clear();
+    this.checkNames();
     const known = new Map<string, Playlist>();
     for (const request of this.requests) {
       const before = known.get(request.key) ?? null;
@@ -213,6 +216,19 @@ export class PlaybackLog {
     return this.contents.length + this.requests.length + this.current.size;
   }
 
+  /** Nobody asks for a quality before there is a player: if the first has such a name, names say nothing. */
+  private checkNames(): void {
+    const [first] = this.requests;
+    if (!first) return;
+    this.areNamesTelling ??=
+      !first.rendition ||
+      this.contents.some(
+        ({ mediaSource, startedAt }) => mediaSource && (startedAt ?? 0) < first.at - AT_ONCE_MS,
+      );
+    if (this.areNamesTelling) return;
+    for (const request of this.requests) request.rendition = false;
+  }
+
   /** The players that streamed through Media Source then. */
   private playersAt(at: number): Content[] {
     return this.contents.filter(
@@ -242,10 +258,10 @@ export class PlaybackLog {
     if (there.length === 0) return players;
     const goesOn = ({ element }: Content) => there.some((one) => one.element === element);
     const next = players.filter((content) => {
-      if (isThere(content) || request.rendition) return false;
+      if (isThere(content)) return false;
       if (this.openingOf(content)?.key === request.key) return true;
       // With several new players it is not certain which of them began with what.
-      return !goesOn(content) && isJustBefore(request, content);
+      return !request.rendition && !goesOn(content) && isJustBefore(request, content);
     });
     // An element that began anew with this did not ask for it before.
     const begun = next.filter((content) => isJustBefore(request, content));
@@ -257,27 +273,21 @@ export class PlaybackLog {
 
   /**
    * What a player began with. Many wait for the playlist before they take hold of their element,
-   * others ask for it at that moment.
+   * others ask for it at that moment. What is named like a quality is one of the player before,
+   * unless nothing else was asked for then.
    */
   private openingOf(content: Content): PlaylistRequest | null {
     const known = this.openings.get(content);
     if (known !== undefined) return known;
     const start = content.startedAt ?? 0;
-    let waitedFor: PlaylistRequest | null = null;
-    let atOnce: PlaylistRequest | null = null;
-    let before: PlaylistRequest | null = null;
-    for (const request of this.requests) {
-      const { at, answeredAt, byBrowser, rendition } = request;
-      if (byBrowser || rendition || at <= start - NEAR_MS || at > start + AT_ONCE_MS) continue;
-      const isAnswered = answeredAt <= start && start - answeredAt <= AT_ONCE_MS;
-      if (isAnswered && answeredAt >= (waitedFor?.answeredAt ?? 0)) waitedFor = request;
-      const distance = Math.abs(at - start);
-      if (distance <= AT_ONCE_MS && distance < Math.abs((atOnce?.at ?? Infinity) - start)) {
-        atOnce = request;
-      }
-      if (at <= start) before = request;
-    }
-    const opening = waitedFor ?? atOnce ?? before;
+    const near = this.requests.filter(
+      ({ at, byBrowser }) => !byBrowser && at > start - NEAR_MS && at <= start + AT_ONCE_MS,
+    );
+    const streams = near.filter(({ rendition }) => !rendition);
+    const opening =
+      closestTo(start, streams) ??
+      streams.findLast(({ at }) => at <= start) ??
+      closestTo(start, near);
     this.openings.set(content, opening);
     return opening;
   }
@@ -452,6 +462,22 @@ function among(contents: Content[], at: number): Owner {
   return nearest && contents.every(({ element }) => element === nearest.element)
     ? { content: nearest, possible: [] }
     : { content: null, possible: contents };
+}
+
+/** What a player that began at `start` waited for, or what was asked for at that moment. */
+function closestTo(start: number, requests: PlaylistRequest[]): PlaylistRequest | null {
+  let waitedFor: PlaylistRequest | null = null;
+  let atOnce: PlaylistRequest | null = null;
+  for (const request of requests) {
+    const { at, answeredAt } = request;
+    const isAnswered = answeredAt <= start && start - answeredAt <= AT_ONCE_MS;
+    if (isAnswered && answeredAt >= (waitedFor?.answeredAt ?? 0)) waitedFor = request;
+    const distance = Math.abs(at - start);
+    if (distance <= AT_ONCE_MS && distance < Math.abs((atOnce?.at ?? Infinity) - start)) {
+      atOnce = request;
+    }
+  }
+  return waitedFor ?? atOnce;
 }
 
 /** Whether it began to load about then, and had not ended yet. */

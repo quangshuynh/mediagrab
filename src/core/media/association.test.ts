@@ -299,6 +299,14 @@ describe('findParts', () => {
     expect(parts([found(LESSON), found(seen)])).toEqual({});
   });
 
+  it('goes by what a stream names once that was read, even if it is called a quality itself', () => {
+    const stream = found('https://stream.video.test/b7Kq02mZxW9sLessonOne/variant.m3u8');
+    const seen = quality('b1');
+    expect(parts([stream, found(seen)])).toEqual({});
+    const read = analysed(stream, 724, [quality('a1'), quality('a2')]);
+    expect(parts([read, found(seen)])).toEqual({ [seen]: stream.url });
+  });
+
   it('does not decide between two streams', () => {
     const one = quality('one');
     expect(parts([found(LESSON), found(CLIP), found(one)])).toEqual({ [one]: null });
