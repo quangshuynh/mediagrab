@@ -78,6 +78,7 @@ test.describe('a course page with signed streams', () => {
     // The page asked five times for the lesson, with a new address each time.
     const pageRequests = (await requestsOf(run)).filter((request) => request.kind === 'stream');
     expect(pageRequests).toHaveLength(6);
+    expect(player).toBeDefined();
     expect(streamOf(records, lesson(1))).toMatchObject({
       title: 'Lesson 1: Welcome',
       preview: false,
@@ -182,6 +183,27 @@ test.describe('a course page with signed streams', () => {
       shownBy: { by: 'length' },
     });
     expect(streamOf(read, PREVIEW)).toMatchObject({ preview: true, shownBy: { by: 'length' } });
+  });
+});
+
+test.describe('lessons that a video service plays in a frame', () => {
+  /** The lessons whose streams are listed for the page that is shown. */
+  const lessonsIn = (records: MediaRecord[]) =>
+    records
+      .filter((record) => record.stream && !record.partOf)
+      .map((record) => Number(/fixtureLesson(\d+)/.exec(record.url)?.[1]));
+
+  test('are kept when a new frame takes the place of the one before', async ({ mg }) => {
+    const page = await mg.openPage(`/players/course.html?framed=anew&after=700&run=anew`);
+    const tabId = await mg.tabId(page);
+    await mg.waitForRecords(tabId, (items) => lessonsIn(items).includes(1));
+    for (const number of [2, 3]) {
+      await page.click(`[data-lesson="${number}"]`);
+      await mg.waitForRecords(tabId, (items) => lessonsIn(items).includes(number));
+      // By then the page has told that the frame before has gone.
+      await page.waitForTimeout(2000);
+      expect(lessonsIn((await mg.tabState(tabId)).records)).toEqual([number]);
+    }
   });
 });
 

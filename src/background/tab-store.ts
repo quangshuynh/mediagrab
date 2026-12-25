@@ -132,7 +132,9 @@ export interface DetectorDocument {
   origin: string;
   /** Watched because the user allowed the site, rather than for one scan they asked for. */
   automatic: boolean;
-  /** The route of the page on which it was accepted. */
+  /** The route of the page on which it was accepted first. */
+  since?: number;
+  /** The one on which it was accepted last. */
   route?: number;
 }
 
@@ -229,6 +231,20 @@ function isShownStill(tab: TabState, { documentId, key, stream, url }: Classifie
     (stream != null && lookUp(known, url) != null) ||
     (tab.earlier ?? []).some(({ records }) => records.some((record) => record.key === key))
   );
+}
+
+/** Whether a frame came to the page on its current route. */
+function isNewFrame(tab: TabState, documentId: string | null | undefined): boolean {
+  if (documentId == null || documentId === tab.documentId) return false;
+  return tab.detectors[documentId]?.since === tab.routeCounter;
+}
+
+/** Something that a frame of the route before showed. It goes over to the new frame that shows it. */
+function takeOver(tab: TabState, record: MediaRecord, by: ClassifiedMedia): MediaRecord {
+  const { documentId } = record;
+  if (documentId == null || documentId === tab.documentId) return record;
+  if (!isNewFrame(tab, by.documentId) || isNewFrame(tab, documentId)) return record;
+  return { ...record, documentId: by.documentId };
 }
 
 /** A stream, or a player that is fed by a script: they load segments. */
@@ -683,7 +699,7 @@ export class TabStore {
       const id = recordId(tabId, item.key);
       const existing = tab.records[id];
       tab.records[id] = existing
-        ? mergeRecord(existing, item, now)
+        ? mergeRecord(takeOver(tab, existing, item), item, now)
         : createRecord(item, {
             tabId,
             pageKey: tab.pageKey,
@@ -722,10 +738,12 @@ export class TabStore {
     }
     let streamed = false;
     for (const record of Object.values(tab.records)) {
-      const { id, player, inherited, frameUrl } = record;
+      const { id, player, inherited, frameUrl, documentId } = record;
       const goes = gone.has(id) && (inherited || player?.kind === 'element');
-      // What a frame still showed goes with it, and what it loaded in its last moments.
-      const inFrame = frameUrl == null ? undefined : frames.get(embedKey(frameUrl));
+      // What a frame still showed goes with it, and what it loaded in its last moments. Another
+      // frame with the same address may be in its place already.
+      const ofFrame = frameUrl != null && !isNewFrame(tab, documentId);
+      const inFrame = ofFrame ? frames.get(embedKey(frameUrl)) : undefined;
       if (!goes && (inFrame == null || !(inherited || inFrame))) continue;
       delete tab.records[id];
       this.updateEarlier(tab, id, (earlier) => withLatest(earlier, record));
@@ -753,7 +771,9 @@ export class TabStore {
   acceptDetector(tabId: number, documentId: string, detector: DetectorDocument): void {
     const tab = this.tabs.get(tabId);
     if (!tab) return;
-    tab.detectors[documentId] = { ...detector, route: tab.routeCounter };
+    const route = tab.routeCounter;
+    const { since = route } = tab.detectors[documentId] ?? {};
+    tab.detectors[documentId] = { ...detector, since, route };
     const documents = Object.keys(tab.detectors);
     for (const id of documents.filter(
       (known) => known !== tab.documentId && known !== documentId,

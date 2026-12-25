@@ -15,7 +15,9 @@ about a real one. The parameters of its address decide what goes on (they are
 listed at the top of its script): addresses that expire, a service that answers
 only the pages of its own site, a player that asks for the stream again and
 again, a silent clip next to the lesson, and lessons that change without a
-reload, before or after their stream is requested.
+reload, before or after their stream is requested. With `framed`, the lessons
+play in a frame of the video service (`players/course-frame.html`), which is the
+same one for all of them or a new one for each.
 
 The streams come from `/signed/` in `tests/server/serve.mjs`. The page makes its
 tokens when it needs them, so there is none in the repository; they are plain

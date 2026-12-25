@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Player · Example Video</title><link rel="stylesheet" href="/assets/site.css"></head>
+<body>
+<main><video id="player" controls muted width="320" aria-label="Lesson video"></video></main>
+<script src="/assets/mini-player.js"></script>
+<script src="/assets/signed-streams.js"></script>
+<script>
+  // The player of a video service, in a frame of course.html. That page tells it which lesson to
+  // play, so its address says nothing about it, and stays the same.
+  const options = new URLSearchParams(location.search);
+  const video = document.getElementById('player');
+  window.addEventListener('message', (event) => {
+    if (event.source !== window.parent || event.origin !== options.get('page')) return;
+    const asset = SignedStreams.assetOf(Number(event.data.lesson));
+    void MiniPlayer.playAdaptive(video, SignedStreams.address(location.origin, asset, options));
+  });
+</script>
+</body>
+</html>

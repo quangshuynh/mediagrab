@@ -6,6 +6,7 @@
 <nav id="lessons" aria-label="Lessons"></nav>
 <main><h2 id="lesson-title"></h2><div id="lesson-body"></div><aside id="aside"></aside></main>
 <script src="/assets/mini-player.js"></script>
+<script src="/assets/signed-streams.js"></script>
 <script>
   // What the page does is set in its address, and stays there when the lesson changes:
   //   lesson=N         the lesson that is open
@@ -20,6 +21,9 @@
   //   anonymous        nothing near the players says which video they show
   //   late=MS          the player of the lesson before asks for its stream once more this long after
   //   fragments        the address names a lesson after its "#", as some sites do
+  //   framed=HOW       the player is a page of the video service in a frame: the same one for all
+  //                    lessons ("stays"), or a new one for each ("anew")
+  //   after=MS         such a lesson comes this long after its address
   //   run=ID           marks the requests of one test in the server's log
   const options = new URLSearchParams(location.search);
   const number = (name, fallback) => Number(options.get(name) ?? fallback);
@@ -27,18 +31,7 @@
   const titles = ['Welcome', 'Your first project', 'Working with others', 'Recap'];
   const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 
-  // As a site's own server would do it: a new token, valid for a while, for each request.
-  const encode = (value) => btoa(JSON.stringify(value)).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
-  function signedAddress(asset) {
-    const claims = {
-      exp: Math.floor(Date.now() / 1000) + number('ttl', 3600),
-      parts: number('parts', 0),
-      page: options.has('restricted'),
-      run: options.get('run') ?? '',
-      issued: performance.now(),
-    };
-    return `${delivery}/signed/${asset}.m3u8?token=${encode({ typ: 'JWT' })}.${encode(claims)}.fixture`;
-  }
+  const signedAddress = (asset) => SignedStreams.address(delivery, asset, options);
 
   // Which video a player shows: as an attribute, or where only the page's own script finds it.
   const assets = new WeakMap();
@@ -86,7 +79,7 @@
     }
   });
 
-  const assetOf = (lesson) => 'fixtureLesson' + String(lesson).padStart(7, '0');
+  const { assetOf } = SignedStreams;
   const lessonTitle = (lesson) => `Lesson ${lesson}: ${titles[lesson - 1]}`;
   const lessonAddress = (lesson) => {
     if (options.has('fragments')) return '#/lessons/' + lesson;
@@ -95,7 +88,30 @@
     return '?' + query.toString();
   };
 
+  async function openFramed(lesson, push) {
+    if (push) {
+      history.pushState({}, '', lessonAddress(lesson));
+      await pause(number('after', 0));
+    }
+    document.getElementById('lesson-title').textContent = lessonTitle(lesson);
+    let frame = document.querySelector('iframe');
+    if (!frame || options.get('framed') === 'anew') {
+      frame = document.createElement('iframe');
+      Object.assign(frame, { width: 360, height: 220, allow: 'autoplay; fullscreen' });
+      const about = new URLSearchParams({ page: location.origin, run: options.get('run') ?? '' });
+      frame.src = `${delivery}/players/course-frame.html?${about}`;
+      const loaded = new Promise((done) => frame.addEventListener('load', done, { once: true }));
+      frame.title = lessonTitle(lesson);
+      document.getElementById('lesson-body').replaceChildren(frame);
+      await loaded;
+    }
+    frame.title = lessonTitle(lesson);
+    frame.contentWindow.postMessage({ lesson }, delivery);
+    document.title = `${lessonTitle(lesson)} · Example Academy`;
+  }
+
   async function open(lesson, push) {
+    if (options.has('framed')) return openFramed(lesson, push);
     const before = document.querySelector('lesson-player');
     const player = document.createElement('lesson-player');
     player.title = lessonTitle(lesson);

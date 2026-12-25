@@ -1479,6 +1479,41 @@ describe('TabStore pages whose route changes', () => {
       expect(files(store)).toEqual([['lesson-2'], ['lesson-1', 'lesson-1.mp4']]);
     });
 
+    describe('until another frame takes its place', () => {
+      /** The next frame has the same address, and is quicker to report than the page around it. */
+      const replace = ({ store, clock }: ReturnType<typeof open>, lesson: number) => {
+        store.ingest(1, [embed(true)], 0);
+        clock.now += 700;
+        store.leavePage(1, 'doc-frame');
+        const origin = 'https://player.video.test';
+        store.acceptDetector(1, 'doc-next-frame', { origin, automatic: true });
+        store.ingest(1, [{ ...plays(lesson), documentId: 'doc-next-frame' }], 0);
+        clock.now += 300;
+        store.ingest(1, [embed(false)], 0);
+        store.leave(1, [embed(true)]);
+      };
+
+      it('makes room for the next lesson', () => {
+        const course = open();
+        course.go('lesson-2');
+        replace(course, 2);
+        expect(files(course.store)).toEqual([
+          ['lesson-2', 'lesson-2.mp4'],
+          ['lesson-1', 'lesson-1.mp4'],
+        ]);
+      });
+
+      it('hands over the lesson that both show', () => {
+        const course = open();
+        course.go('notes');
+        course.store.ingest(1, [plays(1)], 0);
+        expect(course.store.records(1)).toMatchObject([{ inherited: true }]);
+        replace(course, 1);
+        expect(files(course.store)[0]).toEqual(['notes', 'lesson-1.mp4']);
+        expect(course.store.records(1)).toMatchObject([{ inherited: false }]);
+      });
+    });
+
     it('leaves its video with the page on which it began, however many follow', () => {
       const { store, clock, go } = open();
       const signed = (expires: number) => ({
