@@ -278,7 +278,7 @@ describe('worthKeeping', () => {
     const click = {
       ...record('https://a.test/click.mp3', { domSource: 'audio' }),
       size: 4000,
-      scripted: true,
+      methods: ['network' as const],
     };
     const failure = { status: 403, origin: null, access: true, at: 1 };
     const [refused] = tied(stream(LESSON));

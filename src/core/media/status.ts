@@ -50,11 +50,15 @@ export function originOf(url: string | null | undefined): string | null {
 /** A few seconds of sound at most. */
 const MAX_INTERFACE_SOUND_BYTES = 64 * 1024;
 
-/** The clicks and chimes that scripts load for a page's buttons, rather than something to listen to. */
+/**
+ * The clicks and chimes of a page's buttons, rather than something to listen
+ * to. Scripts load them, or a player that is not part of the page: nothing on
+ * the page shows them or links to them.
+ */
 export function isInterfaceSound(record: MediaRecord): boolean {
   return (
     record.category === 'audio' &&
-    record.scripted === true &&
+    !record.methods.includes('dom') &&
     record.size != null &&
     record.size <= MAX_INTERFACE_SOUND_BYTES
   );

@@ -219,7 +219,7 @@ describe('pageStatus', () => {
     [
       'a YouTube player among the sounds of its interface',
       [
-        record({ category: 'audio', size: 6000, scripted: true }),
+        record({ category: 'audio', size: 6000, methods: ['network'] }),
         player({}, { url: 'https://www.youtube.com/embed/x', provider: 'youtube' }),
       ],
       'official-download',

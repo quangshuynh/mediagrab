@@ -292,8 +292,8 @@ describe('sortRecords', () => {
   });
 
   it("puts the short sounds of a page's interface after its player", () => {
-    const click = record({ category: 'audio', size: 6000, scripted: true });
-    const song = record({ category: 'audio', size: 4_000_000, scripted: true });
+    const click = record({ category: 'audio', size: 6000, methods: ['network'] });
+    const song = record({ category: 'audio', size: 4_000_000, methods: ['network'] });
     const shown = record({ category: 'audio', size: 6000 });
     const player = record({ capability: 'none', provider: 'youtube' });
     const icon = record({ category: 'image', size: 900 });
