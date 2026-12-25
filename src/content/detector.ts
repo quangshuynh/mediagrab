@@ -738,6 +738,15 @@ class Detector implements DetectorHandle {
     };
     window.addEventListener('pageshow', onPageShow);
     this.cleanups.push(() => window.removeEventListener('pageshow', onPageShow));
+
+    if (!this.isTop) return;
+    // Nobody is here any more to receive an answer, or to learn that there is none.
+    const onPageHide = () => {
+      const message: DetectorMessageInput = { type: 'detector/left' };
+      void ext.runtime.sendMessage(message).catch(() => undefined);
+    };
+    window.addEventListener('pagehide', onPageHide);
+    this.cleanups.push(() => window.removeEventListener('pagehide', onPageHide));
   }
 
   private enterRoute(url: string): void {

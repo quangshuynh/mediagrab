@@ -154,6 +154,8 @@ const DetectorMessageSchema = z.discriminatedUnion('type', [
       .nullable()
       .default(null),
   }),
+  /** The top document is no longer shown. */
+  z.object({ type: z.literal('detector/left') }),
 ]);
 export type DetectorMessage = z.infer<typeof DetectorMessageSchema>;
 export type ScanStats = NonNullable<Extract<DetectorMessage, { type: 'detector/report' }>['stats']>;

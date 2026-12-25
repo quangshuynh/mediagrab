@@ -1,4 +1,5 @@
 import { MAX_PIXEL_SIZE } from '../core/limits';
+import { worthKeeping } from '../core/media/assets';
 import { associate, contentOf, playlistsOf } from '../core/media/association';
 import { canonicalKey, playlistKey, playlistKeys, playlistPath } from '../core/media/canonical';
 import { embedKey, playerKey, unsupported, type ClassifiedMedia } from '../core/media/classify';
@@ -17,14 +18,16 @@ import {
   type PageMeta,
 } from '../core/media/types';
 import type { ScanStats } from '../core/messages';
+import { stripHash } from '../core/security/url';
 
 /**
  * Per-tab media state.
  *
  * Each tab owns its own records, so media never mixes across tabs. A tab's
  * records belong to one page: when the top-level document changes (or a
- * single-page app changes route) the records are cleared. State is written
- * to `storage.session` (memory only, never to disk) so it survives Manifest V3
+ * single-page app changes route) they are cleared, and what could be saved of
+ * them is kept apart, as media of an earlier page. State is written to
+ * `storage.session` (memory only, never to disk) so it survives Manifest V3
  * service worker restarts, and it is bounded in size.
  */
 
@@ -61,6 +64,10 @@ export interface TabState {
   pageTitle: string;
   meta: PageMeta | null;
   records: Record<string, MediaRecord>;
+  /** Pages that the tab showed before, the latest last. */
+  earlier?: EarlierPage[];
+  /** The page was left, and nothing is known yet about the one that the tab shows now. */
+  left?: boolean;
   segmentCount: number;
   scanned: boolean;
   incognito: boolean;
@@ -87,6 +94,18 @@ export interface TabState {
   detectors: Record<string, DetectorDocument>;
   /** Detection facts for diagnostics (optional: state saved by older versions lacks it). */
   diagnostics?: StoredDiagnostics;
+}
+
+/** What can still be saved of a page that a tab no longer shows. */
+export interface EarlierPage {
+  pageUrl: string;
+  meta: PageMeta | null;
+  records: MediaRecord[];
+}
+
+/** Media of one page of a tab: the one it shows, or an earlier one. */
+export interface PageMedia extends EarlierPage {
+  earlier: boolean;
 }
 
 export interface DetectorDocument {
@@ -186,7 +205,11 @@ export interface PageStart {
 
 export interface TabStoreOptions {
   maxRecordsPerTab: number;
+  /** How much media of its earlier pages is kept for each tab. */
+  maxEarlierPerTab: number;
   maxTabs: number;
+  /** Whether the user wants media of earlier pages to be kept. */
+  keepEarlier: () => boolean;
   now: () => number;
   flushDelayMs: number;
 }
@@ -254,12 +277,41 @@ export class TabStore {
     return tab ? Object.values(tab.records) : [];
   }
 
+  /** The page that a tab shows, then those it showed before. Media that several have is with the first. */
+  pages(tabId: number): PageMedia[] {
+    const tab = this.tabs.get(tabId);
+    if (!tab) return [];
+    const { pageUrl, meta, records } = tab;
+    return [
+      { pageUrl, meta, records: Object.values(records), earlier: false },
+      ...(tab.earlier ?? []).map((page) => ({
+        ...page,
+        records: page.records.filter((record) => !records[record.id]),
+        earlier: true,
+      })),
+    ];
+  }
+
+  /** Media of pages that the tab showed before, unless the page it shows now has it too. */
+  earlier(tabId: number): MediaRecord[] {
+    return this.pages(tabId).flatMap((page) => (page.earlier ? page.records : []));
+  }
+
   find(tabId: number, mediaId: string): MediaRecord | null {
-    return this.tabs.get(tabId)?.records[mediaId] ?? null;
+    const current = this.tabs.get(tabId)?.records[mediaId];
+    return current ?? this.earlier(tabId).find((record) => record.id === mediaId) ?? null;
+  }
+
+  /** What the page on which something was found says about itself. */
+  metaOf(record: MediaRecord): PageMeta | null {
+    const page = this.pages(record.tabId).find(({ records }) =>
+      records.some(({ id }) => id === record.id),
+    );
+    return page?.meta ?? null;
   }
 
   allRecords(): MediaRecord[] {
-    return [...this.tabs.values()].flatMap((tab) => Object.values(tab.records));
+    return this.tabIds().flatMap((tabId) => this.pages(tabId).flatMap((page) => page.records));
   }
 
   /**
@@ -289,6 +341,7 @@ export class TabStore {
     const sameDocument =
       existing != null && page.documentId != null && existing.documentId === page.documentId;
     if (existing && sameDocument && !options.force) {
+      if (existing.left) this.comeBack(existing);
       existing.pageUrl = page.pageUrl;
       this.retitle(existing, page.pageTitle);
       existing.updatedAt = this.options.now();
@@ -315,11 +368,57 @@ export class TabStore {
       detectors: existing && sameDocument ? existing.detectors : {},
       diagnostics: emptyDiagnostics(),
       previousRouteKeys: existing && sameDocument ? this.keysOfRoute(existing) : {},
+      earlier: existing ? this.earlierPages(existing, page) : [],
     };
     this.tabs.set(tabId, state);
     this.evictTabs(tabId);
     this.changed(tabId);
     return state;
+  }
+
+  /**
+   * The pages before the next one. Each page is there once, as it was last
+   * seen: opening or reloading it again replaces what was kept of it.
+   */
+  private earlierPages(left: TabState, next: PageStart | null = null): EarlierPage[] {
+    if (left.incognito || next?.incognito || !this.options.keepEarlier()) return [];
+    const records = worthKeeping(Object.values(left.records));
+    const seenAgain = new Set(records.map((record) => record.id));
+    let excess = -this.options.maxEarlierPerTab;
+    const pages = [
+      ...(left.earlier ?? []).map((page) => ({
+        ...page,
+        records: page.records.filter((record) => !seenAgain.has(record.id)),
+      })),
+      { pageUrl: left.pageUrl, meta: left.meta, records },
+    ].filter((page) => !next || stripHash(page.pageUrl) !== stripHash(next.pageUrl));
+    for (const page of pages) excess += page.records.length;
+    for (const page of pages) {
+      // The oldest make room.
+      const removed = page.records.splice(0, Math.max(0, excess));
+      excess -= removed.length;
+    }
+    return pages.filter((page) => page.records.length > 0);
+  }
+
+  /** The document that a tab showed is gone. The next one may be out of MediaGrab's sight. */
+  leavePage(tabId: number, documentId: string | null): void {
+    const tab = this.tabs.get(tabId);
+    if (!tab || tab.left || documentId == null || tab.documentId !== documentId) return;
+    tab.earlier = this.earlierPages(tab);
+    tab.records = {};
+    tab.detectors = {};
+    tab.left = true;
+    this.changed(tabId);
+  }
+
+  /** The browser shows a page again that it had kept, with all that it has loaded. */
+  private comeBack(tab: TabState): void {
+    const isThis = ({ pageUrl }: EarlierPage) => stripHash(pageUrl) === stripHash(tab.pageUrl);
+    const records = tab.earlier?.find(isThis)?.records ?? [];
+    tab.records = Object.fromEntries(records.map((record) => [record.id, record]));
+    tab.earlier = tab.earlier?.filter((page) => !isThis(page));
+    tab.left = false;
   }
 
   /** What a route showed, with the time until which late answers for it are ignored. */
@@ -483,9 +582,27 @@ export class TabStore {
     const tab = this.tabs.get(tabId);
     if (!tab) return;
     const removed = Object.values(tab.records).filter(matches);
-    if (removed.length === 0) return;
     for (const record of removed) delete tab.records[record.id];
-    this.changed(tabId);
+    const forgotten = this.keepEarlierIf(tab, (record) => !matches(record));
+    if (removed.length > 0 || forgotten) this.changed(tabId);
+  }
+
+  /** Forgets the media of earlier pages, except what `keep` accepts. Returns whether any was. */
+  private keepEarlierIf(tab: TabState, keep: (record: MediaRecord) => boolean): boolean {
+    const count = (pages: EarlierPage[] = []) =>
+      pages.reduce((sum, { records }) => sum + records.length, 0);
+    const before = count(tab.earlier);
+    tab.earlier = (tab.earlier ?? [])
+      .map((page) => ({ ...page, records: page.records.filter(keep) }))
+      .filter((page) => page.records.length > 0);
+    return count(tab.earlier) !== before;
+  }
+
+  /** The user no longer wants media of earlier pages to be kept. */
+  forgetEarlier(): void {
+    for (const tab of this.tabs.values()) {
+      if (this.keepEarlierIf(tab, () => false)) this.changed(tab.tabId);
+    }
   }
 
   /** Records detection facts for the diagnostics panel. */
@@ -521,8 +638,22 @@ export class TabStore {
     for (const id of ids) {
       const record = tab.records[id];
       if (record) tab.records[id] = { ...record, hidden };
+      this.updateEarlier(tab, id, (earlier) => ({ ...earlier, hidden }));
     }
     this.changed(tabId);
+  }
+
+  private updateEarlier(
+    tab: TabState,
+    id: string,
+    update: (record: MediaRecord) => MediaRecord,
+  ): MediaRecord | null {
+    for (const { records } of tab.earlier ?? []) {
+      const index = records.findIndex((record) => record.id === id);
+      const record = records[index];
+      if (record) return (records[index] = update(record));
+    }
+    return null;
   }
 
   updateRecord(
@@ -531,8 +662,13 @@ export class TabStore {
     update: (record: MediaRecord) => MediaRecord,
   ): MediaRecord | null {
     const tab = this.tabs.get(tabId);
-    const record = tab?.records[id];
-    if (!tab || !record) return null;
+    if (!tab) return null;
+    const record = tab.records[id];
+    if (!record) {
+      const earlier = this.updateEarlier(tab, id, update);
+      if (earlier) this.changed(tabId);
+      return earlier;
+    }
     const next = update(record);
     tab.records[id] = next;
     if (next.stream?.analysis && next.stream.analysis !== record.stream?.analysis) {
@@ -712,15 +848,8 @@ export class TabStore {
   /** Forgets records not seen for `maxAgeMs`. */
   prune(maxAgeMs: number): void {
     const cutoff = this.options.now() - maxAgeMs;
-    for (const tab of this.tabs.values()) {
-      let changed = false;
-      for (const [id, record] of Object.entries(tab.records)) {
-        if (record.lastSeenAt < cutoff) {
-          delete tab.records[id];
-          changed = true;
-        }
-      }
-      if (changed) this.changed(tab.tabId);
+    for (const tabId of this.tabs.keys()) {
+      this.removeRecords(tabId, (record) => record.lastSeenAt < cutoff);
     }
   }
 

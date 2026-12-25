@@ -808,7 +808,7 @@ function PrivacySection({
       </Row>
       <Row
         label="Forget detected media after"
-        description="Media of a tab you have not used for this long is forgotten. Closing or leaving a page always clears it."
+        description="Media that was last seen this long ago is forgotten. Closing its tab always clears it."
       >
         <Select
           label="Forget detected media after"
@@ -827,6 +827,14 @@ function PrivacySection({
           }
         />
       </Row>
+      <Switch
+        label="Keep media of earlier pages"
+        description="Media stays listed when its tab shows another page, until you close the tab. It is kept in memory only, and never for private windows. Turn this off to forget it as soon as you leave a page."
+        checked={privacy.keepEarlierMedia}
+        onChange={(value) =>
+          save((s) => ({ ...s, privacy: { ...s.privacy, keepEarlierMedia: value } }))
+        }
+      />
       <Switch
         label="Work in private windows"
         description="Also requires allowing MediaGrab in private windows on the browser's extension page. Downloads from private windows are not recorded anywhere, but the browser requests them with the cookies of your ordinary windows."

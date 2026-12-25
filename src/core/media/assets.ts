@@ -187,6 +187,19 @@ function withoutAnalysis(record: MediaRecord): MediaRecord {
   };
 }
 
+/** A video, sound or stream that can be saved, and that the user has not put aside. */
+export function isWorthKeeping(record: MediaRecord): boolean {
+  return (
+    record.category !== 'image' &&
+    record.category !== 'subtitle' &&
+    isDownloadable(record) &&
+    !record.hidden &&
+    !record.likelyAd &&
+    !record.partOf &&
+    !isInterfaceSound(record)
+  );
+}
+
 /**
  * What is kept of a page when its tab shows another one: the videos, sounds and
  * streams that can still be saved, with their other formats and subtitles.
@@ -194,12 +207,7 @@ function withoutAnalysis(record: MediaRecord): MediaRecord {
  */
 export function worthKeeping(records: readonly MediaRecord[]): MediaRecord[] {
   return groupAssets(records).assets.flatMap(({ primary, alternatives, subtitles }) =>
-    primary.category !== 'image' &&
-    primary.category !== 'subtitle' &&
-    isDownloadable(primary) &&
-    !primary.hidden &&
-    !primary.likelyAd &&
-    !isInterfaceSound(primary)
+    isWorthKeeping(primary)
       ? [primary, ...alternatives, ...subtitles]
           .filter((record) => !record.url.startsWith('data:'))
           .map(withoutAnalysis)

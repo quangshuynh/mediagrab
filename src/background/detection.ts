@@ -143,7 +143,7 @@ export class DetectionService {
         },
       );
       if (message.meta) this.store.updatePage(tabId, { meta: message.meta });
-    } else if (!known || originOf(known.pageUrl) !== originOf(topPageUrl)) {
+    } else if (!known || known.left || originOf(known.pageUrl) !== originOf(topPageUrl)) {
       this.store.startPage(tabId, {
         documentId: null,
         pageUrl: topPageUrl,
@@ -156,6 +156,16 @@ export class DetectionService {
       automatic,
     });
     return { active: true };
+  }
+
+  /**
+   * A page was left. What the tab shows next may be out of MediaGrab's sight.
+   * Only the document tells whose message this is: the browser may have put the
+   * page aside by now, and then its frame is no longer number 0.
+   */
+  handleLeft(sender: Browser.runtime.MessageSender): { active: boolean } {
+    if (sender.tab?.id != null) this.store.leavePage(sender.tab.id, sender.documentId ?? null);
+    return { active: false };
   }
 
   /**
@@ -210,7 +220,9 @@ export class DetectionService {
       this.store.dropDetectors(tabId, documentIds);
       this.store.removeRecords(
         tabId,
-        (record) => record.frameUrl != null && isSiteExcluded(record.frameUrl, settings),
+        ({ frameUrl, pageUrl }) =>
+          (frameUrl != null && isSiteExcluded(frameUrl, settings)) ||
+          (pageUrl !== tab.pageUrl && isSiteExcluded(pageUrl, settings)),
       );
     }
     return stopped;
@@ -304,7 +316,7 @@ export class DetectionService {
       tab != null &&
       tab.documentId != null &&
       tab.documentId !== details.documentId;
-    if (!tab || newTopDocument) {
+    if (!tab || tab.left || newTopDocument) {
       const tabInfo = await ext.tabs.get(details.tabId).catch(() => null);
       if (!tabInfo) return; // The tab no longer exists.
       const pageUrl = tabInfo.url ?? details.initiator ?? details.url;

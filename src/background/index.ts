@@ -49,7 +49,9 @@ export function setupBackground(): void {
   const origin = extensionOrigin();
   const store = new TabStore(new SessionPersistence('tab:'), {
     maxRecordsPerTab: 400,
+    maxEarlierPerTab: 100,
     maxTabs: 40,
+    keepEarlier: () => settings.privacy.keepEarlierMedia,
     now: Date.now,
     flushDelayMs: 250,
   });
@@ -148,6 +150,7 @@ export function setupBackground(): void {
       const parsed = parseDetectorMessage(message);
       if (!parsed) return Promise.resolve({ active: false });
       return ready.then(async () => {
+        if (parsed.type === 'detector/left') return detection.handleLeft(sender);
         if (parsed.type === 'detector/report') return detection.handleReport(parsed, sender);
         const answer = detection.handleHello(parsed, sender);
         if (answer.active) return answer;
@@ -276,6 +279,7 @@ export function setupBackground(): void {
       settings = migrateSettings(change.newValue);
       stopDetectors(detection.applyRules());
       forgetOldMedia();
+      if (!settings.privacy.keepEarlierMedia) store.forgetEarlier();
       void registration.sync().catch(logError('register the detector'));
       void applyHistoryRetention(settings).catch(logError('apply history retention'));
       for (const tabId of store.tabIds()) badge.schedule(tabId);

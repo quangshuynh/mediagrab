@@ -1,6 +1,7 @@
 import type { Page } from '@playwright/test';
 import { type MediaRecord } from '../../src/core/media/types';
-import { CDN, expect, type ExtensionSession, test, until } from './harness';
+import type { LibraryEntry } from '../../src/core/api';
+import { CDN, expect, type ExtensionSession, SITE, test, until } from './harness';
 
 /**
  * A synthetic course page, built after what a real classroom does: each lesson
@@ -234,6 +235,104 @@ test.describe('the course page in the popup', () => {
     // As the message says, the page brings a new address.
     await page.reload();
     await expect(entries(popup).getByRole('combobox', { name: 'Video quality' })).toBeVisible();
+  });
+});
+
+test.describe('lessons that were open before', () => {
+  const entries = (page: Page) =>
+    page.getByRole('list', { name: 'Detected media' }).locator(':scope > li');
+
+  test('are out of the way, and can still be found and saved', async ({ mg }) => {
+    const run = newRun('earlier');
+    const page = await mg.openPage(`/players/course.html?run=${run}`);
+    const tabId = await mg.tabId(page);
+    await settled(mg, tabId);
+    await page.click('[data-lesson="2"]');
+    await page.waitForFunction(() => document.title.startsWith('Lesson 2'));
+    await settled(mg, tabId);
+
+    const popup = await mg.popupFor(page);
+    await expect(entries(popup)).toHaveCount(1);
+    await expect(entries(popup)).toContainText('Lesson 2: Your first project');
+    await expect(entries(popup).getByRole('combobox', { name: 'Video quality' })).toBeVisible();
+
+    await popup.getByRole('combobox', { name: 'Show media of' }).selectOption('This site');
+    await expect(entries(popup)).toHaveCount(2);
+    const earlier = entries(popup).nth(1);
+    await expect(earlier).toContainText('Lesson 1: Welcome');
+    await expect(earlier.locator('[data-place]')).toHaveText('Earlier page');
+    // What the header says is about the page in front.
+    await expect(popup.getByText('1 found')).toBeVisible();
+    // One playlist and one of its qualities were read: those of the lesson that is open.
+    expect(await askedByMediaGrab(run)).toHaveLength(2);
+
+    await earlier.getByRole('button', { name: 'Check stream' }).click();
+    await earlier.getByRole('combobox', { name: 'Video quality' }).selectOption({ index: 1 });
+    await earlier.getByRole('button', { name: 'Download', exact: true }).click();
+    const [job] = await mg.waitForJobs((jobs) => jobs.some((one) => one.state === 'completed'));
+    expect(job?.filename).toContain('Lesson 1');
+  });
+
+  test('are marked in the library, which can show only them or the open pages', async ({ mg }) => {
+    const page = await mg.openPage('/players/course.html?run=library');
+    const tabId = await mg.tabId(page);
+    await settled(mg, tabId);
+    await page.click('[data-lesson="2"]');
+    await page.waitForFunction(() => document.title.startsWith('Lesson 2'));
+    await settled(mg, tabId);
+    const manager = await mg.extensionPage('manager.html#library');
+    const rows = manager.getByRole('main').getByRole('listitem');
+    await expect(rows).toHaveCount(2);
+    await expect(rows.nth(0)).toContainText('Lesson 2');
+    await expect(rows.nth(1).locator('[data-place]')).toHaveText('Earlier page');
+    const pages = manager.getByRole('combobox', { name: 'Pages' });
+    await pages.selectOption('Earlier pages');
+    await expect(rows).toHaveCount(1);
+    await expect(rows).toContainText('Lesson 1');
+    await pages.selectOption('Open pages');
+    await expect(rows).toHaveCount(1);
+    await expect(rows).toContainText('Lesson 2');
+    await pages.selectOption('All pages');
+    await manager.getByRole('combobox', { name: 'Group by' }).selectOption('Group by page');
+    await expect(manager.getByRole('heading', { level: 2 })).toHaveText([/^Lesson 2/, /^Lesson 1/]);
+  });
+
+  test('are forgotten when the user does not want them kept', async ({ mg }) => {
+    const page = await mg.openPage('/players/course.html?run=forgotten');
+    const tabId = await mg.tabId(page);
+    await settled(mg, tabId);
+    await page.goto(`${SITE}/images.html`);
+    const listed = async () =>
+      (await mg.send<{ records: LibraryEntry[] }>({ type: 'library/list' })).records.filter(
+        (record) => record.earlier,
+      );
+    await expect
+      .poll(async () => (await listed()).map((record) => record.title))
+      .toEqual(['Lesson 1: Welcome']);
+    await mg.updateSettings({ privacy: { keepEarlierMedia: false } });
+    await expect.poll(listed).toEqual([]);
+  });
+});
+
+test.describe('a page that MediaGrab sees only when asked', () => {
+  test.use({ build: 'standard' });
+
+  test('is an earlier page as soon as its tab shows another one', async ({ mg }) => {
+    const page = await mg.openPage('/players/course.html?run=asked');
+    await mg.triggerAction(page);
+    const tabId = await mg.tabId(page);
+    await settled(mg, tabId);
+    const found = async () =>
+      (await mg.send<{ records: LibraryEntry[] }>({ type: 'library/list' })).records.map(
+        (record) => [record.title, record.earlier],
+      );
+    expect(await found()).toContainEqual(['Lesson 1: Welcome', false]);
+    // MediaGrab has no access to this page, and nobody asks it to look.
+    await page.goto(`${CDN}/images.html`);
+    await expect.poll(found).toEqual([['Lesson 1: Welcome', true]]);
+    // The browser brings the page back as it was, without loading it. MediaGrab goes on watching it.
+    await page.goBack({ waitUntil: 'commit' });
+    await expect.poll(found).toContainEqual(['Lesson 1: Welcome', false]);
   });
 });
 

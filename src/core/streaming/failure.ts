@@ -84,8 +84,11 @@ export function isUnavailable(stream: StreamInfo | null | undefined): boolean {
     : false;
 }
 
-/** What happened and what helps, for the user. `error` says what is wrong with an invalid answer. */
-export function describeFailure(failure: StreamFailure, error: string): string {
+/**
+ * What happened and what helps, for the user. `error` says what is wrong with
+ * an invalid answer; `earlier` that the tab no longer shows the stream's page.
+ */
+export function describeFailure(failure: StreamFailure, error: string, earlier = false): string {
   const host = failure.origin ? new URL(failure.origin).hostname : 'The server';
   const status = failure.status == null ? '' : ` (HTTP ${failure.status})`;
   switch (failure.reason) {
@@ -100,16 +103,22 @@ export function describeFailure(failure: StreamFailure, error: string): string {
       }
       return (
         `${host} refused the request${status}. Some services answer only their own player, and ` +
-        'MediaGrab does not get around that. If the page has been open for a while, reload it, ' +
-        'start the video and check again.'
+        'MediaGrab does not get around that. ' +
+        (earlier
+          ? 'Its address may also be too old: open its page again, start the video and check there.'
+          : 'If the page has been open for a while, reload it, start the video and check again.')
       );
     case 'expired':
       return (
-        `The address of this stream has expired${status}. Reload the page or start the video ` +
-        'again: MediaGrab then finds the new address.'
+        `The address of this stream has expired${status}. ` +
+        (earlier ? 'Open its page again' : 'Reload the page or start the video again') +
+        ': MediaGrab then finds the new address.'
       );
     case 'not-found':
-      return `${host} has nothing at this address any more${status}. Reload the page to find the current one.`;
+      return (
+        `${host} has nothing at this address any more${status}. ` +
+        `${earlier ? 'Open its page again' : 'Reload the page'} to find the current one.`
+      );
     case 'rate-limited':
       return `${host} asks for a break after too many requests${status}. Check again in a few minutes.`;
     case 'server-error':

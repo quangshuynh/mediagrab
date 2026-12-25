@@ -41,6 +41,8 @@ export interface TabStateResponse {
   restricted: boolean;
   /** Excluded by the user's site rules. */
   excluded: boolean;
+  /** The tab belongs to a private window. */
+  incognito: boolean;
   /** Private window while "Work in private windows" is off. */
   incognitoBlocked: boolean;
   hostAccess: HostAccess;
@@ -49,6 +51,8 @@ export interface TabStateResponse {
   /** The detector has reported for the current page. */
   scanned: boolean;
   records: MediaRecord[];
+  /** Where else there is something to save: on other pages of this site, or only on other sites. */
+  elsewhere: 'site' | 'other' | null;
   segmentCount: number;
   meta: PageMeta | null;
   stats: ScanStats | null;
@@ -66,6 +70,10 @@ export interface DownloadStartResponse {
 
 export interface LibraryEntry extends MediaRecord {
   siteName: string | null;
+  /** Found on a page that its tab no longer shows. */
+  earlier: boolean;
+  /** Found in a private window. */
+  incognito: boolean;
 }
 
 export type UiPortMessage = {

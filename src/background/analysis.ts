@@ -67,7 +67,7 @@ export class StreamAnalyzer {
         return Promise.resolve(this.patch(record, { deferred: true }));
       }
     }
-    const work = this.run(record).finally(() => this.running.delete(mediaId));
+    const work = this.run(record, automatic).finally(() => this.running.delete(mediaId));
     this.running.set(mediaId, work);
     return work;
   }
@@ -83,12 +83,17 @@ export class StreamAnalyzer {
     }
   }
 
-  private async run(record: MediaRecord): Promise<MediaRecord | null> {
+  private async run(record: MediaRecord, automatic: boolean): Promise<MediaRecord | null> {
     const { store, streams } = this.deps;
     const { url, stream } = record;
     if (!stream) return null;
     this.patch(record, { state: 'analyzing', error: null, failure: null, deferred: false });
     await this.slot();
+    if (automatic && this.isRefusing(record)) {
+      // The server refused others while this one was waiting.
+      this.release();
+      return this.patch(record, { state: 'pending', deferred: true });
+    }
     let result: AnalyzeResult;
     try {
       result = await streams.analyze(url, stream.protocol);
@@ -128,8 +133,10 @@ export class StreamAnalyzer {
   }
 
   private fail(record: MediaRecord, failure: StreamFailure, error = ''): MediaRecord | null {
-    return this.deps.store.updateRecord(record.tabId, record.id, (current) =>
-      applyStreamFailure(current, failure, error),
+    const { store } = this.deps;
+    const earlier = !store.records(record.tabId).some(({ id }) => id === record.id);
+    return store.updateRecord(record.tabId, record.id, (current) =>
+      applyStreamFailure(current, failure, error, earlier),
     );
   }
 

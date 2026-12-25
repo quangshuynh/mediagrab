@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { fakeBrowser } from 'wxt/testing/fake-browser';
 import { item } from '../content/scan';
+import type { MediaRecord } from '../core/media/types';
 import type { DetectorMessage } from '../core/messages';
 import { DEFAULT_SETTINGS, type Settings } from '../core/settings/settings';
 import { DetectionService, type NetworkDetails } from './detection';
@@ -20,6 +21,8 @@ beforeEach(async () => {
 function newStore() {
   return new TabStore(new MemoryPersistence(), {
     maxRecordsPerTab: 50,
+    maxEarlierPerTab: 100,
+    keepEarlier: () => true,
     maxTabs: 5,
     now: () => 1000,
     flushDelayMs: 0,
@@ -552,6 +555,59 @@ describe('page boundaries', () => {
     );
     detection.handleHello(topHello({ manual: true }), topSender({ documentId: 'doc-top-2' }));
     expect(store.records(tabId).map((record) => record.url)).toEqual(['https://cdn.test/b.mp4']);
+  });
+});
+
+describe('DetectionService pages that are left', () => {
+  const lesson = topHello();
+  const urls = (records: MediaRecord[]) => records.map((record) => record.url);
+
+  it('no longer calls their media media of this page', () => {
+    const { store, detection } = setup();
+    detection.handleHello(lesson, topSender());
+    detection.handleReport(reportOf(lesson, 'https://cdn.test/a.mp4'), topSender());
+    // A frame that goes away says nothing about the page around it.
+    detection.handleLeft(frameSender());
+    expect(urls(store.records(tabId))).toEqual(['https://cdn.test/a.mp4']);
+    // The browser keeps the page for a while in case the user returns.
+    detection.handleLeft(topSender({ frameId: 4, documentLifecycle: 'cached' }));
+    expect(store.records(tabId)).toEqual([]);
+    expect(urls(store.earlier(tabId))).toEqual(['https://cdn.test/a.mp4']);
+    // What the old page still had to say comes too late.
+    const late = detection.handleReport(reportOf(lesson, 'https://cdn.test/b.mp4'), topSender());
+    expect(late).toEqual({ active: false });
+  });
+
+  it('starts the next page with the first thing that any of its documents loads', async () => {
+    const { store, detection } = setup();
+    detection.handleHello(lesson, topSender());
+    detection.handleReport(reportOf(lesson, 'https://cdn.test/a.mp4'), topSender());
+    detection.handleLeft(topSender());
+    await detection.handleNetwork(
+      response({ frameId: 7, documentId: 'doc-player', url: 'https://cdn.test/b.mp4' }),
+    );
+    expect(urls(store.records(tabId))).toEqual(['https://cdn.test/b.mp4']);
+    expect(urls(store.earlier(tabId))).toEqual(['https://cdn.test/a.mp4']);
+  });
+
+  it('forgets media of earlier pages whose site is excluded now', () => {
+    const { store, detection, change } = setupChanging(['school.test', 'site.test']);
+    detection.handleHello(lesson, topSender());
+    detection.handleReport(reportOf(lesson, 'https://cdn.test/a.mp4'), topSender());
+    const next = topHello({
+      pageUrl: 'https://site.test/next',
+      frameUrl: 'https://site.test/next',
+    });
+    detection.handleHello(next, topSender({ documentId: 'doc-next' }));
+    detection.handleReport(
+      reportOf(next, 'https://cdn.test/b.mp4'),
+      topSender({ documentId: 'doc-next' }),
+    );
+    expect(urls(store.earlier(tabId))).toEqual(['https://cdn.test/a.mp4']);
+    change({ blocklist: ['school.test'] });
+    detection.applyRules();
+    expect(store.earlier(tabId)).toEqual([]);
+    expect(urls(store.records(tabId))).toEqual(['https://cdn.test/b.mp4']);
   });
 });
 

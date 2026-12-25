@@ -45,6 +45,8 @@ function hub(ready: Promise<unknown>) {
   const ports = new PortHub({
     store: new TabStore(new MemoryPersistence(), {
       maxRecordsPerTab: 5,
+      maxEarlierPerTab: 100,
+      keepEarlier: () => true,
       maxTabs: 3,
       now: () => 1000,
       flushDelayMs: 0,

@@ -76,12 +76,17 @@ async function ask<T>(message: unknown): Promise<T> {
 const media = async () =>
   (await ask<{ records: LibraryEntry[] }>({ type: 'library/list' })).records;
 
-/** Leaves a video in the session storage, as an earlier run of the worker does. */
-async function rememberVideo(lastSeenAt: number): Promise<void> {
+/**
+ * Leaves a video in the session storage, as an earlier run of the worker does.
+ * Its tab may show another page since then.
+ */
+async function rememberVideo(lastSeenAt: number, nextPage?: string): Promise<void> {
   const { id: tabId = 0 } = await fakeBrowser.tabs.create({ url: 'https://example.com/watch' });
   const stored = new MemoryPersistence();
   const store = new TabStore(stored, {
     maxRecordsPerTab: 5,
+    maxEarlierPerTab: 100,
+    keepEarlier: () => true,
     maxTabs: 5,
     now: () => lastSeenAt,
     flushDelayMs: 0,
@@ -95,6 +100,10 @@ async function rememberVideo(lastSeenAt: number): Promise<void> {
   const video = classifyCandidate(emptyCandidate('https://example.com/clip.mp4', 'dom'));
   if (video.kind !== 'media') throw new Error('expected media');
   store.ingest(tabId, [video], 0);
+  if (nextPage) {
+    const page = { documentId: 'next', pageUrl: nextPage, pageTitle: 'Next', incognito: false };
+    store.startPage(tabId, page);
+  }
   await store.flush();
   await fakeBrowser.storage.session.set(await stored.getAll());
 }
@@ -151,6 +160,22 @@ describe('background', () => {
       [SETTINGS_STORAGE_KEY]: {
         ...DEFAULT_SETTINGS,
         privacy: { ...DEFAULT_SETTINGS.privacy, mediaRetentionMinutes: 15 },
+      },
+    });
+    await settle();
+    expect(await media()).toEqual([]);
+  });
+
+  it('forgets media of earlier pages as soon as the user does not want them kept', async () => {
+    fakeApis();
+    await rememberVideo(Date.now(), 'https://example.com/next');
+    setupBackground();
+    await settle();
+    expect(await media()).toMatchObject([{ earlier: true, pageUrl: 'https://example.com/watch' }]);
+    await fakeBrowser.storage.local.set({
+      [SETTINGS_STORAGE_KEY]: {
+        ...DEFAULT_SETTINGS,
+        privacy: { ...DEFAULT_SETTINGS.privacy, keepEarlierMedia: false },
       },
     });
     await settle();

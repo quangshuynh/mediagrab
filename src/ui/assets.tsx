@@ -57,6 +57,25 @@ export function PlayerNote({ note, shown }: { note: string; shown: boolean }) {
   );
 }
 
+/** The page an entry was found on, marked when it is not the one that is open. */
+export function PageNote({ record, mark }: { record: MediaRecord; mark: string | null }) {
+  return (
+    <p className="mt-0.5 flex min-w-0 items-baseline gap-1.5 text-[12px] text-faint">
+      {mark ? (
+        <span
+          className="shrink-0 rounded border border-line px-1 text-[11px] text-muted"
+          data-place
+        >
+          {mark}
+        </span>
+      ) : null}
+      <span className="truncate" title={record.pageUrl}>
+        {record.pageTitle || record.pageUrl}
+      </span>
+    </p>
+  );
+}
+
 const plural = (count: number, one: string, many = `${one}s`) =>
   `${count} ${count === 1 ? one : many}`;
 

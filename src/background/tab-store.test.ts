@@ -5,9 +5,9 @@ import {
   type ClassifiedMedia,
   type ClassifyOptions,
 } from '../core/media/classify';
-import type { StreamAnalysis } from '../core/media/types';
+import type { MediaRecord, StreamAnalysis } from '../core/media/types';
 import { applyStreamAnalysis } from '../core/streaming/apply';
-import { MemoryPersistence, TabStore } from './tab-store';
+import { MemoryPersistence, TabStore, type PageStart, type TabStoreOptions } from './tab-store';
 
 function classified(
   url: string,
@@ -19,12 +19,19 @@ function classified(
   return result;
 }
 
-function createStore(persistence = new MemoryPersistence(), clock = { now: 1000 }) {
+function createStore(
+  persistence = new MemoryPersistence(),
+  clock = { now: 1000 },
+  options: Partial<TabStoreOptions> = {},
+) {
   const store = new TabStore(persistence, {
     maxRecordsPerTab: 5,
+    maxEarlierPerTab: 3,
     maxTabs: 3,
+    keepEarlier: () => true,
     now: () => clock.now,
     flushDelayMs: 0,
+    ...options,
   });
   return { store, persistence, clock };
 }
@@ -1069,5 +1076,182 @@ describe('TabStore qualities of a stream', () => {
     expect(kept.filter((category) => category === 'image')).toHaveLength(1);
     expect(store.records(1)).toHaveLength(5);
     expect(store.records(1).some((record) => record.url.startsWith(LESSON))).toBe(true);
+  });
+});
+
+describe('TabStore media of earlier pages', () => {
+  const file = (name: string, overrides: Partial<MediaCandidate> = {}) =>
+    classified(`https://cdn.site.test/${name}`, { domSource: 'video', ...overrides });
+  const names = (records: MediaRecord[]) => records.map((record) => record.filename);
+  const goTo = (store: TabStore, path: string, options: Partial<PageStart> = {}) =>
+    store.startPage(1, {
+      ...page(1, `doc-${path}`),
+      pageUrl: `https://site1.test/${path}`,
+      ...options,
+    });
+
+  it('keeps what could be saved, apart from the page that is shown', () => {
+    const { store } = createStore();
+    goTo(store, 'one');
+    store.ingest(1, [file('one.mp4'), file('photo.jpg', { domSource: 'img' })], 0);
+    goTo(store, 'two');
+    expect(store.records(1)).toEqual([]);
+    expect(names(store.earlier(1))).toEqual(['one.mp4']);
+    expect(store.earlier(1)[0]?.pageUrl).toBe('https://site1.test/one');
+    store.ingest(1, [file('two.mp4')], 0);
+    expect(names(store.records(1))).toEqual(['two.mp4']);
+  });
+
+  it('lists media only once when the page that is shown has it too', () => {
+    const { store } = createStore();
+    goTo(store, 'one');
+    store.ingest(1, [file('intro.mp4')], 0);
+    goTo(store, 'two');
+    store.ingest(1, [file('intro.mp4')], 0);
+    expect(names(store.records(1))).toEqual(['intro.mp4']);
+    expect(store.earlier(1)).toEqual([]);
+    expect(store.find(1, store.records(1)[0]!.id)?.pageUrl).toBe('https://site1.test/two');
+  });
+
+  it('keeps a page as it was last seen when it is opened or loaded again', () => {
+    const { store } = createStore();
+    goTo(store, 'one');
+    // An address that changes with each visit, and nothing in it says whose it is.
+    store.ingest(1, [file('one.mp4?visit=1')], 0);
+    goTo(store, 'one', { documentId: 'reloaded' });
+    expect(store.earlier(1)).toEqual([]);
+    store.ingest(1, [file('one.mp4?visit=2')], 0);
+    goTo(store, 'two');
+    store.ingest(1, [file('two.mp4')], 0);
+    goTo(store, 'one', { documentId: 'returned' });
+    expect(names(store.earlier(1))).toEqual(['two.mp4']);
+  });
+
+  it('keeps it when the page that is shown only had it for a while', () => {
+    const { store } = createStore();
+    const player = file('mini.mp4', { elementKey: 'm1', play: 1 });
+    goTo(store, 'one');
+    store.ingest(1, [player], 0);
+    goTo(store, 'two');
+    store.ingest(1, [{ ...player, inherited: true }], 0);
+    expect(store.earlier(1)).toEqual([]);
+    store.leave(1, [player]);
+    expect(names(store.earlier(1))).toEqual(['mini.mp4']);
+  });
+
+  it('knows what each page says about itself', () => {
+    const { store } = createStore();
+    const about = (siteName: string) => ({
+      meta: { siteName, author: null, publisher: null, license: null, licenseUrl: null },
+    });
+    goTo(store, 'one');
+    store.updatePage(1, about('First'));
+    store.ingest(1, [file('one.mp4')], 0);
+    goTo(store, 'two');
+    store.updatePage(1, about('Second'));
+    store.ingest(1, [file('two.mp4')], 0);
+    const siteOf = (record: MediaRecord) => store.metaOf(record)?.siteName;
+    expect(store.earlier(1).map(siteOf)).toEqual(['First']);
+    expect(store.records(1).map(siteOf)).toEqual(['Second']);
+  });
+
+  it('makes room for new pages, and forgets what is too old', () => {
+    const { store, clock } = createStore();
+    for (const name of ['a', 'b', 'c', 'd', 'e']) {
+      goTo(store, name);
+      clock.now += 1000;
+      store.ingest(1, [file(`${name}.mp4`)], 0);
+    }
+    goTo(store, 'last');
+    // At most three in this store.
+    expect(names(store.earlier(1))).toEqual(['c.mp4', 'd.mp4', 'e.mp4']);
+    store.prune(1500);
+    expect(names(store.earlier(1))).toEqual(['d.mp4', 'e.mp4']);
+  });
+
+  it('finds, updates, hides and removes it like the media of the page', () => {
+    const { store } = createStore();
+    goTo(store, 'one');
+    store.ingest(1, [file('one.mp4')], 0);
+    goTo(store, 'two');
+    const [{ id }] = store.earlier(1) as [MediaRecord];
+    store.updateRecord(1, id, (record) => ({ ...record, title: 'One' }));
+    expect(store.find(1, id)?.title).toBe('One');
+    store.setHidden(1, [id], true);
+    expect(store.earlier(1)[0]?.hidden).toBe(true);
+    expect(store.records(1)).toEqual([]);
+    store.removeRecords(1, (record) => record.title === 'One');
+    expect(store.earlier(1)).toEqual([]);
+  });
+
+  it('keeps none in private windows, when the user does not want it, or once it was cleared', () => {
+    const { store } = createStore();
+    goTo(store, 'one', { incognito: true });
+    store.ingest(1, [file('one.mp4')], 0);
+    goTo(store, 'two', { incognito: true });
+    expect(store.earlier(1)).toEqual([]);
+
+    const plain = createStore(undefined, undefined, { keepEarlier: () => false }).store;
+    goTo(plain, 'one');
+    plain.ingest(1, [file('one.mp4')], 0);
+    goTo(plain, 'two');
+    expect(plain.earlier(1)).toEqual([]);
+
+    const cleared = createStore().store;
+    goTo(cleared, 'one');
+    cleared.ingest(1, [file('one.mp4')], 0);
+    goTo(cleared, 'two');
+    cleared.forgetEarlier();
+    expect(cleared.earlier(1)).toEqual([]);
+  });
+
+  it('counts as an earlier page as soon as it was left, whatever comes next', () => {
+    const { store } = createStore();
+    goTo(store, 'one');
+    store.acceptDetector(1, 'doc-one', { origin: 'https://site1.test', automatic: false });
+    store.ingest(1, [file('one.mp4'), file('photo.jpg', { domSource: 'img' })], 0);
+    // Another document of the tab, such as a frame, says nothing about the page.
+    store.leavePage(1, 'doc-frame');
+    expect(store.records(1)).toHaveLength(2);
+    store.leavePage(1, 'doc-one');
+    expect(store.get(1)?.left).toBe(true);
+    expect(store.records(1)).toEqual([]);
+    expect(names(store.earlier(1))).toEqual(['one.mp4']);
+    expect(store.detectors(1)).toEqual({});
+    goTo(store, 'two');
+    expect(store.get(1)?.left).toBeFalsy();
+    expect(names(store.earlier(1))).toEqual(['one.mp4']);
+  });
+
+  it('belongs to the page again when the browser brings that page back', () => {
+    const { store } = createStore();
+    goTo(store, 'one');
+    store.ingest(1, [file('one.mp4', { size: 2048 })], 0);
+    store.leavePage(1, 'doc-one');
+    goTo(store, 'one');
+    expect(store.get(1)?.left).toBeFalsy();
+    expect(store.earlier(1)).toEqual([]);
+    // Its size is not found out again: the page has no reason to load the file once more.
+    expect(store.records(1)).toMatchObject([{ filename: 'one.mp4', size: 2048 }]);
+  });
+
+  it('is gone at once when a page is left of which nothing may be kept', () => {
+    const { store } = createStore();
+    goTo(store, 'one', { incognito: true });
+    store.ingest(1, [file('one.mp4')], 0);
+    store.leavePage(1, 'doc-one');
+    expect(store.records(1)).toEqual([]);
+    expect(store.earlier(1)).toEqual([]);
+  });
+
+  it('has it again after the service worker was stopped', async () => {
+    const { store, persistence } = createStore();
+    goTo(store, 'one');
+    store.ingest(1, [file('one.mp4')], 0);
+    goTo(store, 'two');
+    await store.flush();
+    const restored = createStore(persistence).store;
+    await restored.load();
+    expect(names(restored.earlier(1))).toEqual(['one.mp4']);
   });
 });

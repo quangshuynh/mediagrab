@@ -101,6 +101,22 @@ describe('describeFailure', () => {
     const ended = `https://cdn.test/a.m3u8?expires=${now / 1000 - 5}`;
     expect(describeAs(answered(403, ended))).toMatch(/expired.*reload/is);
   });
+
+  it('does not send the user to reload another page than the one it was found on', () => {
+    for (const request of [
+      answered(403),
+      answered(404),
+      answered(403, `https://cdn.test/a.m3u8?expires=${now / 1000 - 5}`),
+    ]) {
+      const failure = failureOf(
+        { error: 'x', code: 'network', request },
+        { access: true, online: true, now },
+      );
+      expect(describeFailure(failure, 'x')).toMatch(/reload/i);
+      expect(describeFailure(failure, 'x', true)).not.toMatch(/reload/i);
+      expect(describeFailure(failure, 'x', true)).toMatch(/open its page again/i);
+    }
+  });
 });
 
 describe('what a failure means for the list', () => {

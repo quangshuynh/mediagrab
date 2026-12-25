@@ -56,6 +56,8 @@ describe('StreamAnalyzer', () => {
     online = true;
     store = new TabStore(new MemoryPersistence(), {
       maxRecordsPerTab: 50,
+      maxEarlierPerTab: 100,
+      keepEarlier: () => true,
       maxTabs: 3,
       now: () => NOW,
       flushDelayMs: 0,
@@ -133,6 +135,18 @@ describe('StreamAnalyzer', () => {
     expect(stream(ids[2])).toMatchObject({ state: 'failed', deferred: false });
   });
 
+  it('also leaves out the streams that were waiting in line when the server refused', async () => {
+    const ids = add(...Array.from({ length: 9 }, (_, index) => `https://cdn.test/${index}.m3u8`));
+    answer = refused;
+    await Promise.all(ids.map((id) => analyzer.analyze(1, id, { automatic: true })));
+    expect(analyze).toHaveBeenCalledTimes(4);
+    expect(stream(ids[8])).toMatchObject({ state: 'pending', deferred: true });
+    // The user can still have one of them read.
+    answer = () => ({ ok: true, analysis });
+    await analyzer.analyze(1, ids[8] ?? '');
+    expect(stream(ids[8])).toMatchObject({ state: 'ready' });
+  });
+
   it('does not ask by itself for an address that has expired', async () => {
     const [id = ''] = add(`https://cdn.test/one.m3u8?expires=${NOW / 1000 - 10}&signature=x`);
     await analyzer.analyze(1, id, { automatic: true });
@@ -167,6 +181,22 @@ describe('StreamAnalyzer', () => {
     await analyzer.accessChanged();
     expect(stream(waiting)?.state).toBe('pending');
     expect(stream(gone)?.state).toBe('failed');
+  });
+
+  it('also reads streams of earlier pages when the user asks, and says where to go', async () => {
+    const [id = ''] = add('https://cdn.test/one.m3u8');
+    store.startPage(1, {
+      documentId: 'next',
+      pageUrl: 'https://site.test/next',
+      pageTitle: 'Next',
+      incognito: false,
+    });
+    answer = refused;
+    const failed = await analyzer.analyze(1, id);
+    expect(failed?.stream?.error).toContain('open its page again');
+    answer = () => ({ ok: true, analysis });
+    expect(await analyzer.analyze(1, id)).toMatchObject({ stream: { state: 'ready' } });
+    expect(store.records(1)).toEqual([]);
   });
 
   it('works on a few manifests at a time', async () => {

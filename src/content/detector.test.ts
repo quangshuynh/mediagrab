@@ -17,6 +17,8 @@ let answer: (message: Message) => { active: boolean } | undefined;
 let listeners: Listener[] = [];
 
 const types = () => sent.map((message) => message.type.replace('detector/', ''));
+const titles = () =>
+  sent.flatMap((message) => (message.type === 'detector/left' ? [] : [message.pageTitle]));
 const reportedUrls = () =>
   sent.flatMap((message) =>
     message.type === 'detector/report' ? message.items.map((item) => item.url) : [],
@@ -233,7 +235,7 @@ describe('detector', () => {
     document.title = 'Second video';
     await settle();
     expect(types()).toEqual(['hello', 'report']);
-    expect(sent.map((message) => message.pageTitle)).toEqual(['Second video', 'Second video']);
+    expect(titles()).toEqual(['Second video', 'Second video']);
     // The names of files do not depend on the page's title.
     expect(reportedUrls()).toEqual(['blob:https://site.test/1']);
   });
@@ -254,7 +256,7 @@ describe('detector', () => {
     sent = [];
     document.title = 'Next page';
     await settle();
-    expect(sent.map((message) => message.pageTitle)).toEqual(['Next page']);
+    expect(titles()).toEqual(['Next page']);
   });
 
   it('leaves a page alone until the user sees it', async () => {
@@ -269,6 +271,28 @@ describe('detector', () => {
     await settle();
     expect(reportedUrls()).toEqual(['https://cdn.test/first.mp4']);
     delete page.prerendering;
+  });
+});
+
+describe('a page that is left', () => {
+  it('says so, and is watched again when the browser brings it back', async () => {
+    addVideo('https://cdn.test/first.mp4');
+    startDetector();
+    await settle();
+    sent = [];
+    // Nobody is there any more to receive an answer.
+    vi.mocked(ext.runtime.sendMessage).mockImplementationOnce(((message: Message) => {
+      sent.push(message);
+      return Promise.reject(new Error('The message port closed before a response was received.'));
+    }) as never);
+    window.dispatchEvent(new Event('pagehide'));
+    await settle();
+    expect(types()).toEqual(['left']);
+
+    window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }));
+    await settle();
+    expect(types()).toEqual(['left', 'hello', 'report']);
+    expect(reportedUrls()).toContain('https://cdn.test/first.mp4');
   });
 });
 

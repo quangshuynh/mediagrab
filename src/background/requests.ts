@@ -9,11 +9,12 @@ import { uniquePaths } from '../core/download/filename';
 import { buildDownloadPath, mediaInfoFromRecord } from '../core/download/history';
 import { createJob } from '../core/download/state';
 import type { DownloadJob } from '../core/download/types';
+import { isWorthKeeping } from '../core/media/assets';
 import { extensionForMime, extensionFromUrl } from '../core/media/formats';
 import { selectAudioRendition, selectVideoRendition } from '../core/media/quality';
 import type { MediaRecord, StreamRendition } from '../core/media/types';
 import type { DownloadItemRequest } from '../core/messages';
-import { isRestrictedPageUrl, stripHash } from '../core/security/url';
+import { isRestrictedPageUrl, siteDomain, stripHash } from '../core/security/url';
 import { isAutoDetectionAllowed, isSiteExcluded, type Settings } from '../core/settings/settings';
 import { ext, type Browser } from '../platform/browser';
 import { hasOriginAccess, hostAccessFor } from '../platform/permissions';
@@ -72,6 +73,28 @@ async function pageDiagnostics(
   };
 }
 
+/** Whether pages that the user is not looking at have something that could be saved. */
+function mediaElsewhere(
+  store: TabStore,
+  tabId: number,
+  pageUrl: string | null,
+  incognito: boolean,
+): TabStateResponse['elsewhere'] {
+  const site = pageUrl ? siteDomain(pageUrl) : null;
+  let found: TabStateResponse['elsewhere'] = null;
+  for (const other of store.tabIds()) {
+    if ((store.get(other)?.incognito ?? false) !== incognito) continue;
+    for (const page of store.pages(other)) {
+      if (other === tabId && !page.earlier) continue;
+      const sameSite = site != null && siteDomain(page.pageUrl) === site;
+      if ((found && !sameSite) || !page.records.some(isWorthKeeping)) continue;
+      if (sameSite) return 'site';
+      found = 'other';
+    }
+  }
+  return found;
+}
+
 export async function buildTabState(
   tabId: number,
   store: TabStore,
@@ -84,10 +107,10 @@ export async function buildTabState(
     tabInfo = undefined;
   }
   const state = store.get(tabId);
-  const pageUrl = tabInfo?.url ?? state?.pageUrl ?? null;
+  const pageUrl = tabInfo?.url ?? (state?.left ? null : state?.pageUrl) ?? null;
   // The tab moved to another page that MediaGrab has not scanned: hide the old results.
   const stale = Boolean(
-    tabInfo?.url && state && stripHash(tabInfo.url) !== stripHash(state.pageUrl),
+    state?.left || (tabInfo?.url && state && stripHash(tabInfo.url) !== stripHash(state.pageUrl)),
   );
   const incognito = tabInfo?.incognito ?? state?.incognito ?? false;
   const restricted = pageUrl ? isRestrictedPageUrl(pageUrl) : false;
@@ -98,12 +121,14 @@ export async function buildTabState(
     pageTitle: tabInfo?.title ?? state?.pageTitle ?? null,
     restricted,
     excluded: pageUrl ? isSiteExcluded(pageUrl, settings) : false,
+    incognito,
     incognitoBlocked: incognito && !settings.privacy.allowIncognito,
     hostAccess,
     autoDetect:
       hostAccess !== 'none' && pageUrl != null && isAutoDetectionAllowed(pageUrl, settings),
     scanned: !stale && (state?.scanned ?? false),
     records: stale ? [] : store.records(tabId),
+    elsewhere: mediaElsewhere(store, tabId, pageUrl, incognito),
     segmentCount: stale ? 0 : (state?.segmentCount ?? 0),
     meta: stale ? null : (state?.meta ?? null),
     stats: stale ? null : (state?.stats ?? null),
@@ -113,12 +138,15 @@ export async function buildTabState(
 
 export function buildLibrary(store: TabStore): LibraryEntry[] {
   return store.tabIds().flatMap((tabId) => {
-    const tab = store.get(tabId);
-    if (!tab) return [];
-    return Object.values(tab.records).map((record) => ({
-      ...record,
-      siteName: tab.meta?.siteName ?? null,
-    }));
+    const incognito = store.get(tabId)?.incognito ?? false;
+    return store.pages(tabId).flatMap(({ records, meta, earlier }) =>
+      records.map((record) => ({
+        ...record,
+        siteName: meta?.siteName ?? null,
+        earlier,
+        incognito,
+      })),
+    );
   });
 }
 
@@ -148,7 +176,7 @@ export function buildJobs(
 
   for (const item of items) {
     const tab = store.get(item.tabId);
-    const record = tab?.records[item.mediaId];
+    const record = store.find(item.tabId, item.mediaId);
     if (!tab || !record) {
       errors.push({
         mediaId: item.mediaId,
@@ -188,7 +216,7 @@ export function buildJobs(
             ...(variantExtension ? { extension: variantExtension } : {}),
             quality: variant?.label ?? null,
           }),
-          media: mediaInfoFromRecord(record, tab.meta, variant?.label ?? null),
+          media: mediaInfoFromRecord(record, store.metaOf(record), variant?.label ?? null),
         }),
       );
       continue;
@@ -230,7 +258,7 @@ export function buildJobs(
         extension: streamExtension(record, video),
         quality: video?.label ?? null,
       }),
-      media: mediaInfoFromRecord(record, tab.meta, video?.label ?? null),
+      media: mediaInfoFromRecord(record, store.metaOf(record), video?.label ?? null),
     });
     job.stream = {
       protocol: analysis.protocol,

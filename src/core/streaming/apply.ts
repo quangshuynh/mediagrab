@@ -53,10 +53,9 @@ export function applyStreamFailure(
   record: MediaRecord,
   failure: StreamFailure,
   error: string,
+  earlier = false,
 ): MediaRecord {
   if (!record.stream) return record;
-  return {
-    ...record,
-    stream: { ...record.stream, state: 'failed', error: describeFailure(failure, error), failure },
-  };
+  const text = describeFailure(failure, error, earlier);
+  return { ...record, stream: { ...record.stream, state: 'failed', error: text, failure } };
 }

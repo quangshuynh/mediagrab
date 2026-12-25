@@ -36,6 +36,7 @@ import {
   type PageStatus as PageStatusCode,
   type PlayerStatus,
 } from '../core/media/status';
+import { currentFirst, mediaInScope, type ListedMedia, type MediaScope } from '../core/media/scope';
 import { MEDIA_CATEGORIES, type MediaRecord } from '../core/media/types';
 import type { StreamSelection } from '../core/messages';
 import { siteDomain } from '../core/security/url';
@@ -45,6 +46,7 @@ import { ext } from '../platform/browser';
 import { requestSiteAccess } from '../platform/permissions';
 import {
   AssetExtras,
+  PageNote,
   PlayerNote,
   playerNote,
   shownRecord,
@@ -94,6 +96,12 @@ const SORT_OPTIONS: ReadonlyArray<{ value: SortKey; label: string }> = [
   { value: 'name', label: 'Name' },
 ];
 
+const SCOPE_OPTIONS: ReadonlyArray<{ value: MediaScope; label: string }> = [
+  { value: 'page', label: 'This page' },
+  { value: 'site', label: 'This site' },
+  { value: 'all', label: 'All pages' },
+];
+
 async function resolveTabId(): Promise<number | null> {
   // `?tab=<id>` lets the popup be opened as a page for a specific tab (testing, screenshots).
   const fromQuery = new URLSearchParams(location.search).get('tab');
@@ -113,6 +121,7 @@ export function PopupApp() {
   const [tabId, setTabId] = useState<number | null | undefined>(undefined);
   const [scanRequest, setScanRequest] = useState(0);
   const [scanResult, setScanResult] = useState<ScanResult | null>(null);
+  const [scope, setScope] = useState<MediaScope>('page');
   const [category, setCategory] = useState<CategoryFilter>('all');
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState<SortKey>('relevance');
@@ -126,8 +135,8 @@ export function PopupApp() {
     void resolveTabId().then(setTabId);
   }, []);
 
-  const { tabState, jobs } = useBackground(
-    { tabId: tabId ?? null, downloads: true, library: false },
+  const { tabState, jobs, library } = useBackground(
+    { tabId: tabId ?? null, downloads: true, library: scope !== 'page' },
     tabId != null,
   );
 
@@ -158,14 +167,34 @@ export function PopupApp() {
     () => filterOptionsFromSettings(settings, { category, query, showHidden }),
     [settings, category, query, showHidden],
   );
-  const list = useMemo(() => groupAssets(tabState?.records ?? []), [tabState]);
+  const records = useMemo(
+    () => new Map((tabState?.records ?? []).map((record) => [record.id, record])),
+    [tabState],
+  );
+  const list = useMemo(
+    () => groupAssets<ListedMedia>(tabState ? mediaInScope(scope, tabState, library) : []),
+    [scope, tabState, library],
+  );
   const counts = useMemo(() => countAssets(list, filterOptions), [list, filterOptions]);
+  const onThisPage = useMemo(
+    () => countAssets(groupAssets([...records.values()]), filterOptionsFromSettings(settings)).all,
+    [records, settings],
+  );
   const shown = useMemo(() => {
     const { assets, unassigned } = filterAssets(list, filterOptions);
-    return { assets: sortAssets(assets, sort, sort === 'name' ? 'asc' : 'desc'), unassigned };
-  }, [list, filterOptions, sort]);
+    const sorted = sortAssets(assets, sort, sort === 'name' ? 'asc' : 'desc');
+    const isCurrent = (record: MediaRecord) => records.has(record.id);
+    return {
+      assets: sort === 'relevance' ? currentFirst(sorted, isCurrent) : sorted,
+      // Those of other pages are not worth a line: nothing says what they are.
+      unassigned: unassigned.filter(isCurrent),
+    };
+  }, [list, filterOptions, sort, records]);
   const [rowLimit, moreRows] = useRowLimit(shown.assets.length);
-  const checking = useStreamChecks(shown.assets.map((asset) => asset.primary));
+  // A page that was left is not a reason to ask its servers for anything.
+  const checking = useStreamChecks(
+    shown.assets.map((asset) => asset.primary).filter((record) => !record.earlier),
+  );
   const isEmpty = shown.assets.length === 0 && shown.unassigned.length === 0;
   const hiddenCount = list.assets.filter((asset) => asset.primary.hidden).length;
   const jobsByMedia = useMemo(() => latestJobsByMedia(jobs), [jobs]);
@@ -231,7 +260,7 @@ export function PopupApp() {
       <PageStatus
         tabState={tabState}
         settings={settings}
-        total={counts.all}
+        total={onThisPage}
         summary={summary}
         onDiagnostics={openDiagnostics}
       />
@@ -281,6 +310,12 @@ export function PopupApp() {
     </div>
   );
 
+  /** What to say about where an entry comes from, unless it is on the page in front. */
+  function placeOf(record: ListedMedia): string | null {
+    if (records.has(record.id)) return null;
+    return record.earlier ? 'Earlier page' : 'Other tab';
+  }
+
   function renderBody() {
     if (tabId === null) {
       return (
@@ -300,14 +335,21 @@ export function PopupApp() {
           onRetry={runScan}
         />
       );
-    if (scanning && isEmpty && !query && category === 'all') return <LoadingList />;
-    if (isEmpty && !query && category === 'all') {
+    const isUnfiltered = !query && category === 'all';
+    if (scanning && isEmpty && isUnfiltered && scope === 'page') return <LoadingList />;
+    if (isEmpty && isUnfiltered && scope === 'page') {
+      const elsewhere = tabState?.elsewhere;
       return (
         <EmptyState
           icon={Search}
           title="No media found on this page"
           actions={
             <>
+              {elsewhere ? (
+                <Button onClick={() => setScope(elsewhere === 'site' ? 'site' : 'all')}>
+                  {elsewhere === 'site' ? 'Show media of this site' : 'Show media of all pages'}
+                </Button>
+              ) : null}
               <Button icon={RefreshCw} onClick={runScan}>
                 Scan again
               </Button>
@@ -339,17 +381,20 @@ export function PopupApp() {
               type="search"
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              placeholder="Search names and links"
-              aria-label="Search media"
+              placeholder="Search"
+              aria-label="Search media by name or link"
               className="h-8 w-full rounded-md border border-line-strong bg-surface pr-2 pl-8 text-[13px] placeholder:text-faint"
             />
           </label>
+          <Select label="Show media of" value={scope} onChange={setScope} options={SCOPE_OPTIONS} />
           <Select label="Sort" value={sort} onChange={setSort} options={SORT_OPTIONS} />
         </div>
         <StreamAccessNotice records={[...shown.assets.flatMap(membersOf), ...shown.unassigned]} />
         {isEmpty ? (
-          <EmptyState icon={Search} title="Nothing matches">
-            Try another search or category.
+          <EmptyState icon={Search} title={isUnfiltered ? 'No media found yet' : 'Nothing matches'}>
+            {isUnfiltered
+              ? 'Media of the pages you open with MediaGrab is listed here.'
+              : 'Try another search or category.'}
           </EmptyState>
         ) : (
           <div className="min-h-0 flex-1 overflow-y-auto bg-surface">
@@ -358,8 +403,13 @@ export function PopupApp() {
                 <MediaRow
                   key={asset.id}
                   asset={asset}
-                  status={context ? playerStatus(asset.player ?? asset.primary, context) : null}
-                  note={playerNote(asset, (id) => tabState?.records.find((one) => one.id === id))}
+                  place={placeOf(asset.primary)}
+                  status={
+                    context && records.has(asset.id)
+                      ? playerStatus(asset.player ?? asset.primary, context)
+                      : null
+                  }
+                  note={playerNote(asset, (id) => records.get(id))}
                   checking={checking.has(asset.id)}
                   jobs={jobsByMedia}
                   settings={settings}
@@ -542,6 +592,7 @@ const SPEAKS_FOR_ITSELF = new Set<PlayerStatus>(['protected', 'official-download
 
 function MediaRow({
   asset,
+  place,
   status,
   note,
   checking,
@@ -553,6 +604,8 @@ function MediaRow({
   onRescan,
 }: {
   asset: Asset;
+  /** Set when it is not on the page in front. */
+  place: string | null;
   /** Set when there is a player: what MediaGrab can tell about the video it shows. */
   status: PlayerStatus | null;
   /** Which player shows the stream. */
@@ -605,6 +658,7 @@ function MediaRow({
         <div className="mt-0.5">
           <MediaFacts record={record} />
         </div>
+        {place ? <PageNote record={record} mark={place} /> : null}
         {record.likelyAd ? (
           <p className="mt-0.5 text-[11px] text-warning">Likely advertisement</p>
         ) : null}

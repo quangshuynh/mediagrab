@@ -111,11 +111,13 @@ function state(
     pageTitle: 'Private lesson title',
     restricted: false,
     excluded: false,
+    incognito: false,
     incognitoBlocked: false,
     hostAccess: 'none',
     autoDetect: false,
     scanned: true,
     records,
+    elsewhere: null,
     segmentCount: 0,
     meta: null,
     stats: {

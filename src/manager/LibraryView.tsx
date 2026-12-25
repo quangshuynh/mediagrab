@@ -20,12 +20,14 @@ import {
   type CategoryFilter,
   type SortKey,
 } from '../core/media/filter';
+import { currentFirst } from '../core/media/scope';
 import { MEDIA_CATEGORIES, type MediaRecord } from '../core/media/types';
 import type { StreamSelection } from '../core/messages';
-import { siteDomain } from '../core/security/url';
+import { siteDomain, stripHash } from '../core/security/url';
 import type { Settings } from '../core/settings/settings';
 import {
   AssetExtras,
+  PageNote,
   PlayerNote,
   playerNote,
   shownRecord,
@@ -52,7 +54,8 @@ import {
 import { StreamAccessNotice, StreamControls, useStreamChecks } from '../ui/streams';
 import { PageHeader } from './App';
 
-type GroupBy = 'site' | 'type' | 'none';
+type GroupBy = 'site' | 'page' | 'type' | 'none';
+type Pages = 'all' | 'open' | 'earlier';
 type Entry = Asset<LibraryEntry>;
 
 /** From this width on, details stand beside the list (Tailwind's "xl"); below, in a dialog. */
@@ -68,6 +71,22 @@ const SORTS: ReadonlyArray<{ value: SortKey; label: string }> = [
   { value: 'type', label: 'Type' },
 ];
 
+const isOnOpenPage = (record: LibraryEntry) => !record.earlier;
+
+/** What an entry is grouped under: a key, and a name when that is something else. */
+function groupOf(record: LibraryEntry, groupBy: GroupBy): [key: string, name?: string] {
+  switch (groupBy) {
+    case 'site':
+      return [siteDomain(record.pageUrl) ?? 'Other'];
+    case 'page':
+      return [stripHash(record.pageUrl), record.pageTitle || record.pageUrl];
+    case 'type':
+      return [CATEGORY_META[record.category].plural];
+    case 'none':
+      return ['All detected media'];
+  }
+}
+
 export function LibraryView({
   records,
   jobs,
@@ -79,6 +98,7 @@ export function LibraryView({
 }) {
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<CategoryFilter>('all');
+  const [pages, setPages] = useState<Pages>('all');
   const [groupBy, setGroupBy] = useState<GroupBy>('site');
   const [sort, setSort] = useState<SortKey>('relevance');
   const [showHidden, setShowHidden] = useState(false);
@@ -90,42 +110,49 @@ export function LibraryView({
   const jobsByMedia = useMemo(() => latestJobsByMedia(jobs), [jobs]);
 
   const byId = useMemo(() => new Map(records.map((record) => [record.id, record])), [records]);
-  const list = useMemo(() => groupAssets(records), [records]);
+  const list = useMemo(
+    () =>
+      groupAssets(
+        pages === 'all'
+          ? records
+          : records.filter((record) => record.earlier === (pages === 'earlier')),
+      ),
+    [records, pages],
+  );
   const { visible, unassigned } = useMemo(() => {
     const options = filterOptionsFromSettings(settings, { query, category, showHidden, showAds });
     const shown = filterAssets(list, options);
     const direction = sort === 'name' || sort === 'type' ? 'asc' : 'desc';
-    return { visible: sortAssets(shown.assets, sort, direction), unassigned: shown.unassigned };
+    const sorted = sortAssets(shown.assets, sort, direction);
+    return {
+      visible: sort === 'relevance' ? currentFirst(sorted, isOnOpenPage) : sorted,
+      unassigned: shown.unassigned,
+    };
   }, [list, settings, query, category, showHidden, showAds, sort]);
 
   const groups = useMemo(() => {
-    const map = new Map<string, Entry[]>();
+    const map = new Map<string, { name: string; items: Entry[] }>();
     for (const asset of visible) {
-      const { primary } = asset;
-      const key =
-        groupBy === 'site'
-          ? (siteDomain(primary.pageUrl) ?? 'Other')
-          : groupBy === 'type'
-            ? CATEGORY_META[primary.category].plural
-            : 'All detected media';
-      const group = map.get(key) ?? [];
-      group.push(asset);
+      const [key, name = key] = groupOf(asset.primary, groupBy);
+      const group = map.get(key) ?? { name, items: [] };
+      group.items.push(asset);
       map.set(key, group);
     }
-    return [...map.entries()];
+    return [...map].map(([key, group]) => ({ key, ...group }));
   }, [visible, groupBy]);
 
   const [rowLimit, moreRows] = useRowLimit(visible.length);
   const drawn = useMemo(() => {
     let room = rowLimit;
-    return groups.flatMap(([group, items]) => {
-      const rows = items.slice(0, Math.max(0, room));
+    return groups.flatMap((group) => {
+      const rows = group.items.slice(0, Math.max(0, room));
       room -= rows.length;
-      return rows.length > 0 ? [{ group, items, rows }] : [];
+      return rows.length > 0 ? [{ ...group, rows }] : [];
     });
   }, [groups, rowLimit]);
 
-  const checking = useStreamChecks(visible.map((asset) => asset.primary));
+  // A page that was left is not a reason to ask its servers for anything.
+  const checking = useStreamChecks(visible.map((asset) => asset.primary).filter(isOnOpenPage));
   const selectedAssets = visible.filter((asset) => selected.has(asset.id));
   const focusedAsset = visible.find((asset) => asset.id === focused);
   const focusedRecord = focusedAsset ? shownRecord(focusedAsset) : null;
@@ -183,7 +210,11 @@ export function LibraryView({
     <div>
       <PageHeader
         title="Detected media"
-        description="Media found in your open tabs. Items disappear when their tab closes or navigates away."
+        description={
+          settings.privacy.keepEarlierMedia
+            ? 'Media found in your open tabs, and on the pages they showed before. It disappears when its tab closes.'
+            : 'Media found in your open tabs. Items disappear when their tab closes or shows another page.'
+        }
         actions={
           <Button icon={Trash2} onClick={() => void request({ type: 'records/clear-all' })}>
             Clear detected media
@@ -215,11 +246,22 @@ export function LibraryView({
           ]}
         />
         <Select
+          label="Pages"
+          value={pages}
+          onChange={setPages}
+          options={[
+            { value: 'all', label: 'All pages' },
+            { value: 'open', label: 'Open pages' },
+            { value: 'earlier', label: 'Earlier pages' },
+          ]}
+        />
+        <Select
           label="Group by"
           value={groupBy}
           onChange={setGroupBy}
           options={[
             { value: 'site', label: 'Group by website' },
+            { value: 'page', label: 'Group by page' },
             { value: 'type', label: 'Group by type' },
             { value: 'none', label: 'No grouping' },
           ]}
@@ -296,18 +338,18 @@ export function LibraryView({
       ) : (
         <div className="grid grid-cols-[minmax(0,1fr)] gap-6 px-6 py-5 xl:grid-cols-[minmax(0,1fr)_360px]">
           <div className="space-y-5">
-            {drawn.map(({ group, items, rows }) => {
+            {drawn.map(({ key, name, items, rows }) => {
               const allSelected = items.every((asset) => selected.has(asset.id));
               return (
                 <section
-                  key={group}
-                  aria-label={group}
+                  key={key}
+                  aria-label={name}
                   className="overflow-hidden rounded-lg border border-line bg-surface"
                 >
                   <header className="flex items-center gap-3 border-b border-line bg-raised px-3 py-2">
                     <input
                       type="checkbox"
-                      aria-label={`Select all in ${group}`}
+                      aria-label={`Select all in ${name}`}
                       checked={allSelected}
                       onChange={() =>
                         setSelected((current) => {
@@ -320,7 +362,9 @@ export function LibraryView({
                         })
                       }
                     />
-                    <h2 className="flex-1 font-semibold">{group}</h2>
+                    <h2 className="min-w-0 flex-1 truncate font-semibold" title={name}>
+                      {name}
+                    </h2>
                     <span className="text-[12px] text-muted tabular">{items.length}</span>
                   </header>
                   <ul className="divide-y divide-line">
@@ -480,9 +524,7 @@ function LibraryRow({
         <div className="mt-0.5">
           <MediaFacts record={record} />
         </div>
-        <p className="mt-0.5 truncate text-[12px] text-faint" title={record.pageUrl}>
-          {record.pageTitle || record.pageUrl}
-        </p>
+        <PageNote record={record} mark={asset.primary.earlier ? 'Earlier page' : null} />
         {record.likelyAd ? <p className="text-[11px] text-warning">Likely advertisement</p> : null}
         {record.hidden ? <p className="text-[11px] text-muted">Hidden</p> : null}
         <UnsupportedReason record={record} />

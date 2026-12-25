@@ -54,6 +54,8 @@ export interface Settings {
     historyRetentionDays: number;
     /** Detected media of an idle tab is forgotten after this many minutes. */
     mediaRetentionMinutes: number;
+    /** Media of the pages that a tab showed before stays available until the tab closes. */
+    keepEarlierMedia: boolean;
     allowIncognito: boolean;
     loadThumbnails: boolean;
   };
@@ -94,6 +96,7 @@ export const DEFAULT_SETTINGS: Settings = {
   privacy: {
     historyRetentionDays: 90,
     mediaRetentionMinutes: 120,
+    keepEarlierMedia: true,
     allowIncognito: false,
     loadThumbnails: true,
   },
@@ -223,6 +226,7 @@ const SettingsSchema = z.object({
     z.object({
       historyRetentionDays: clampedInt(0, 3650, defaults.privacy.historyRetentionDays),
       mediaRetentionMinutes: clampedInt(5, 1440, defaults.privacy.mediaRetentionMinutes),
+      keepEarlierMedia: bool(defaults.privacy.keepEarlierMedia),
       allowIncognito: bool(defaults.privacy.allowIncognito),
       loadThumbnails: bool(defaults.privacy.loadThumbnails),
     }),
