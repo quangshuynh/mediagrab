@@ -175,7 +175,7 @@ class Detector implements DetectorHandle {
    */
   private readonly inherited = new Map<Element, RawItem[]>();
   private readonly inheritedPlaylists = new Map<string, RawItem>();
-  /** Playlists that are for nothing on this page (key), and when they were asked for last. */
+  /** Playlists that are for nothing on this page (key), and when the last answer came. */
   private readonly unwanted = new Map<string, number>();
   /** What the head of the page names, each with the address that was shown when it came there. */
   private inHead = new Map<string, { found: RawItem; page: string }>();
@@ -457,8 +457,7 @@ class Detector implements DetectorHandle {
     );
     const here = new Set<string>();
     for (const playlist of playlists) {
-      const { url, content, finished, times, answeredAt, rendition } = playlist;
-      const last = times.at(-1) ?? 0;
+      const { url, content, finished, times, answeredAt, rendition, forNothingAt } = playlist;
       const earlier = isFromBefore(playlist);
       const key = playlistKey(url);
       const found = item(url, 'resource', {
@@ -473,9 +472,10 @@ class Detector implements DetectorHandle {
       if (!this.isShown(playlist, earlier, served)) {
         // The background has seen the answer as well, but cannot tell that it was for a player
         // that has gone on. For which one a script asked is not always certain.
-        const isNews = answeredAt >= this.routeStartedAt && this.unwanted.get(key) !== last;
         const isCertain = content ? playlist.byBrowser || rendition : earlier;
-        if (isCertain && isNews) {
+        const last = isCertain ? Math.max(answeredAt, forNothingAt ?? 0) : forNothingAt;
+        const isNews = last != null && last >= this.routeStartedAt;
+        if (isNews && this.unwanted.get(key) !== last) {
           this.unwanted.set(key, last);
           if (!this.inheritedPlaylists.has(key)) this.leave([found], () => key);
         }

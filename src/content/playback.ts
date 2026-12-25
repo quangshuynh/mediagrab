@@ -66,6 +66,8 @@ export interface Playlist {
   finished: Content[];
   /** No script asked for it: the browser did, to play a stream by itself. */
   byBrowser: boolean;
+  /** When the browser last had it for nothing, while a script went on from one video to the next. */
+  forNothingAt: number | null;
 }
 
 type Owner = Pick<Playlist, 'content' | 'possible'>;
@@ -184,7 +186,10 @@ export class PlaybackLog {
       // another playback of the stream.
       const { content } = owner;
       const isFallback = content != null && (content.mediaSource || isLeftOver(content));
-      if (before && request.byBrowser && isFallback) continue;
+      if (before && request.byBrowser && isFallback) {
+        before.forNothingAt = request.answeredAt;
+        continue;
+      }
       known.delete(request.key);
       known.set(request.key, {
         url: request.url,
@@ -193,6 +198,7 @@ export class PlaybackLog {
         rendition: request.rendition,
         finished: [...new Set([...(before?.finished ?? []), ...finished])],
         byBrowser: request.byBrowser && before?.byBrowser !== false,
+        forNothingAt: before?.forNothingAt ?? null,
         ...owner,
       });
     }

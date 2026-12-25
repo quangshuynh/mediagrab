@@ -313,6 +313,8 @@ test.describe('lessons that a script plays in one player', () => {
       for (const number of [2, 3]) {
         await page.click(`[data-lesson="${number}"]`);
         await mg.waitForRecords(tabId, isNamed(number));
+        // For five seconds MediaGrab overlooks what the page before asks for once more.
+        if (number === 2) await page.waitForTimeout(5500);
       }
       const records = await settled(mg, tabId);
       const streams = records.filter((record) => record.stream && !record.partOf);

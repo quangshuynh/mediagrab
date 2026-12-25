@@ -642,7 +642,8 @@ describe('players and their streams', () => {
           ['3', 4],
           ['lesson-3/master.m3u8', 4],
         ]);
-        expect(gone().map(({ url }) => url)).toContain(LATER);
+        // That goes for the stream itself, too, although a script had asked for it once.
+        expect(gone().map(({ url }) => url)).toEqual(expect.arrayContaining([STREAM, LATER]));
       });
 
       it('leaves the stream alone that the same page has played before', async () => {
