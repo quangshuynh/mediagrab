@@ -219,6 +219,16 @@ describe('filterAssets', () => {
     expect(ids(all, filter({ enabledCategories }))).toEqual([player.id, subtitles.id]);
   });
 
+  it('still knows which player shows a stream when videos are turned off', () => {
+    const { player, stream, all } = lesson();
+    const enabledCategories = { ...DEFAULT_FILTER.enabledCategories, video: false };
+    const options = filter({ enabledCategories });
+    expect(filterAssets(groupAssets(all), options).assets).toMatchObject([
+      { primary: { id: stream.id }, player: { id: player.id } },
+    ]);
+    expect(ids(all, filter({ enabledCategories, category: 'video' }))).toEqual([]);
+  });
+
   it('leaves out subtitles beneath an entry when subtitles are turned off', () => {
     const { all } = lesson();
     const enabledCategories = { ...DEFAULT_FILTER.enabledCategories, subtitle: false };

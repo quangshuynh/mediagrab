@@ -75,20 +75,20 @@ function under<R extends MediaRecord>(
 ): Asset<R>[] {
   const { primary } = asset;
   if (!isListed(primary, options)) return [];
-  const keep = (record: R) =>
-    options.enabledCategories[record.category] && isListed(record, options);
+  const isEnabled = (record: R) => options.enabledCategories[record.category];
+  const keep = (record: R) => isEnabled(record) && isListed(record, options);
   const isAskedFor = (record: R | null) =>
     record != null && (category === 'all' || record.category === category);
   const [, ...beneath] = membersOf(asset);
   const single = () =>
     beneath.filter((record) => !record.partOf && keep(record) && isAskedFor(record)).map(assetOf);
-  if (!options.enabledCategories[primary.category]) return single();
-  const player = asset.player && keep(asset.player) ? asset.player : null;
-  if (!isAskedFor(primary) && !isAskedFor(player)) return single();
+  if (!isEnabled(primary)) return single();
+  const video = asset.player && isEnabled(asset.player) ? asset.player : null;
+  if (!isAskedFor(primary) && !isAskedFor(video)) return single();
   return [
     {
+      // The player stays in any case: it is nothing to list, but tells which video this is.
       ...asset,
-      player,
       alternatives: asset.alternatives.filter(keep),
       subtitles: asset.subtitles.filter(keep),
       cover: asset.cover && keep(asset.cover) ? asset.cover : null,
