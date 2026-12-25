@@ -394,6 +394,11 @@ export class DownloadManager {
     if (browserId == null) return false;
     const [previous] = await ext.downloads.search({ id: browserId });
     if (previous?.state !== 'interrupted' || !previous.canResume) return false;
+    if (previous.url !== new URL(job.url).href) {
+      // The browser would ask for the rest under the address of then, which has been replaced.
+      await this.discard(browserId);
+      return false;
+    }
     try {
       await ext.downloads.resume(browserId);
     } catch {

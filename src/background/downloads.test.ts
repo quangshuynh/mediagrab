@@ -437,6 +437,49 @@ describe('a download that fails', () => {
   });
 });
 
+describe('a download whose connection breaks', () => {
+  beforeEach(() => fakeBrowser.reset());
+
+  /** Breaks after a while, and the user tries again. By then the page shows the `latest` address. */
+  async function broken(latest?: string) {
+    const browser = fakeDownloads();
+    const resume = vi.spyOn(ext.downloads, 'resume').mockImplementation(() => Promise.resolve());
+    let isLater = false;
+    const manager = createManager({
+      latestAddress: ({ url }) => (isLater && latest ? latest : url),
+    });
+    manager.enqueue(numbered(1, { url: 'https://cdn.test/1.mp4?signature=one' }));
+    await settle();
+    const id = browser.waiting[0]?.start() ?? 0;
+    await settle();
+    const item = browser.items.get(id);
+    if (!item) throw new Error('one download');
+    browser.items.set(id, { ...item, state: 'interrupted', canResume: true });
+    const error = { current: 'NETWORK_FAILED' };
+    await manager.onBrowserDownloadChanged({ id, state: { current: 'interrupted' }, error });
+    expect(states(manager)).toEqual({ 'job-1': 'failed' });
+    isLater = true;
+    await manager.action('job-1', 'retry');
+    await settle();
+    return { browser, resume, id };
+  }
+
+  it('goes on where it stopped', async () => {
+    const { browser, resume, id } = await broken();
+    expect(resume).toHaveBeenCalledWith(id);
+    expect(browser.waiting).toHaveLength(1);
+  });
+
+  it('starts anew when the page shows the file under another address by now', async () => {
+    const latest = 'https://cdn.test/1.mp4?signature=two';
+    const { browser, resume, id } = await broken(latest);
+    expect(browser.waiting.map(({ url }) => url)).toEqual([expect.anything(), latest]);
+    // The browser knows only the old address, and would ask for the rest of the file there.
+    expect(resume).not.toHaveBeenCalled();
+    expect(browser.items.has(id)).toBe(false);
+  });
+});
+
 describe('DownloadManager cancellation', () => {
   beforeEach(() => fakeBrowser.reset());
 
