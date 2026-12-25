@@ -1308,6 +1308,7 @@ export class TabStore {
         notFor: [],
         documentId: null,
         requestedAt: null,
+        requestedAgainAt: null,
         preview: null,
         inherited: null,
         scripted: false,

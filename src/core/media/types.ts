@@ -288,6 +288,8 @@ export interface MediaRecord {
   documentId?: string | null;
   /** When the page first asked for it (ms since the epoch). MediaGrab may learn of it later. */
   requestedAt?: number | null;
+  /** When it asked for it for what it shows now, if that was later: pages may come back to it. */
+  requestedAgainAt?: number | null;
   /**
    * What a media element of the page plays: the player, its stream or files and
    * its subtitles share this until the element goes on to something else.

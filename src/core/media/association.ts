@@ -361,7 +361,7 @@ function withPlayer(
   const own = borrowed ? null : stream.title;
   const { titleFromPage = false, renamedAt = 0, wentOnAt = 0 } = player?.player ?? {};
   // Pages may name the next video before their player goes on to it.
-  const begunAt = Math.max(askedAt(stream), wentOnAt);
+  const begunAt = Math.max(stream.requestedAgainAt ?? askedAt(stream), wentOnAt);
   const isOfNext = borrowed && renamedAt - begunAt > LATE_NAME_MS;
   const lent = isOfNext ? stream.title : titleFromPage ? (player?.title ?? null) : null;
   const isAd = stream.likelyAd && stream.shownBy?.ad !== true;

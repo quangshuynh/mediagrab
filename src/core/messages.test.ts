@@ -40,6 +40,7 @@ const item: RawItem = {
   initiator: null,
   partial: false,
   at: null,
+  againAt: null,
 };
 
 describe('parseDetectorMessage', () => {

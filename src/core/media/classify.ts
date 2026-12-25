@@ -76,6 +76,7 @@ export interface ClassifiedMedia {
   notFor: string[];
   documentId: string | null;
   requestedAt: number | null;
+  requestedAgainAt: number | null;
   preview: boolean | null;
   inherited: boolean | null;
   /** Audio or video that a script of the page fetched, not a media element or a link. */
@@ -542,6 +543,7 @@ function baseResult(candidate: MediaCandidate, url: string): ClassifiedMedia {
     notFor: candidate.notFor.map(({ element, play }) => playbackKey(candidate, element, play)),
     documentId: candidate.documentId,
     requestedAt: candidate.requestedAt,
+    requestedAgainAt: candidate.requestedAgainAt,
     preview: candidate.preview,
     inherited: candidate.inherited,
     scripted: false,

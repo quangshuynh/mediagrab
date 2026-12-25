@@ -130,6 +130,7 @@ export function item(
     initiator: null,
     partial: false,
     at: null,
+    againAt: null,
     ...extra,
   };
 }

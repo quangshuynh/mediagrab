@@ -61,6 +61,7 @@ export function createRecord(classified: ClassifiedMedia, context: PageContext):
     scripted: classified.scripted,
     documentId: classified.documentId,
     requestedAt: classified.requestedAt,
+    requestedAgainAt: classified.requestedAgainAt,
     playback: classified.playback,
     ...(classified.notFor.length > 0 ? { notFor: classified.notFor } : {}),
     preview: classified.preview ?? false,
@@ -213,11 +214,11 @@ export function documentOf({ tabId, pageKey }: MediaRecord): string {
  */
 function mergeTies(
   existing: MediaRecord,
-  { playback, notFor, method, documentId }: ClassifiedMedia,
-): Pick<MediaRecord, 'playback' | 'playedAlso' | 'notFor'> {
+  { playback, notFor, method, documentId, requestedAgainAt }: ClassifiedMedia,
+): Pick<MediaRecord, 'playback' | 'playedAlso' | 'notFor' | 'requestedAgainAt'> {
   const isOwnPage = existing.documentId == null || existing.documentId === documentId;
   if (method === 'resource-timing' && isOwnPage && existing.domSources.length === 0) {
-    return { playback, playedAlso: [], notFor };
+    return { playback, playedAlso: [], notFor, requestedAgainAt };
   }
   const ruledOut = notFor.length > 0 ? { notFor } : {};
   if (playback == null) return ruledOut;
@@ -371,6 +372,7 @@ export function absorbRecord(requested: MediaRecord, final: MediaRecord): MediaR
         notFor: final.notFor ?? joined.notFor ?? [],
         documentId: final.documentId ?? null,
         requestedAt: final.requestedAt ?? null,
+        requestedAgainAt: final.requestedAgainAt ?? null,
         preview: final.preview ?? null,
         inherited: final.inherited ?? null,
         scripted: final.scripted ?? false,

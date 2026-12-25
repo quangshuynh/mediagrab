@@ -56,6 +56,8 @@ export interface Playlist {
   url: string;
   /** When it was asked for. */
   times: number[];
+  /** When it was first asked for by what it was loaded for last: players may come back to it. */
+  askedAt: number;
   /** When the last answer was there. */
   answeredAt: number;
   /** Its name says that it is one quality of a stream. */
@@ -207,6 +209,7 @@ export class PlaybackLog {
       known.set(request.key, {
         url: request.url,
         times: [...(before?.times ?? []), request.at],
+        askedAt: before && before.content === content ? before.askedAt : request.at,
         answeredAt: request.answeredAt,
         rendition: request.rendition,
         finished: [...new Set([...(before?.finished ?? []), ...finished])],
@@ -539,8 +542,8 @@ function originOf(request: PlaylistRequest, streams: PlaylistRequest[]): Playlis
 /** Whether a player may have begun with this playlist, and has learned the others from it. */
 export function mayHaveBegunWith({ startedAt }: Content, playlist: Playlist): boolean {
   if (startedAt == null) return false;
-  const [first = 0] = playlist.times;
-  return Math.abs(first - startedAt) <= AT_ONCE_MS || hasWaited(playlist.answeredAt, startedAt);
+  const { askedAt, answeredAt } = playlist;
+  return Math.abs(askedAt - startedAt) <= AT_ONCE_MS || hasWaited(answeredAt, startedAt);
 }
 
 /** Whether it began to load about then, or when the answer was there, and had not ended yet. */

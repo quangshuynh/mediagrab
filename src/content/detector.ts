@@ -471,13 +471,15 @@ class Detector implements DetectorHandle {
     const served = new Map<Content, number>();
     for (const playlist of playlists) {
       const isNew = !isFromBefore(playlist);
-      const at = isNew ? 0 : (playlist.times[0] ?? 0);
+      const at = isNew ? 0 : playlist.askedAt;
       const owners = playlist.content ? [playlist.content] : isNew ? playlist.possible : [];
       for (const one of owners) served.set(one, Math.min(at, served.get(one) ?? at));
     }
     const here = new Set<string>();
     for (const playlist of playlists) {
-      const { url, content, finished, times, answeredAt, rendition, forNothingAt } = playlist;
+      const { url, content, finished, times, askedAt, answeredAt, rendition, forNothingAt } =
+        playlist;
+      const first = times.find((at) => at >= this.routeStartedAt) ?? times[0] ?? 0;
       const earlier = isFromBefore(playlist);
       const key = playlistKey(url);
       const found = item(url, 'resource', {
@@ -487,7 +489,8 @@ class Detector implements DetectorHandle {
           ? []
           : finished.slice(0, MAX_RULED_OUT).map(({ element, play }) => ({ element, play })),
         inherited: earlier,
-        at: epochOf(times.find((at) => at >= this.routeStartedAt) ?? times[0] ?? 0),
+        at: epochOf(first),
+        againAt: askedAt > first ? epochOf(askedAt) : null,
       });
       if (!this.isShown(playlist, earlier, served)) {
         // The background has seen the answer as well, but cannot tell that it was for a player
@@ -515,14 +518,14 @@ class Detector implements DetectorHandle {
 
   /** Whether a playlist belongs to the page as it is now. `earlier` ones began before its route. */
   private isShown(playlist: Playlist, earlier: boolean, served: Map<Content, number>): boolean {
-    const { content, possible, times } = playlist;
+    const { content, possible, times, askedAt } = playlist;
     if (content) return !isLeftOver(content) && (content.endedAt == null || !earlier);
     // It may be for a player on the page, unless that has a stream of its own by now. What it
     // asked for later is no proof: that may be a quality of this one.
     const isServed = (one: Content) => {
       const since = served.get(one);
       if (since == null) return false;
-      return since <= (times[0] ?? 0) || !mayHaveBegunWith(one, playlist);
+      return since <= askedAt || !mayHaveBegunWith(one, playlist);
     };
     if (possible.some((one) => one.endedAt == null && !(earlier && isServed(one)))) return true;
     const again = times.some((at) => at >= this.previousRouteStartedAt && at < this.routeStartedAt);

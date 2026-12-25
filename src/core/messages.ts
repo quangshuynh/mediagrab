@@ -90,6 +90,8 @@ export const RawItemSchema = z.object({
   partial: z.boolean().default(false),
   /** Playlists: when the page asked for it on this route (ms since the epoch). */
   at: z.number().finite().nonnegative().nullable().default(null),
+  /** Playlists: when what was loaded with it last asked for it, if that was not the first time. */
+  againAt: z.number().finite().nonnegative().nullable().default(null),
 });
 export type RawItem = z.infer<typeof RawItemSchema>;
 export type RawItemInput = z.input<typeof RawItemSchema>;
@@ -194,6 +196,7 @@ export function rawItemToCandidate(
     thumbnailOf: item.thumbnailOf,
     documentId,
     requestedAt: item.at,
+    requestedAgainAt: item.againAt,
     elementKey: item.element,
     play: item.play,
     notFor: item.notFor,

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { emptyCandidate, type MediaCandidate } from './candidate';
 import { classifyCandidate, type ClassifiedMedia } from './classify';
 import { absorbRecord, askedAt, createRecord, mergeRecord, recordId } from './records';
+import type { MediaRecord } from './types';
 
 const page = {
   tabId: 7,
@@ -76,6 +77,25 @@ describe('mergeRecord', () => {
     expect(mergeRecord(later, at(950), 6000).requestedAt).toBe(900);
     expect(mergeRecord(later, at(null), 6000).requestedAt).toBe(900);
     expect([askedAt(base()), askedAt(later)]).toEqual([1000, 900]);
+  });
+
+  it('remembers when the page came back to it, as the page tells that last', () => {
+    const asked = (play: number, requestedAgainAt: number | null) =>
+      classify('https://cdn.test/a.m3u8', {
+        method: 'resource-timing',
+        elementKey: 'm1',
+        play,
+        requestedAt: 900,
+        requestedAgainAt,
+      });
+    const times = (record: MediaRecord) => [record.requestedAt, record.requestedAgainAt];
+    const first = createRecord(asked(1, null), { ...page, now: 1000 });
+    expect(times(first)).toEqual([900, null]);
+    const again = mergeRecord(first, asked(2, 4000), 5000);
+    expect(times(again)).toEqual([900, 4000]);
+    const answered = classify('https://cdn.test/a.m3u8', { method: 'network', requestedAt: 4300 });
+    expect(times(mergeRecord(again, answered, 5000))).toEqual([900, 4000]);
+    expect(times(mergeRecord(again, asked(1, null), 6000))).toEqual([900, null]);
   });
 
   it('remembers which players did not ask for a playlist', () => {

@@ -255,7 +255,7 @@ test.describe('lessons that a video service plays in a frame', () => {
       const tabId = await mg.tabId(page);
       await mg.waitForRecords(tabId, (items) => lessonsIn(items).includes(1));
       await settled(mg, tabId);
-      for (const number of [2, 3]) {
+      for (const number of [2, 3, 1]) {
         await page.click(`[data-lesson="${number}"]`);
         await mg.waitForRecords(tabId, (items) => lessonsIn(items).includes(number));
         // By then the page has told what has become of the frame.

@@ -984,6 +984,25 @@ describe('TabStore players that go on to the next video', () => {
       store.ingest(1, [plays(2, { title: 'Lesson 3' })], 0);
       expect(second(store)?.title).toBe('Lesson 2');
     });
+
+    it('takes it for a video that an embedded player comes back to, too', () => {
+      const { store, clock } = createStore();
+      store.startPage(1, page(1));
+      // Its frame does not know that the page around it has gone on since.
+      const requestedAt = clock.now;
+      clock.now += 60_000;
+      const again = classified(asked(2).url, {
+        method: 'resource-timing',
+        elementKey: 'm1',
+        play: 2,
+        requestedAt,
+        requestedAgainAt: clock.now,
+      });
+      store.ingest(1, [again, plays(2, { title: 'Lesson 1' })], 0);
+      clock.now += 1000;
+      store.ingest(1, [plays(2, { title: 'Lesson 2' })], 0);
+      expect(second(store)?.title).toBe('Lesson 2');
+    });
   });
 });
 

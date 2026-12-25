@@ -877,6 +877,17 @@ describe('players and their streams', () => {
       expect(gone().map(({ url }) => url)).toEqual([lesson(1)]);
     });
 
+    it('says when a lesson was asked for first, and when it was shown once more', async () => {
+      const times = () => reported().map(({ url, at, againAt }) => [url, at, againAt]);
+      const [, first] = times().find(([url]) => url === lesson(1)) ?? [];
+      expect(times()).toContainEqual([lesson(1), expect.any(Number), null]);
+      await play(2);
+      sent = [];
+      const again = Date.now();
+      await play(1);
+      expect(times()).toContainEqual([lesson(1), first, again]);
+    });
+
     it('reports nothing between its question and the answer', async () => {
       const next = Date.now();
       await vi.advanceTimersByTimeAsync(300);
