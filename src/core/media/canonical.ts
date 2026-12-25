@@ -4,7 +4,8 @@ import { expiryOf } from './expiry';
 
 /**
  * Query parameters that never identify different media: analytics tags,
- * cache busters and byte-range selectors used for partial fetching.
+ * cache busters and byte-range selectors used for partial fetching. The same
+ * goes for all names that begin as `IGNORED_PREFIX` says.
  */
 const IGNORED_PARAMS = new Set([
   '_',
@@ -27,6 +28,9 @@ const IGNORED_PARAMS = new Set([
   'bytes',
   'byterange',
 ]);
+
+/** Analytics tags, and what an HLS player adds when it loads a live playlist again. */
+const IGNORED_PREFIX = /^(?:utm_|_hls_)/i;
 
 /**
  * In a path: a UUID, or a hash or another long mix of letters and digits. No
@@ -65,10 +69,10 @@ function normalize(url: string, keep: (name: string) => boolean = () => true): U
     return null;
   }
   const params = [...parsed.searchParams]
-    .filter(([name]) => {
-      const lowerName = name.toLowerCase();
-      return !IGNORED_PARAMS.has(lowerName) && !lowerName.startsWith('utm_') && keep(name);
-    })
+    .filter(
+      ([name]) =>
+        !IGNORED_PARAMS.has(name.toLowerCase()) && !IGNORED_PREFIX.test(name) && keep(name),
+    )
     .sort(([nameA, valueA], [nameB, valueB]) =>
       nameA === nameB ? compare(valueA, valueB) : compare(nameA, nameB),
     );

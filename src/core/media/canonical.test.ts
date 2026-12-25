@@ -133,6 +133,14 @@ describe('playlistKeys', () => {
     expect(new Set(playlistKeys([copy('one'), copy('two')]))).toHaveLength(1);
   });
 
+  it('knows a live playlist again each time that its player loads it', () => {
+    const live = 'https://cdn.test/live/720p/index.m3u8';
+    expect(playlistKey(`${live}?_HLS_msn=273&_HLS_part=2`)).toBe(playlistKey(live));
+    expect(playlistKey(`${live}?quality=high&_HLS_skip=YES`)).toBe(
+      playlistKey(`${live}?quality=high`),
+    );
+  });
+
   it('keeps whole addresses whose path has no identifier', () => {
     const plain = 'https://a.test/hls/720p.m3u8?route=north';
     expect(playlistNames(plain).path).toBeNull();
