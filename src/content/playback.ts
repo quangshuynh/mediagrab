@@ -1,4 +1,4 @@
-import { playlistIdentifier, playlistKey } from '../core/media/canonical';
+import { playlistKey, playlistNames } from '../core/media/canonical';
 
 /**
  * What the media elements of a page play, and which of them asked for a
@@ -139,7 +139,8 @@ export class PlaybackLog {
 
   noteRequest(url: string, at: number): void {
     if (this.requests.some((request) => request.at === at && request.url === url)) return;
-    this.requests.push({ url, at, key: playlistKey(url), identifier: playlistIdentifier(url) });
+    const { key, identifier } = playlistNames(url);
+    this.requests.push({ url, at, key, identifier });
     this.requests.sort((a, b) => a.at - b.at);
     if (this.requests.length > MAX_REQUESTS) this.requests.shift();
   }

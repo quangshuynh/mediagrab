@@ -1,5 +1,5 @@
 import { ownerDomain } from '../security/url';
-import { playlistIdentifier, playlistKey, playlistPath, playlistShape } from './canonical';
+import { playlistNames, type PlaylistNames } from './canonical';
 import { askedAt, contentOf, elementOf } from './records';
 import { isPreviewClip } from './status';
 import {
@@ -7,6 +7,7 @@ import {
   PLAYED_SOURCES,
   type MediaRecord,
   type PlayerLink,
+  type StreamAnalysis,
   type StreamPart,
 } from './types';
 
@@ -164,42 +165,89 @@ export function linkPlayers(records: readonly MediaRecord[]): Map<string, Player
   return links;
 }
 
+/** A stream with what its address says, and the addresses of its qualities. */
+interface Stream {
+  record: MediaRecord;
+  owner: string | null;
+  host: string;
+  pathname: string;
+  /** The folder that its playlist is in. */
+  folder: string;
+  path: string | null;
+  /** The kind of its address. Without an identifier no other has the same. */
+  kind: string;
+  /** Its address without the numbers that may tell it from others. */
+  pattern: string;
+  identifier: string | null;
+  rendition: boolean;
+  /** It was read, and names playlists of its own. */
+  master: boolean;
+  /** It was read, and has no qualities to choose from. */
+  single: boolean;
+  /** What plays it, as far as the page or its length tells. */
+  content: string | null | undefined;
+  /** The kinds of address that its qualities have. */
+  qualities: ReadonlySet<string | null>;
+  /** Its qualities have addresses of their own, which do not tell whose they are. */
+  anonymous: boolean;
+}
+
+/**
+ * Every report of a page asks again what belongs together, among hundreds of
+ * streams with several qualities each. Their addresses need to be taken apart
+ * only once: records and analyses are replaced, and never change.
+ */
+const knownStreams = new WeakMap<MediaRecord, Stream>();
+const knownNames = new WeakMap<StreamAnalysis, PlaylistNames[]>();
+
+function namesIn(record: MediaRecord, analysis: StreamAnalysis): PlaylistNames[] {
+  const known = knownNames.get(analysis);
+  if (known) return known;
+  const names = playlistsOf(record).map(playlistNames);
+  knownNames.set(analysis, names);
+  return names;
+}
+
+function describe(record: MediaRecord): Stream {
+  const known = knownStreams.get(record);
+  if (known) return known;
+  const { url, stream, playback, shownBy } = record;
+  const analysis = stream?.analysis;
+  const { key: own, path, identifier, shape } = playlistNames(url);
+  const playlists = analysis ? namesIn(record, analysis).filter(({ key }) => key !== own) : [];
+  const address = url.replace(/[?#].*$/, '');
+  const { host, pathname } = new URL(url);
+  const described: Stream = {
+    record,
+    owner: ownerDomain(url),
+    host,
+    pathname,
+    folder: pathname.slice(0, pathname.lastIndexOf('/') + 1),
+    path,
+    kind: shape ?? url,
+    pattern: address.replace(/\d+/g, '#'),
+    identifier,
+    rendition: RENDITION_NAME.test(address),
+    master: playlists.length > 0,
+    single: analysis != null && playlists.length === 0,
+    content: playback ?? (shownBy?.by ? shownBy.content : null),
+    qualities: new Set(playlists.map((quality) => quality.shape)),
+    anonymous:
+      identifier != null && playlists.some((quality) => !quality.path?.includes(identifier)),
+  };
+  knownStreams.set(record, described);
+  return described;
+}
+
 /** Finds the playlists that are probably qualities or tracks of another stream. */
 export function findParts(records: readonly MediaRecord[]): Map<string, StreamPart> {
   const elements = new Set(
     records.flatMap(({ player, playback }) => (player && playback ? [elementOf(playback)] : [])),
   );
-  const inOrder = [...records].sort((a, b) => askedAt(a) - askedAt(b));
-  const streams = inOrder.flatMap((record) => {
-    if (!record.stream) return [];
-    const { analysis } = record.stream;
-    const own = analysis ? playlistKey(record.url) : null;
-    const playlists = playlistsOf(record).filter((url) => playlistKey(url) !== own);
-    const identifier = playlistIdentifier(record.url);
-    return [
-      {
-        record,
-        owner: ownerDomain(record.url),
-        path: playlistPath(record.url),
-        /** The kind of its address. Without an identifier no other has the same. */
-        kind: playlistShape(record.url) ?? record.url,
-        /** Its address without the numbers that may tell it from others. */
-        pattern: record.url.replace(/[?#].*$/, '').replace(/\d+/g, '#'),
-        identifier,
-        rendition: RENDITION_NAME.test(record.url.replace(/[?#].*$/, '')),
-        master: playlists.length > 0,
-        /** It was read, and has no qualities to choose from. */
-        single: analysis != null && playlists.length === 0,
-        /** What plays it, as far as the page or its length tells. */
-        content: record.playback ?? (record.shownBy?.by ? record.shownBy.content : null),
-        qualities: new Set(playlists.map((url) => playlistShape(url))),
-        /** Its qualities have addresses of their own, which do not tell whose they are. */
-        anonymous:
-          identifier != null && playlists.some((url) => !playlistPath(url)?.includes(identifier)),
-      },
-    ];
-  });
-  type Stream = (typeof streams)[number];
+  const streams = records
+    .filter((record) => record.stream)
+    .sort((a, b) => askedAt(a) - askedAt(b))
+    .map(describe);
   const masters = new Map<string, Stream>();
   for (const stream of streams) {
     if (stream.master && !masters.has(stream.kind)) masters.set(stream.kind, stream);
@@ -234,9 +282,7 @@ export function findParts(records: readonly MediaRecord[]): Map<string, StreamPa
   const areLoadedTogether = (part: Stream, stream: Stream): boolean => {
     const { playback } = part.record;
     if (playback == null || playback !== stream.record.playback) return false;
-    const [url, main] = [new URL(part.record.url), new URL(stream.record.url)];
-    const folder = main.pathname.slice(0, main.pathname.lastIndexOf('/') + 1);
-    const inFolder = url.host === main.host && url.pathname.startsWith(folder);
+    const inFolder = part.host === stream.host && part.pathname.startsWith(stream.folder);
     return inFolder || shares(part, stream);
   };
   /** Another player asked for it than the one that shows the stream still. */

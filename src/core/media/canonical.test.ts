@@ -1,13 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  canonicalKey,
-  identifiersIn,
-  playlistIdentifier,
-  playlistKey,
-  playlistKeys,
-  playlistPath,
-  playlistShape,
-} from './canonical';
+import { canonicalKey, identifiersIn, playlistKey, playlistKeys, playlistNames } from './canonical';
 
 describe('canonicalKey', () => {
   it('ignores fragments, default ports and host case', () => {
@@ -118,7 +110,7 @@ describe('playlistKeys', () => {
     expect(new Set(answer('a.test', 'north'))).toHaveLength(2);
     expect(answer('a.test', 'north')).toEqual(answer('b.test', 'south'));
     expect(answer('a.test', 'north')[0]).toBe(
-      playlistPath(`https://c.test/${id}low/rendition.m3u8?route=west`),
+      playlistNames(`https://c.test/${id}low/rendition.m3u8?route=west`).path,
     );
   });
 
@@ -143,7 +135,7 @@ describe('playlistKeys', () => {
 
   it('keeps whole addresses whose path has no identifier', () => {
     const plain = 'https://a.test/hls/720p.m3u8?route=north';
-    expect(playlistPath(plain)).toBeNull();
+    expect(playlistNames(plain).path).toBeNull();
     expect(playlistKeys([plain])).toEqual([canonicalKey(plain)]);
   });
 });
@@ -156,22 +148,31 @@ describe('identifiers in addresses', () => {
     expect(identifiersIn('lesson 12 of 40, uploaded 2026-12-01')).toEqual([]);
   });
 
+  it('does not search every letter of a long text for a beginning', () => {
+    const letters = 'a'.repeat(50_000);
+    const started = performance.now();
+    expect(identifiersIn(letters)).toEqual([]);
+    expect(identifiersIn(`${letters}/${id}`)).toEqual([id]);
+    expect(playlistKey(`https://a.test/${letters}/x.m3u8`)).toContain(letters);
+    // About a millisecond for each. Trying them all takes over a second.
+    expect(performance.now() - started).toBeLessThan(500);
+  });
+
   it('takes the last one of a path for the video', () => {
     const account = '4b1f0c9e-7a42-4c1d-9b1e-2f6a8d3c5e7f';
-    expect(playlistIdentifier(`https://a.test/${account}/${id}.m3u8?token=x`)).toBe(id);
-    expect(playlistIdentifier('https://a.test/hls/720p.m3u8')).toBeNull();
+    const videoOf = (url: string) => playlistNames(url).identifier;
+    expect(videoOf(`https://a.test/${account}/${id}.m3u8?token=x`)).toBe(id);
+    expect(videoOf('https://a.test/hls/720p.m3u8')).toBeNull();
   });
 
   it('describes the kind of an address without what names the video', () => {
     const quality = (host: string, ticket: string) =>
       `https://${host}.video.test/v1/${ticket}/rendition.m3u8?signature=${ticket}`;
-    expect(playlistShape(quality('east', id))).toBe(
-      playlistShape(quality('west', 'c3Rt81nYvU6pLessonTwo')),
-    );
-    expect(playlistShape(quality('east', id))).not.toBe(
-      playlistShape(`https://stream.video.test/${id}.m3u8`),
-    );
+    const shapeOf = (url: string) => playlistNames(url).shape;
+    expect(shapeOf(quality('east', id))).toBe('video.test/v1/*/rendition.m3u8');
+    expect(shapeOf(quality('west', 'c3Rt81nYvU6pLessonTwo'))).toBe(shapeOf(quality('east', id)));
+    expect(shapeOf(`https://stream.video.test/${id}.m3u8`)).toBe('video.test/*.m3u8');
     // Without an identifier the address may be that of any video.
-    expect(playlistShape('https://a.test/hls/720p.m3u8')).toBeNull();
+    expect(shapeOf('https://a.test/hls/720p.m3u8')).toBeNull();
   });
 });

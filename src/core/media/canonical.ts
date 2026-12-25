@@ -28,8 +28,15 @@ const IGNORED_PARAMS = new Set([
   'byterange',
 ]);
 
-/** In a path: a UUID, or a hash or another long mix of letters and digits. No two videos share it. */
-const IDENTIFIER = /[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}|(?=[a-z]*\d)(?=\d*[a-z])[a-z\d]{16,}/i;
+/**
+ * In a path: a UUID, or a hash or another long mix of letters and digits. No
+ * two videos share it. It is looked for at the beginning of a word only: within
+ * thousands of letters each of them would be a beginning otherwise.
+ */
+const IDENTIFIER =
+  /[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}|(?<![a-z\d])(?=[a-z]*\d)(?=\d*[a-z])[a-z\d]{16,}/i;
+
+const IDENTIFIERS = new RegExp(IDENTIFIER, 'gi');
 
 /**
  * Parameters that sign an address or limit its life. They change with every
@@ -90,53 +97,58 @@ export function canonicalKey(url: string): string {
   return parsed ? `${parsed.protocol}//${parsed.host}${parsed.pathname}${parsed.search}` : value;
 }
 
-/** The path of a playlist's address without signed folders, when it holds an identifier. */
-export function playlistPath(url: string): string | null {
-  const key = canonicalKey(url);
-  if (!/^https?:/.test(key)) return null;
-  const folders = new URL(key).pathname.split('/');
-  const pathname = folders.filter((folder) => !SIGNED_FOLDER.test(folder)).join('/');
-  return IDENTIFIER.test(pathname) ? pathname : null;
+/** What the address of a playlist says. */
+export interface PlaylistNames {
+  /**
+   * Key of the playlist. Some services answer every request with other
+   * addresses for the same playlists: another host, a new signature. Where the
+   * path holds an identifier, only it and the remaining parameters count;
+   * otherwise the whole address does.
+   */
+  key: string;
+  /** Its path without signed folders, when that holds an identifier. */
+  path: string | null;
+  /** What names the video in its path: the last identifier. */
+  identifier: string | null;
+  /**
+   * The kind of address a service gives its playlists: its site and the path
+   * with a star for each identifier. Null when nothing in the path tells
+   * videos apart.
+   */
+  shape: string | null;
 }
 
-/**
- * Key of a streaming playlist. Some services answer every request with other
- * addresses for the same playlists: another host, a new signature. Where the
- * path holds an identifier, only it and the remaining parameters count;
- * otherwise the whole address does.
- */
-export function playlistKey(url: string): string {
+export function playlistNames(url: string): PlaylistNames {
   const key = canonicalKey(url);
-  const pathname = playlistPath(key);
-  if (pathname == null) return key;
-  const params = [...new URL(key).searchParams].filter(
+  const unnamed = { key, path: null, identifier: null, shape: null };
+  if (!/^https?:/.test(key)) return unnamed;
+  const { pathname, searchParams } = new URL(key);
+  const folders = pathname.split('/').filter((folder) => !SIGNED_FOLDER.test(folder));
+  const path = folders.join('/');
+  const identifier = identifiersIn(path).at(-1);
+  if (!identifier) return unnamed;
+  const params = [...searchParams].filter(
     ([name, value]) => !DELIVERY_PARAM.test(name) && !isSensitiveParam(name, value),
   );
-  return `${pathname}?${new URLSearchParams(params).toString()}`;
-}
-
-/** The identifiers in a text, such as an attribute that names the video of a player. */
-export function identifiersIn(text: string): string[] {
-  return text.match(new RegExp(IDENTIFIER, 'gi')) ?? [];
-}
-
-/** What names the video in the path of a playlist: its last identifier. */
-export function playlistIdentifier(url: string): string | null {
-  return identifiersIn(playlistPath(url) ?? '').at(-1) ?? null;
-}
-
-/**
- * The kind of address a service gives its playlists: its site and the path with
- * a star for each identifier. Null when nothing in the path tells videos apart.
- */
-export function playlistShape(url: string): string | null {
-  const folders = playlistPath(url)?.split('/').slice(1);
-  if (!folders) return null;
   const pattern = folders.map((folder, index) => {
     if (!IDENTIFIER.test(folder)) return folder;
     return index === folders.length - 1 ? `*${/\.\w+$/.exec(folder)?.[0] ?? ''}` : '*';
   });
-  return [ownerDomain(url), ...pattern].join('/');
+  return {
+    key: `${path}?${new URLSearchParams(params).toString()}`,
+    path,
+    identifier,
+    shape: `${ownerDomain(url)}${pattern.join('/')}`,
+  };
+}
+
+export function playlistKey(url: string): string {
+  return playlistNames(url).key;
+}
+
+/** The identifiers in a text, such as an attribute that names the video of a player. */
+export function identifiersIn(text: string): string[] {
+  return text.match(IDENTIFIERS) ?? [];
 }
 
 /**
@@ -159,7 +171,7 @@ export function freshestUrl(known: string, seen: string): string {
  * alone, or the quality of playlists that share a path.
  */
 export function playlistKeys(urls: string[]): string[] {
-  const named = urls.map((url) => ({ key: playlistKey(url), path: playlistPath(url) }));
+  const named = urls.map(playlistNames);
   const telling = new Set(named.map(({ path }) => path)).size > 1;
   return named.map(({ key, path }) =>
     telling && path != null && named.every((other) => other.path !== path || other.key === key)

@@ -7,7 +7,7 @@ import {
   freshestUrl,
   playlistKey,
   playlistKeys,
-  playlistPath,
+  playlistNames,
 } from '../core/media/canonical';
 import { embedKey, playerKey, unsupported, type ClassifiedMedia } from '../core/media/classify';
 import {
@@ -25,6 +25,7 @@ import {
   type MediaCategory,
   type MediaRecord,
   type PageMeta,
+  type StreamAnalysis,
 } from '../core/media/types';
 import type { ScanStats } from '../core/messages';
 import { pageAddress } from '../core/security/url';
@@ -180,11 +181,25 @@ function isTrackingPixel(item: ClassifiedMedia): boolean {
   );
 }
 
+const knownPlaylistNames = new WeakMap<StreamAnalysis, string>();
+
+/** The playlists that a stream names, in one text. The same stream under another address has the same. */
+function playlistNamesOf(record: MediaRecord): string {
+  const analysis = record.stream?.analysis;
+  if (!analysis) return '';
+  let names = knownPlaylistNames.get(analysis);
+  if (names == null) {
+    names = playlistKeys(playlistsOf(record)).sort().join('\n');
+    knownPlaylistNames.set(analysis, names);
+  }
+  return names;
+}
+
 /** Looks a playlist up in keys such as those of `streamParts`. */
 function lookUp<T>(keys: Record<string, T> | undefined, playlistUrl: string): T | undefined {
   if (!keys) return undefined;
-  const path = playlistPath(playlistUrl);
-  return keys[playlistKey(playlistUrl)] ?? (path == null ? undefined : keys[path]);
+  const { key, path } = playlistNames(playlistUrl);
+  return keys[key] ?? (path == null ? undefined : keys[path]);
 }
 
 function isStreamPart(tab: TabState, playlistUrl: string): boolean {
@@ -989,15 +1004,15 @@ export class TabStore {
   private foldStreamParts(tab: TabState, master: MediaRecord): void {
     const playlists = playlistKeys(playlistsOf(master));
     const parts = (tab.streamParts ??= {});
-    const own = [playlistKey(master.url), playlistPath(master.url)];
-    for (const key of playlists) if (!own.includes(key)) parts[key] = master.key;
-    const names = (record: MediaRecord) => playlistKeys(playlistsOf(record)).sort().join('\n');
+    const own = playlistNames(master.url);
+    for (const key of playlists) if (key !== own.key && key !== own.path) parts[key] = master.key;
+    const names = playlistNamesOf(master);
     for (const record of Object.values(tab.records)) {
       if (record.category !== 'stream' || record.id === master.id) continue;
       if (isStreamPart(tab, record.url)) {
         delete tab.records[record.id];
         noteRejected(tab, 'stream-part');
-      } else if (playlists.length > 0 && names(record) === names(master)) {
+      } else if (playlists.length > 0 && playlistNamesOf(record) === names) {
         const [earlier, later] =
           askedAt(record) > askedAt(master) ? [master, record] : [record, master];
         delete tab.records[earlier.id];
