@@ -202,6 +202,8 @@ export function findParts(records: readonly MediaRecord[]): Map<string, StreamPa
     // A player learns the addresses of the qualities from the stream.
     const before = askedAt(stream.record) <= askedAt(part.record);
     if (part === stream || stream.rendition || !before) return false;
+    // Only HLS keeps qualities in playlists of their own.
+    if (stream.record.stream?.protocol !== 'hls') return false;
     // Addresses of one kind are those of two videos, or of two qualities.
     if (part.kind === stream.kind || !sameDocument(part.record, stream.record)) return false;
     if (isRuledOut(part.record, stream.content)) return false;

@@ -193,6 +193,17 @@ describe('PlaybackLog', () => {
     expect(owners()).toEqual({ b7Kq: 'm3-1', d4Lp: 'm2-1', new: 'm3-1' });
   });
 
+  it('leaves it with the player that asked again just before another took its place', () => {
+    plays('m1', 'one', 200);
+    log.noteRequest(master(LESSON_1), 100);
+    log.noteRequest(master(LESSON_1), 9780);
+    log.noteRequest(master(LESSON_2), 9880);
+    log.noteGone('m1', 9881);
+    plays('m2', 'two', 9883);
+    log.noteRequest(rendition('new'), 10_040);
+    expect(owners()).toEqual({ b7Kq: 'm1-1', d4Lp: 'm2-1', new: 'm2-1' });
+  });
+
   it('gives it to the player that is still there when several say that they show the video', () => {
     plays('m1', 'one', 100, [LESSON_1]);
     log.noteRequest(master(LESSON_1), 110);

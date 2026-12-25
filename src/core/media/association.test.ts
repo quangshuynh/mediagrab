@@ -338,6 +338,15 @@ describe('findParts', () => {
     expect(parts([first, other])).toEqual({});
   });
 
+  it('puts nothing under a stream of another kind, which cannot name it', () => {
+    const dash = { ...found('https://dash.test/film/film.mpd'), playback: 'm1-1' };
+    const hls = { ...found(LESSON), playback: 'm1-1' };
+    expect(parts([dash, hls])).toEqual({});
+    expect(parts([analysed(dash, 634), hls, found(quality('one'))])).toEqual({
+      [quality('one')]: LESSON,
+    });
+  });
+
   it('never joins videos because their addresses look alike', () => {
     const gallery = ['one', 'two', 'three'].map((name) =>
       found(`https://cdn.test/v/${name.padEnd(20, '0a')}/playlist.m3u8`),

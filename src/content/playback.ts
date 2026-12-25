@@ -62,6 +62,8 @@ interface PlaylistRequest {
 
 /** A player asks for its playlist shortly before or after it begins to load. */
 const NEAR_MS = 2000;
+/** That one player took the place of another is noticed when the script which did it has finished. */
+const NOTICED_MS = 50;
 const MAX_CONTENTS = 100;
 const MAX_REQUESTS = 300;
 
@@ -192,10 +194,13 @@ export class PlaybackLog {
     const owner = loading.length > 0 ? among(loading, at) : { content: null, possible: players };
     if (!before) return owner;
     // Asked for again: for the same as before, unless a new player shows the same video.
-    const over = before.content
-      ? before.content.endedAt != null
-      : before.possible.every((content) => content.endedAt != null);
-    const first = owner.content && !others.some((other) => other.content === owner.content);
+    const next = owner.content;
+    const former = before.content ? [before.content] : before.possible;
+    const over = former.every(
+      ({ endedAt }) =>
+        endedAt != null && Math.min(endedAt, next?.startedAt ?? endedAt) <= at + NOTICED_MS,
+    );
+    const first = next && !others.some((other) => other.content === next);
     return over && first ? owner : { content: before.content, possible: before.possible };
   }
 
