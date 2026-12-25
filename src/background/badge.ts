@@ -1,4 +1,5 @@
 import { filterOptionsFromSettings, filterRecords } from '../core/media/filter';
+import { isDownloadable } from '../core/media/status';
 import type { Settings } from '../core/settings/settings';
 import { ext } from '../platform/browser';
 import type { TabStore } from './tab-store';
@@ -29,7 +30,7 @@ export class BadgeUpdater {
     const visible = filterRecords(
       this.store.records(tabId),
       filterOptionsFromSettings(this.settings()),
-    ).filter((record) => record.capability !== 'none');
+    ).filter(isDownloadable);
     const count = visible.length;
     try {
       await ext.action.setBadgeText({

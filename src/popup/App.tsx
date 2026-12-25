@@ -376,6 +376,7 @@ const STATUS_TONE: Record<PageStatusCode, string> = {
   player: 'bg-faint',
   'permission-required': 'bg-warning',
   'not-started': 'bg-warning',
+  'stream-unavailable': 'bg-danger',
   'source-unavailable': 'bg-faint',
   'official-download': 'bg-faint',
   protected: 'bg-danger',

@@ -245,6 +245,10 @@ export class TabStore {
     return tab ? Object.values(tab.records) : [];
   }
 
+  find(tabId: number, mediaId: string): MediaRecord | null {
+    return this.tabs.get(tabId)?.records[mediaId] ?? null;
+  }
+
   allRecords(): MediaRecord[] {
     return [...this.tabs.values()].flatMap((tab) => Object.values(tab.records));
   }

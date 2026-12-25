@@ -2,7 +2,7 @@ import { hashString } from '../util/text';
 import { freshestUrl } from './canonical';
 import { unsupported, type ClassifiedMedia } from './classify';
 import { extensionOfFilename, lookupExtension } from './formats';
-import type { MediaRecord, PlayerDetails, QualityVariant } from './types';
+import type { MediaRecord, PlayerDetails, QualityVariant, StreamInfo } from './types';
 
 export interface PageContext {
   tabId: number;
@@ -84,10 +84,11 @@ export function mergeRecord(
   const isPlayer = incoming.player?.kind === 'element';
   const preferIncomingUrl =
     isPlayer || (RANGE_QUERY.test(existing.url) && !RANGE_QUERY.test(incoming.url));
+  const url = preferIncomingUrl ? incoming.url : freshestUrl(existing.url, incoming.url);
 
   return {
     ...existing,
-    url: preferIncomingUrl ? incoming.url : freshestUrl(existing.url, incoming.url),
+    url,
     category: takeFormat ? incoming.category : existing.category,
     mime: takeFormat ? (incoming.mime ?? existing.mime) : (existing.mime ?? incoming.mime),
     container: takeFormat
@@ -96,7 +97,7 @@ export function mergeRecord(
     codecs: incoming.codecs ?? existing.codecs,
     capability: takeFormat ? incoming.capability : existing.capability,
     unsupported: takeFormat || isPlayer ? incoming.unsupported : existing.unsupported,
-    stream: existing.stream ?? incoming.stream,
+    stream: existing.stream ? withAddress(existing.stream, url !== existing.url) : incoming.stream,
     filename: stronger ? incoming.filename : existing.filename,
     width: incoming.width ?? existing.width,
     height: incoming.height ?? existing.height,
@@ -123,6 +124,13 @@ export function mergeRecord(
     player: mergePlayer(existing.player, incoming.player),
     scripted: existing.scripted === true && incoming.scripted,
   };
+}
+
+/** With a new address, a stream whose address had expired can be read again. */
+function withAddress(stream: StreamInfo, renewed: boolean): StreamInfo {
+  return renewed && stream.failure?.reason === 'expired'
+    ? { ...stream, state: 'pending', error: null, failure: null }
+    : stream;
 }
 
 /** Whether a player is to be renamed: titles of the page replace general ones and older ones. */

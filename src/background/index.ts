@@ -3,7 +3,6 @@ import type { DownloadJob } from '../core/download/types';
 import { stopDetectorMessage } from '../core/detector-protocol';
 import { isExtensionPageSender, parseDetectorMessage, parseUiRequest } from '../core/messages';
 import { OFFSCREEN_PATH, parseOffscreenEvent } from '../core/offscreen-protocol';
-import { applyStreamAnalysis, applyStreamFailure } from '../core/streaming/apply';
 import { isRestrictedPageUrl } from '../core/security/url';
 import {
   DEFAULT_SETTINGS,
@@ -20,8 +19,13 @@ import {
   type Browser,
 } from '../platform/browser';
 import { addHistoryEntry, clearHistory, pruneHistory, putInventoryItem } from '../platform/db';
-import { GrantedAccess, hasNotificationsPermission } from '../platform/permissions';
+import {
+  GrantedAccess,
+  hasNotificationsPermission,
+  hasOriginAccess,
+} from '../platform/permissions';
 import { loadSettings, SessionPersistence } from '../platform/storage';
+import { StreamAnalyzer } from './analysis';
 import { BadgeUpdater } from './badge';
 import { DetectionService, type StoppedDetectors } from './detection';
 import { DownloadManager } from './downloads';
@@ -50,6 +54,13 @@ export function setupBackground(): void {
     flushDelayMs: 250,
   });
   const streams = new StreamCoordinator();
+  const analyzer = new StreamAnalyzer({
+    store,
+    streams,
+    hasAccess: hasOriginAccess,
+    online: () => navigator.onLine,
+    now: Date.now,
+  });
   const downloads = new DownloadManager({
     settings: () => settings,
     streams,
@@ -182,8 +193,11 @@ export function setupBackground(): void {
         return { ok: true };
       case 'downloads/list':
         return { jobs: downloads.list() };
-      case 'stream/analyze':
-        return analyzeStream(request.tabId, request.mediaId);
+      case 'stream/analyze': {
+        const { tabId, mediaId, automatic = false } = request;
+        const record = await analyzer.analyze(tabId, mediaId, { automatic });
+        return record ? { record } : { error: 'This stream is no longer available.' };
+      }
       case 'library/list':
         return { records: buildLibrary(store) };
       case 'records/clear-all':
@@ -222,29 +236,6 @@ export function setupBackground(): void {
     }
     const scanned = tab;
     return injectDetector(tabId, (documents) => detection.beginScan(scanned, documents));
-  }
-
-  async function analyzeStream(tabId: number, mediaId: string): Promise<unknown> {
-    const record = store.get(tabId)?.records[mediaId];
-    if (!record?.stream) return { error: 'This stream is no longer available.' };
-    store.updateRecord(tabId, mediaId, (current) =>
-      current.stream
-        ? { ...current, stream: { ...current.stream, state: 'analyzing', error: null } }
-        : current,
-    );
-    const result = await streams
-      .analyze(record.url, record.stream.protocol)
-      .catch((error: unknown) => ({
-        ok: false as const,
-        error: lastErrorMessage(error),
-        code: 'network',
-      }));
-    const updated = store.updateRecord(tabId, mediaId, (current) =>
-      result.ok
-        ? applyStreamAnalysis(current, result.analysis)
-        : applyStreamFailure(current, result.error),
-    );
-    return { record: updated };
   }
 
   async function notifyComplete(job: DownloadJob): Promise<void> {
@@ -296,6 +287,7 @@ export function setupBackground(): void {
   async function siteAccessChanged(): Promise<void> {
     await access.refresh();
     stopDetectors(detection.applyRules());
+    await analyzer.accessChanged();
     ports.allTabsChanged();
     await registration.sync();
   }

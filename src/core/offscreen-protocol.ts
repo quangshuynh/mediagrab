@@ -1,4 +1,5 @@
 import type { StreamAnalysis, StreamProtocol } from './media/types';
+import type { FailedAnalysis } from './streaming/failure';
 import { z } from './zod';
 
 /**
@@ -29,7 +30,7 @@ export type OffscreenRequest =
   | { target: 'offscreen'; type: 'status' };
 
 export type AnalyzeResult =
-  { ok: true; analysis: StreamAnalysis } | { ok: false; error: string; code: string };
+  { ok: true; analysis: StreamAnalysis } | ({ ok: false } & FailedAnalysis);
 
 export interface OffscreenStatus {
   activeJobs: string[];

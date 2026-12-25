@@ -9,6 +9,7 @@ import {
   type PlayerStatus,
 } from './media/status';
 import type { DetectionMethod, MediaRecord } from './media/types';
+import { needsAccess } from './streaming/failure';
 
 /**
  * Diagnostics: why MediaGrab found (or did not find) media on a page.
@@ -147,10 +148,19 @@ function rescanReason(
 ): string | null {
   if (state.restricted || state.excluded || state.incognitoBlocked) return null;
   if (!state.scanned) return 'The page has not been scanned yet.';
-  if (status === 'permission-required' || playerStatuses['permission-required']) {
+  if (playerStatuses['permission-required']) {
     return 'Some players are embedded from sites MediaGrab may not read. Allow access to them, then scan again.';
   }
+  if (state.records.some((record) => needsAccess(record.stream))) {
+    return 'The server of a stream is on a site MediaGrab may not read. Allow access to it: the stream is then checked again.';
+  }
   if (status === 'not-started') return 'Start playback, then scan again.';
+  if (
+    status === 'stream-unavailable' &&
+    state.records.some((record) => record.stream?.failure?.reason === 'expired')
+  ) {
+    return 'The address of a stream has expired. Reload the page or start the video again.';
+  }
   // Frames that hold no recognised player (sign-in, comments, ads) matter only
   // when nothing else was found: an unrecognised player may play inside one.
   if (status === 'no-media' && frames.some((frame) => !frame.readable && frame.player == null)) {

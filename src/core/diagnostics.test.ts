@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { TabStateResponse } from './api';
 import { diagnosticsReport, summarizeDiagnostics } from './diagnostics';
 import { pageStatus, playerStatus } from './media/status';
-import type { MediaRecord, PlayerDetails } from './media/types';
+import type { MediaRecord, PlayerDetails, StreamFailure } from './media/types';
 
 let sequence = 0;
 function record(overrides: Partial<MediaRecord> = {}): MediaRecord {
@@ -77,6 +77,29 @@ const stream = () =>
     methods: ['resource-timing'],
     stream: { protocol: 'hls', state: 'pending', error: null, analysis: null, observedSegments: 0 },
   });
+
+/** A stream whose manifest could not be read. */
+const failedStream = (failure: Partial<StreamFailure>) => {
+  const found = stream();
+  return record({
+    ...found,
+    stream: {
+      protocol: 'hls',
+      state: 'failed',
+      error: 'It did not work.',
+      analysis: null,
+      observedSegments: 0,
+      failure: {
+        reason: 'refused',
+        status: 403,
+        origin: 'https://stream.video.school.test',
+        access: true,
+        at: 1,
+        ...failure,
+      },
+    },
+  });
+};
 
 function state(
   records: MediaRecord[],
@@ -322,6 +345,25 @@ describe('summarizeDiagnostics', () => {
     );
     expect(summary.status).toBe('source-unavailable');
     expect(summary.rescan).toMatch(/reload the page/);
+  });
+
+  it('tells a stream whose server needs access from a player in a frame that does', () => {
+    const waiting = summarizeDiagnostics(
+      state([failedStream({ reason: 'permission', status: null, access: false })]),
+    );
+    expect(waiting.status).toBe('permission-required');
+    expect(waiting.rescan).toMatch(/server of a stream/);
+    expect(waiting.rescan).not.toMatch(/embedded/);
+    const embedded = summarizeDiagnostics(state([player({}, { url: 'https://player.test/1' })]));
+    expect(embedded.rescan).toMatch(/embedded/);
+  });
+
+  it('says that a new address is needed once that of a stream has expired', () => {
+    const expired = summarizeDiagnostics(state([failedStream({ reason: 'expired' })]));
+    expect(expired.status).toBe('stream-unavailable');
+    expect(expired.rescan).toMatch(/expired/);
+    // Nothing that the user can do on the page changes the answer of a server that refuses.
+    expect(summarizeDiagnostics(state([failedStream({})])).rescan).toBeNull();
   });
 
   it('reports a page that was not scanned', () => {

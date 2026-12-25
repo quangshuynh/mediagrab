@@ -207,7 +207,13 @@ const UiRequestSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('download/action'), jobId: id, action: z.enum(DOWNLOAD_ACTIONS) }),
   z.object({ type: z.literal('download/clear-finished') }),
   z.object({ type: z.literal('downloads/list') }),
-  z.object({ type: z.literal('stream/analyze'), tabId, mediaId: id }),
+  z.object({
+    type: z.literal('stream/analyze'),
+    tabId,
+    mediaId: id,
+    /** A list shows the stream: nobody has asked for it in particular. */
+    automatic: z.boolean().optional(),
+  }),
   z.object({ type: z.literal('library/list') }),
   z.object({ type: z.literal('records/clear-all') }),
   z.object({ type: z.literal('permissions/sync') }),

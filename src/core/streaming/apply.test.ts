@@ -101,11 +101,16 @@ describe('applyStreamAnalysis', () => {
 
 describe('applyStreamFailure', () => {
   it('records the failure without marking the stream unsupported', () => {
-    const result = applyStreamFailure(record, 'HTTP 403 while loading the manifest');
-    expect(result.stream).toMatchObject({
-      state: 'failed',
-      error: 'HTTP 403 while loading the manifest',
-    });
+    const failure = {
+      reason: 'refused',
+      status: 403,
+      origin: 'https://cdn.test',
+      access: true,
+      at: 1,
+    } as const;
+    const result = applyStreamFailure(record, failure, 'HTTP 403 while loading the manifest.');
+    expect(result.stream).toMatchObject({ state: 'failed', failure });
+    expect(result.stream?.error).toContain('cdn.test refused the request (HTTP 403)');
     expect(result.capability).toBe('stream');
   });
 });

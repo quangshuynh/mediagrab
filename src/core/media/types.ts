@@ -108,10 +108,43 @@ export interface StreamAnalysis {
   previews?: string[];
 }
 
+/** Why a stream could not be read. */
+export const STREAM_FAILURE_REASONS = [
+  /** MediaGrab has no access to the server, so the browser withholds the answer. */
+  'permission',
+  /** The server answered that it does not give this out. */
+  'refused',
+  /** The address says that it worked only until a time that has passed. */
+  'expired',
+  'not-found',
+  'rate-limited',
+  'server-error',
+  'timeout',
+  'network',
+  /** The answer is no manifest, or a broken one. */
+  'invalid',
+] as const;
+export type StreamFailureReason = (typeof STREAM_FAILURE_REASONS)[number];
+
+export interface StreamFailure {
+  reason: StreamFailureReason;
+  /** HTTP status of the answer; null when there was none. */
+  status: number | null;
+  /** Origin of the request that failed: the manifest's, or that of a playlist it names. */
+  origin: string | null;
+  /** Whether MediaGrab had access to that origin. */
+  access: boolean;
+  at: number;
+}
+
 export interface StreamInfo {
   protocol: StreamProtocol;
   state: StreamAnalysisState;
   error: string | null;
+  /** Set while the state is "failed". */
+  failure?: StreamFailure | null;
+  /** Not checked by itself, because the server refused other streams of the page. */
+  deferred?: boolean;
   analysis: StreamAnalysis | null;
   /** Segment requests attributed to this stream by the network observer. */
   observedSegments: number;

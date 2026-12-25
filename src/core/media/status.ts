@@ -1,3 +1,4 @@
+import { isUnavailable, needsAccess } from '../streaming/failure';
 import { PROVIDERS } from './providers';
 import type { MediaRecord } from './types';
 
@@ -10,6 +11,7 @@ export type PlayerStatus =
   | 'permission-required'
   | 'not-started'
   | 'stream'
+  | 'stream-unavailable'
   | 'source-unavailable'
   | 'official-download'
   | 'protected';
@@ -23,6 +25,7 @@ export const STATUS_LABELS: Record<PageStatus, string> = {
   'permission-required': 'Additional site permission required',
   'not-started': 'Playback has not started',
   stream: 'Stream detected',
+  'stream-unavailable': 'Stream found, but not available',
   'source-unavailable': 'Media source unavailable',
   'official-download': 'Official download required',
   protected: 'Protected media unsupported',
@@ -57,8 +60,21 @@ export function isInterfaceSound(record: MediaRecord): boolean {
   );
 }
 
-function isPlayableStream(record: MediaRecord): boolean {
+function isStream(record: MediaRecord): boolean {
   return record.capability === 'stream' && !record.likelyAd;
+}
+
+/** A stream that can be saved, or that nothing is known to stand in the way of. */
+function isPlayableStream(record: MediaRecord): boolean {
+  return isStream(record) && !isUnavailable(record.stream) && !needsAccess(record.stream);
+}
+
+/** Something the user can save: a file, or a stream whose server has not refused it. */
+export function isDownloadable(record: MediaRecord): boolean {
+  if (record.capability === 'stream') {
+    return !isUnavailable(record.stream) && !needsAccess(record.stream);
+  }
+  return record.capability === 'direct';
 }
 
 /** The status of one player record; null for media resources. */
@@ -79,7 +95,7 @@ export function playerStatus(record: MediaRecord, context: StatusContext): Playe
   }
   // The stream is listed separately: it is what a Media Source player plays.
   if (context.records.some(isPlayableStream)) return 'stream';
-  return 'source-unavailable';
+  return context.records.some(isStream) ? 'stream-unavailable' : 'source-unavailable';
 }
 
 /** Most actionable first: what the user can change comes before what nobody can. */
@@ -88,6 +104,7 @@ const PLAYER_PRIORITY: PlayerStatus[] = [
   'not-started',
   'official-download',
   'protected',
+  'stream-unavailable',
   'source-unavailable',
   'stream',
 ];
@@ -111,7 +128,12 @@ export function pageStatus(context: StatusContext): PageStatus {
   );
   if (playable.some((record) => record.capability === 'direct')) return 'media';
   if (playable.some((record) => record.unsupported?.code === 'encrypted')) return 'protected';
-  const status = mostActionable(records.map((record) => playerStatus(record, context)));
+  const streams = records.filter(isStream);
+  if (streams.some((record) => needsAccess(record.stream))) return 'permission-required';
+  const status = mostActionable([
+    ...records.map((record) => playerStatus(record, context)),
+    streams.length > 0 ? 'stream-unavailable' : null,
+  ]);
   if (status) return status;
   if (records.some((record) => record.player)) return 'player';
   return records.length > 0 ? 'media' : 'no-media';

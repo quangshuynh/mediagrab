@@ -262,6 +262,49 @@ describe('fetchManifest', () => {
     expect(sent).toBeLessThan(20);
   });
 
+  it('tells which request failed and how the server answered', async () => {
+    const url = 'https://refusing.test/lesson.m3u8?token=t';
+    const failing = (answer: () => Promise<Response>) => {
+      vi.stubGlobal('fetch', answer);
+      return fetchManifest(url).then(
+        () => null,
+        (error: unknown) => (error instanceof StreamError ? error : null),
+      );
+    };
+    const refused = await failing(() => Promise.resolve(new Response('', { status: 403 })));
+    expect(refused).toMatchObject({ code: 'invalid', request: { url, status: 403 } });
+    const broken = await failing(() => Promise.reject(new TypeError('Failed to fetch')));
+    expect(broken).toMatchObject({ code: 'network', request: { url, status: null } });
+    expect(broken?.request?.timedOut).toBeFalsy();
+  });
+
+  it('tells a server that says nothing from one that cannot be reached', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal(
+        'fetch',
+        (_url: string, init: RequestInit) =>
+          new Promise((_resolve, reject) => {
+            init.signal?.addEventListener('abort', () =>
+              reject(new DOMException('Aborted', 'AbortError')),
+            );
+          }),
+      );
+      const outcome = fetchManifest('https://silent.test/a.m3u8').catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(IDLE_TIMEOUT_MS + 1);
+      expect(await outcome).toMatchObject({ request: { status: null, timedOut: true } });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('says that an address has expired instead of blaming the sign-in', async () => {
+    vi.stubGlobal('fetch', () => Promise.resolve(new Response('', { status: 403 })));
+    const expired = 'https://expiring.test/lesson.m3u8?expires=1700000000&signature=s';
+    await expect(fetchManifest(expired)).rejects.toThrow(/address has expired/);
+    await expect(fetchManifest('https://expiring.test/lesson.m3u8')).rejects.toThrow(/refused/);
+  });
+
   it('decodes text split between two pieces', async () => {
     const bytes = new TextEncoder().encode('#EXTM3U\n# Prüfung');
     const cut = bytes.indexOf(0xc3) + 1;

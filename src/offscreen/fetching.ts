@@ -1,3 +1,4 @@
+import { isExpired } from '../core/media/expiry';
 import { StreamError } from '../core/streaming/hls';
 import type { SegmentRef } from '../core/streaming/plan';
 
@@ -6,19 +7,23 @@ const SEGMENT_ATTEMPTS = 3;
 /** A server may be as slow as it is, but not silent for longer than this. */
 export const IDLE_TIMEOUT_MS = 30_000;
 
-function httpError(status: number, what: string): StreamError {
+function httpError(status: number, what: string, url: string): StreamError {
   const retryable = status >= 500 || status === 408 || status === 429;
-  const hint =
-    status === 401 || status === 403
-      ? ' The server refused access; the stream may require signing in or may be restricted.'
-      : '';
+  let hint = '';
+  if (!retryable && isExpired(url, Date.now())) {
+    hint =
+      ' The address has expired: reload the page, then start the download from the list again.';
+  } else if (status === 401 || status === 403) {
+    hint = ' The server refused access; the stream may require signing in or may be restricted.';
+  }
   return new StreamError(
     `HTTP ${status} while loading ${what}.${hint}`,
     retryable ? 'network' : 'invalid',
+    { url, status },
   );
 }
 
-function networkError(error: unknown, what: string): StreamError {
+function networkError(error: unknown, what: string, url: string): StreamError {
   if (error instanceof StreamError) return error;
   if (error instanceof DOMException && error.name === 'AbortError') {
     return new StreamError('Cancelled.', 'invalid');
@@ -26,6 +31,7 @@ function networkError(error: unknown, what: string): StreamError {
   return new StreamError(
     `Could not load ${what}. The server may block requests from extensions, or MediaGrab may need access to this site.`,
     'network',
+    { url, status: null },
   );
 }
 
@@ -77,6 +83,7 @@ class Connection {
 
   constructor(
     private readonly what: string,
+    private readonly url: string,
     signal?: AbortSignal,
   ) {
     this.signal = signal
@@ -84,10 +91,10 @@ class Connection {
       : this.controller.signal;
   }
 
-  async open(url: string, range: string | null = null): Promise<Response> {
+  async open(range: string | null = null): Promise<Response> {
     const headers = range ? { headers: { Range: range } } : {};
-    const response = await this.answer(request(url, { signal: this.signal, ...headers }));
-    if (!response.ok) throw httpError(response.status, this.what);
+    const response = await this.answer(request(this.url, { signal: this.signal, ...headers }));
+    if (!response.ok) throw httpError(response.status, this.what, this.url);
     return response;
   }
 
@@ -98,7 +105,10 @@ class Connection {
       for (;;) {
         const { done, value } = await this.answer(reader.read()).catch((error: unknown) => {
           if (error instanceof StreamError) throw error;
-          throw new StreamError(`The connection broke while loading ${this.what}.`, 'network');
+          throw new StreamError(`The connection broke while loading ${this.what}.`, 'network', {
+            url: this.url,
+            status: null,
+          });
         });
         if (done) return;
         yield value;
@@ -122,7 +132,13 @@ class Connection {
     try {
       return await next;
     } catch (error) {
-      if (silent) throw new StreamError(`Timed out while loading ${this.what}.`, 'network');
+      if (silent) {
+        throw new StreamError(`Timed out while loading ${this.what}.`, 'network', {
+          url: this.url,
+          status: null,
+          timedOut: true,
+        });
+      }
       throw error;
     } finally {
       clearTimeout(timer);
@@ -151,13 +167,13 @@ export async function fetchManifest(
   url: string,
   signal?: AbortSignal,
 ): Promise<{ text: string; url: string }> {
-  const connection = new Connection('the manifest', signal);
+  const connection = new Connection('the manifest', url, signal);
   try {
-    const response = await connection.open(url);
+    const response = await connection.open();
     const text = await readText(connection.read(response), 'The manifest is too large.');
     return { text, url: response.url || url };
   } catch (error) {
-    throw networkError(error, 'the manifest');
+    throw networkError(error, 'the manifest', url);
   } finally {
     connection.close();
   }
@@ -207,10 +223,9 @@ export async function* segmentChunks(
   while (received < wanted) {
     const before = received;
     const from = first + received;
-    const connection = new Connection('a segment', signal);
+    const connection = new Connection('a segment', ref.url, signal);
     try {
       const response = await connection.open(
-        ref.url,
         from > 0 || ref.byteRange ? `bytes=${from}-${last}` : null,
       );
       const current = response.headers.get('last-modified') ?? response.headers.get('etag');
@@ -237,7 +252,7 @@ export async function* segmentChunks(
     } catch (error) {
       if (signal.aborted) throw new StreamError('Cancelled.');
       if (received === size) return; // It broke after the last byte.
-      const failure = networkError(error, 'a segment');
+      const failure = networkError(error, 'a segment', ref.url);
       failures = received > before ? 1 : failures + 1;
       if (failure.code !== 'network' || failures >= SEGMENT_ATTEMPTS) throw failure;
       await wait(500 * 2 ** (failures - 1), signal);

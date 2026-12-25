@@ -81,6 +81,11 @@ export function playerGuidance(record: MediaRecord, status: PlayerStatus): Playe
         ...base,
         text: 'The stream found on this page is listed separately. Download it from there.',
       };
+    case 'stream-unavailable':
+      return {
+        ...base,
+        text: 'MediaGrab found a stream on this page, but could not read it. It is listed separately, with the reason.',
+      };
     case 'source-unavailable':
       if (record.player?.kind === 'embed') {
         return {
@@ -106,6 +111,7 @@ const STATUS_ICONS: Record<PlayerStatus, LucideIcon> = {
   protected: ShieldAlert,
   'not-started': Play,
   stream: Info,
+  'stream-unavailable': Ban,
   'source-unavailable': Ban,
 };
 

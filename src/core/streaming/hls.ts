@@ -2,6 +2,7 @@ import type { StreamAnalysis, StreamRendition } from '../media/types';
 import { classifyScheme } from '../security/url';
 import { formatBitrate } from '../util/format';
 import { hashString } from '../util/text';
+import type { FailedRequest } from './failure';
 import type { ByteRange, SegmentPlan } from './plan';
 
 /**
@@ -16,11 +17,18 @@ export type StreamErrorCode =
 
 export class StreamError extends Error {
   readonly code: StreamErrorCode;
+  /** The request that failed, when one did. */
+  readonly request: FailedRequest | null;
 
-  constructor(message: string, code: StreamErrorCode = 'invalid') {
+  constructor(
+    message: string,
+    code: StreamErrorCode = 'invalid',
+    request: FailedRequest | null = null,
+  ) {
     super(message);
     this.name = 'StreamError';
     this.code = code;
+    this.request = request;
   }
 }
 
