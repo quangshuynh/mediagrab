@@ -19,6 +19,7 @@ import {
   mergeRecord,
   pageKeyOf,
   recordId,
+  withoutFrame,
 } from '../core/media/records';
 import {
   LOADED_SOURCES,
@@ -245,10 +246,21 @@ function isNewFrame(tab: TabState, documentId: string | null | undefined): boole
   return tab.detectors[documentId]?.since === tab.routeCounter;
 }
 
+/** Whether the frame that told what an embedded player shows has gone. */
+function hasLostFrame(tab: TabState, { id, player, documentId }: MediaRecord): boolean {
+  if (player?.kind !== 'embed' || documentId == null || documentId === tab.documentId) return false;
+  return !Object.values(tab.embedded ?? {}).includes(id);
+}
+
 /** Something that a frame of the route before showed. It goes over to the new frame that shows it. */
 function takeOver(tab: TabState, record: MediaRecord, by: ClassifiedMedia): MediaRecord {
   const { documentId } = record;
   if (documentId == null || documentId === tab.documentId) return record;
+  if (hasLostFrame(tab, record)) {
+    // Under another name it is there for another video. A known site has an address for each.
+    const isRenamed = by.player?.titleFromPage === true && by.title !== record.title;
+    return isRenamed && record.provider == null ? withoutFrame(record, tab.documentId) : record;
+  }
   if (!isNewFrame(tab, by.documentId) || isNewFrame(tab, documentId)) return record;
   return { ...record, documentId: by.documentId };
 }
@@ -944,7 +956,10 @@ export class TabStore {
           continue;
         }
         const isTaken = Object.values(embedded).includes(embed.id);
-        if (isTaken && !isSame && record.documentId !== joined.documentId) continue;
+        const isOther = !isSame && record.documentId !== joined.documentId;
+        if (isTaken && isOther) continue;
+        // What the frame before told of its player says nothing about this one.
+        if (isOther && hasLostFrame(tab, joined)) joined = withoutFrame(joined, tab.documentId);
         joined = joinEmbed(joined, record);
         embedded[record.key] = embed.id;
         delete tab.records[record.id];

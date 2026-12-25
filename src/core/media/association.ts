@@ -27,6 +27,8 @@ const RENDITION_NAME = /\/(?:rendition|chunk-?list|variant|level)s?(?:[-_][\w-]+
 /** Lengths are equal within this many seconds, or this part of the whole. */
 const LENGTH_TOLERANCE_S = 1.5;
 const LENGTH_TOLERANCE = 0.005;
+/** Pages name a video up to this long after they asked for it. A later name is that of the next. */
+const LATE_NAME_MS = 5000;
 
 /** Addresses of a stream's media playlists. DASH renditions have none: they are parts of the manifest. */
 export function playlistsOf(record: MediaRecord): string[] {
@@ -358,7 +360,10 @@ function withPlayer(
   if (link?.by && (!player || contentOf(player) !== link.content)) return stream;
   const borrowed = stream.shownBy?.named === true;
   const own = borrowed ? null : stream.title;
-  const lent = player?.player?.titleFromPage ? player.title : null;
+  const { titleFromPage = false, renamedAt = 0 } = player?.player ?? {};
+  // Pages may name the next video before their player goes on to it.
+  const isOfNext = borrowed && renamedAt - askedAt(stream) > LATE_NAME_MS;
+  const lent = isOfNext ? stream.title : titleFromPage ? (player?.title ?? null) : null;
   const isAd = stream.likelyAd && stream.shownBy?.ad !== true;
   const inAd = !isAd && link?.by !== 'only' && player?.likelyAd === true;
   // Browsers that play streams themselves report the element with the address of the stream.

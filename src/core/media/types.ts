@@ -194,6 +194,10 @@ export interface PlayerDetails {
   mediaSource: boolean;
   /** The title comes from the page (a label or attribute), not a generic name. */
   titleFromPage: boolean;
+  /** Of an embedded player: its own frame calls the video so, not the page around it. */
+  titleFromFrame?: boolean;
+  /** When its title last gave way to another one from the same source (ms since the epoch). */
+  renamedAt?: number;
 }
 
 /** The player that shows a stream, as far as the page lets MediaGrab tell. */

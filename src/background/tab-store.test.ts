@@ -566,6 +566,7 @@ describe('TabStore embedded players', () => {
     for (const reports of [
       [outer, inner],
       [inner, outer],
+      [outer, inner, outer],
     ]) {
       expect(after(...reports)).toMatchObject([
         {
@@ -713,6 +714,110 @@ describe('TabStore players in frames with one address', () => {
     ]);
     expect(plain.detectors(1)).toEqual({});
   });
+
+  describe('when the page opens the next lesson', () => {
+    const lessons = [
+      { file: 'lesson-1/master.m3u8', title: 'Lesson 1', player: null },
+      { file: 'lesson-2/master.m3u8', title: 'Lesson 2', player: 'Lesson 2' },
+    ];
+
+    it('names it as the page does, in a new frame', () => {
+      const [first, second] = [streams(1, 'frame-1'), streams(2, 'frame-2')];
+      for (const next of [
+        [[embed('Lesson 2')], second],
+        [second, [embed('Lesson 2')]],
+        // The page is a little late.
+        [[embed('Lesson 1')], second, [embed('Lesson 2')]],
+      ]) {
+        const store = open([embed('Lesson 1')], first);
+        store.leavePage(1, 'frame-1');
+        for (const report of next) store.ingest(1, report, 0);
+        expect(entries(store)).toMatchObject(lessons);
+      }
+    });
+
+    it('does not take over what the frame before had told of its player', () => {
+      const [player] = streams(1, 'frame-1');
+      if (!player?.player) throw new Error('No player');
+      const store = open(
+        [embed('Lesson 1')],
+        [
+          {
+            ...player,
+            player: { ...player.player, encrypted: true },
+            duration: 61,
+            width: 640,
+            height: 360,
+            thumbnailUrl: 'https://cdn.video.test/lesson-1.jpg',
+          },
+        ],
+      );
+      const known = { duration: 61, player: { encrypted: true } };
+      expect(store.records(1)).toMatchObject([known]);
+      store.leavePage(1, 'frame-1');
+      store.ingest(1, [embed('Lesson 1')], 0);
+      expect(store.records(1)).toMatchObject([known]);
+      store.ingest(1, streams(2, 'frame-2').slice(0, 1), 0);
+      expect(store.records(1)).toMatchObject([
+        {
+          title: 'Lesson 1',
+          duration: null,
+          width: null,
+          height: null,
+          thumbnailUrl: null,
+          unsupported: { code: 'embedded-player' },
+          player: { started: true, encrypted: false },
+        },
+      ]);
+    });
+
+    it('keeps one entry for each when their frames differ in the address', () => {
+      const other = 'https://player.video.test/embed.html?lesson=2';
+      const store = open([embed('Lesson 1')], streams(1, 'frame-1'));
+      store.leavePage(1, 'frame-1');
+      const second = classified(other, {
+        domSource: 'iframe',
+        title: 'Lesson 2',
+        player: { started: null, encrypted: false, mediaSource: false, audio: false },
+      });
+      store.ingest(1, [second], 0);
+      store.ingest(
+        1,
+        streams(2, 'frame-2').map((found) => ({ ...found, frameUrl: other })),
+        0,
+      );
+      expect(entries(store)).toMatchObject([
+        { title: 'Lesson 1', player: 'Lesson 1' },
+        { title: 'Lesson 2', player: 'Lesson 2' },
+      ]);
+    });
+
+    it('and in the same frame, whose former lesson keeps its name', () => {
+      for (const titleFirst of [true, false]) {
+        const { store, clock } = createStore();
+        store.startPage(1, page(1));
+        store.ingest(1, [embed('Lesson 1')], 0);
+        store.ingest(1, streams(1, 'frame'), 0);
+        clock.now += 60_000;
+        const later = streams(2, 'frame').map((found) => ({
+          ...found,
+          playback: 'player:frame#m1-2',
+          requestedAt: found.requestedAt == null ? null : clock.now,
+        }));
+        const next = titleFirst ? [[embed('Lesson 2')], later] : [later, [embed('Lesson 2')]];
+        for (const report of next) {
+          clock.now += 500;
+          store.ingest(1, report, 0);
+        }
+        expect(entries(store)).toMatchObject(lessons);
+      }
+    });
+
+    it('goes by the title that comes later while that is still the same lesson', () => {
+      const store = open([embed('Loading')], streams(1, 'frame-1'), [embed('Lesson 1')]);
+      expect(entries(store)).toMatchObject([{ title: 'Lesson 1', player: 'Lesson 1' }]);
+    });
+  });
 });
 
 describe('TabStore stream names', () => {
@@ -726,6 +831,34 @@ describe('TabStore stream names', () => {
     });
   const streamTitle = (store: TabStore) =>
     store.records(1).find((record) => record.category === 'stream')?.title;
+
+  it('keeps the name when the page already names the next video in the same player', () => {
+    const { store, clock } = createStore();
+    store.startPage(1, page(1));
+    const plays = (lesson: number, title: string) => ({
+      ...mediaSourcePlayer('m1', title),
+      playback: `player:top#m1-${lesson}`,
+    });
+    const asked = (lesson: number) =>
+      classified(`https://cdn.site.test/lesson-${lesson}/master.m3u8`, {
+        method: 'resource-timing',
+        elementKey: 'm1',
+        play: lesson,
+        requestedAt: clock.now,
+      });
+    const titles = () =>
+      store.records(1).flatMap(({ category, title }) => (category === 'stream' ? [title] : []));
+    store.ingest(1, [plays(1, 'Loading'), asked(1)], 0);
+    clock.now += 2000;
+    store.ingest(1, [plays(1, 'Lesson 1')], 0);
+    expect(titles()).toEqual(['Lesson 1']);
+    clock.now += 60_000;
+    store.ingest(1, [plays(1, 'Lesson 2')], 0);
+    expect(titles()).toEqual(['Lesson 1']);
+    clock.now += 500;
+    store.ingest(1, [plays(2, 'Lesson 2'), asked(2)], 0);
+    expect(titles()).toEqual(['Lesson 1', 'Lesson 2']);
+  });
 
   it('takes the name back when another player may have asked for the stream as well', () => {
     const { store } = createStore();

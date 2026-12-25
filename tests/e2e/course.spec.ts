@@ -202,7 +202,9 @@ test.describe('lessons that a video service plays in a frame', () => {
       await mg.waitForRecords(tabId, (items) => lessonsIn(items).includes(number));
       // By then the page has told that the frame before has gone.
       await page.waitForTimeout(2000);
-      expect(lessonsIn((await mg.tabState(tabId)).records)).toEqual([number]);
+      const { records } = await mg.tabState(tabId);
+      expect(lessonsIn(records)).toEqual([number]);
+      expect(streamOf(records, lesson(number))?.title).toMatch(new RegExp(`^Lesson ${number}`));
     }
   });
 
@@ -236,7 +238,9 @@ test.describe('lessons that a video service plays in a frame', () => {
     // The frame may tell of the first two only now that the page shows the third.
     const popup = await mg.popupFor(page);
     await popup.waitForTimeout(2500);
-    expect(lessonsIn((await mg.tabState(tabId)).records)).toEqual([3]);
+    const { records: current } = await mg.tabState(tabId);
+    expect(lessonsIn(current)).toEqual([3]);
+    expect(streamOf(current, lesson(3))?.title).toMatch(/^Lesson 3/);
     const { records } = await mg.send<{ records: MediaRecord[] }>({ type: 'library/list' });
     expect(new Set(lessonsIn(records))).toEqual(new Set([1, 2, 3]));
   });

@@ -1,6 +1,7 @@
 import { hashString } from '../util/text';
+import { emptyCandidate } from './candidate';
 import { freshestUrl } from './canonical';
-import { unsupported, type ClassifiedMedia } from './classify';
+import { classifyCandidate, unsupported, type ClassifiedMedia } from './classify';
 import { extensionOfFilename, lookupExtension } from './formats';
 import type { MediaRecord, PlayerDetails, QualityVariant, StreamInfo } from './types';
 
@@ -93,6 +94,10 @@ export function mergeRecord(
     isPlayer || (RANGE_QUERY.test(existing.url) && !RANGE_QUERY.test(incoming.url));
   const url = preferIncomingUrl ? incoming.url : freshestUrl(existing.url, incoming.url);
   const goesOn = isPlayer && incoming.playback != null && incoming.playback !== existing.playback;
+  const isNamed = takesTitle(existing, incoming.player);
+  const title = isNamed ? (incoming.title ?? existing.title) : (existing.title ?? incoming.title);
+  const { titleFromPage = false, titleFromFrame = false } = existing.player ?? {};
+  const isRenamed = titleFromPage && !titleFromFrame && title !== existing.title;
 
   return {
     ...existing,
@@ -118,9 +123,7 @@ export function mergeRecord(
       : existing.domSources,
     lastSeenAt: Math.max(existing.lastSeenAt, now),
     thumbnailUrl: existing.thumbnailUrl ?? incoming.thumbnailUrl,
-    title: takesTitle(existing.player, incoming.player)
-      ? (incoming.title ?? existing.title)
-      : (existing.title ?? incoming.title),
+    title,
     variants: mergeVariants(existing.variants, incoming.variants),
     likelyAd: mergeAdMark(existing, incoming),
     thumbnailOf: existing.thumbnailOf ?? incoming.thumbnailOf,
@@ -129,7 +132,7 @@ export function mergeRecord(
     frameUrl: existing.frameUrl ?? incoming.frameUrl,
     confidence: Math.max(existing.confidence, incoming.confidence),
     provider: existing.provider ?? incoming.provider,
-    player: mergePlayer(existing.player, incoming.player),
+    player: mergePlayer(existing.player, incoming.player, isNamed, isRenamed ? now : null),
     scripted: existing.scripted === true && incoming.scripted,
     documentId: existing.documentId ?? incoming.documentId,
     requestedAt: earlierOf(existing.requestedAt, incoming.requestedAt),
@@ -215,27 +218,40 @@ function withAddress(stream: StreamInfo, renewed: boolean): StreamInfo {
     : stream;
 }
 
-/** Whether a player is to be renamed: titles of the page replace general ones and older ones. */
-function takesTitle(existing: PlayerDetails | null, incoming: PlayerDetails | null): boolean {
+/**
+ * Whether a player is to be renamed: titles of the page replace general ones
+ * and older ones, but not what a known video site calls the video in its frame.
+ */
+function takesTitle({ player, provider }: MediaRecord, incoming: PlayerDetails | null): boolean {
   if (!incoming?.titleFromPage) return false;
-  return incoming.kind === 'element' || !existing?.titleFromPage;
+  return incoming.kind === 'element' || provider == null || player?.titleFromFrame !== true;
 }
 
-/** A player's state (started, Media Source, protection) follows the latest report. */
+/**
+ * A player's state (started, Media Source, protection) follows the latest
+ * report, which may have named it, or given it another name at `renamedAt`.
+ */
 function mergePlayer(
   existing: PlayerDetails | null,
   incoming: PlayerDetails | null,
+  isNamed: boolean,
+  renamedAt: number | null,
 ): PlayerDetails | null {
   if (!existing || !incoming) return incoming ?? existing;
-  const titleFromPage = existing.titleFromPage || incoming.titleFromPage;
-  if (incoming.kind === 'element') return { ...incoming, titleFromPage };
+  const latest = renamedAt ?? existing.renamedAt;
+  const known = {
+    ...incoming,
+    titleFromPage: existing.titleFromPage || incoming.titleFromPage,
+    ...(latest != null ? { renamedAt: latest } : {}),
+  };
+  if (incoming.kind === 'element') return known;
   // The page around an embedded player does not know what the player's frame reported.
   return {
-    ...incoming,
+    ...known,
     started: incoming.started ?? existing.started,
     encrypted: incoming.encrypted || existing.encrypted,
     mediaSource: incoming.mediaSource || existing.mediaSource,
-    titleFromPage,
+    ...(existing.titleFromFrame && !isNamed ? { titleFromFrame: true } : {}),
   };
 }
 
@@ -248,11 +264,14 @@ export function joinEmbed(embed: MediaRecord, inner: MediaRecord): MediaRecord {
   if (!embed.player || !inner.player) return embed;
   const outer = embed.player;
   const own = inner.player;
-  const named = own.titleFromPage && (embed.provider != null || !outer.titleFromPage);
+  const isOpen = !outer.titleFromPage || outer.titleFromFrame === true;
+  const named = own.titleFromPage && (embed.provider != null || isOpen);
+  const title = named ? inner.title : embed.title;
+  const isRenamed = outer.titleFromFrame === true && title !== embed.title;
   const encrypted = outer.encrypted || own.encrypted;
   return {
     ...embed,
-    title: named ? inner.title : embed.title,
+    title,
     width: inner.width ?? embed.width,
     height: inner.height ?? embed.height,
     duration: inner.duration ?? embed.duration,
@@ -272,7 +291,42 @@ export function joinEmbed(embed: MediaRecord, inner: MediaRecord): MediaRecord {
       encrypted,
       mediaSource: outer.mediaSource || own.mediaSource,
       titleFromPage: outer.titleFromPage || own.titleFromPage,
+      ...(named ? { titleFromFrame: true } : {}),
+      ...(isRenamed ? { renamedAt: inner.lastSeenAt } : {}),
     },
+  };
+}
+
+/**
+ * What the page around an embedded player still knows of it when the player's
+ * frame has gone. The address of a known video site names the video, so that
+ * its title stays. Any other frame may show something else the next time.
+ */
+export function withoutFrame(embed: MediaRecord, documentId: string | null): MediaRecord {
+  const { player, provider, title, category, url } = embed;
+  if (player?.kind !== 'embed') return embed;
+  const isNamed = player.titleFromPage && (provider != null || !player.titleFromFrame);
+  const known = classifyCandidate({
+    ...emptyCandidate(url, 'dom'),
+    domSource: 'iframe',
+    title: isNamed ? title : null,
+    player: { started: null, encrypted: false, mediaSource: false, audio: category === 'audio' },
+  });
+  if (known.kind !== 'media' || !known.player) return embed;
+  const titleFromFrame = isNamed && player.titleFromFrame === true;
+  return {
+    ...embed,
+    title: known.title,
+    thumbnailUrl: known.thumbnailUrl,
+    unsupported: known.unsupported,
+    width: null,
+    height: null,
+    duration: null,
+    live: null,
+    playback: null,
+    documentId,
+    preview: false,
+    player: { ...known.player, ...(titleFromFrame ? { titleFromFrame } : {}) },
   };
 }
 
