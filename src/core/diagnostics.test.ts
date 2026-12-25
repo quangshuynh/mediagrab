@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { TabStateResponse } from './api';
 import { diagnosticsReport, summarizeDiagnostics } from './diagnostics';
 import { pageStatus, playerStatus } from './media/status';
-import type { MediaRecord, PlayerDetails, StreamFailure } from './media/types';
+import type { MediaRecord, PlayerDetails, PlayerLink, StreamFailure } from './media/types';
 
 let sequence = 0;
 function record(overrides: Partial<MediaRecord> = {}): MediaRecord {
@@ -179,6 +179,25 @@ describe('playerStatus', () => {
     expect(playerStatus(element({ started: true, mediaSource: true }), withStream)).toBe('stream');
     // Another player's stream is not what an idle player plays.
     expect(playerStatus(element({}), withStream)).toBe('not-started');
+  });
+
+  it('does not send a player to a stream that another one is known to show', () => {
+    const playing = (playback: string) =>
+      player(
+        { kind: 'element', started: true, mediaSource: true },
+        { url: 'blob:https://school.test/1', playback },
+      );
+    const [lesson, interview] = [playing('m1-1'), playing('m2-1')];
+    const link: PlayerLink = { players: [lesson.id], by: 'page', content: 'm1-1', named: false };
+    const found = { ...stream(), shownBy: link };
+    const context = { records: [lesson, interview, found], ...readable([]) };
+    expect(playerStatus(lesson, context)).toBe('stream');
+    expect(playerStatus(interview, context)).toBe('source-unavailable');
+    // The first one goes on to a video whose stream is not found.
+    expect(playerStatus({ ...lesson, playback: 'm1-2' }, context)).toBe('source-unavailable');
+    const either = { ...link, players: [lesson.id, interview.id], by: null, content: null };
+    const unknown = { records: [{ ...found, shownBy: either }], ...readable([]) };
+    expect(playerStatus(interview, unknown)).toBe('stream');
   });
 
   it('says when an embedded player it can read has not started', () => {

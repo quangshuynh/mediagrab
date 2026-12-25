@@ -114,6 +114,14 @@ export function isShowing(player: MediaRecord, stream: MediaRecord): boolean {
   return documentOf(player) === documentOf(stream) && contentOf(player) === stream.shownBy?.content;
 }
 
+/** Whether a stream may be the one that a player shows, as far as is known. */
+function mayShow(player: MediaRecord, stream: MediaRecord): boolean {
+  const { shownBy } = stream;
+  // What is embedded has players of its own, which are tied to the streams instead.
+  if (player.player?.kind !== 'element' || !shownBy) return true;
+  return shownBy.players.includes(player.id) && (!shownBy.by || isShowing(player, stream));
+}
+
 /** The status of one player record; null for media resources. */
 export function playerStatus(record: MediaRecord, context: StatusContext): PlayerStatus | null {
   const player = record.player;
@@ -131,8 +139,9 @@ export function playerStatus(record: MediaRecord, context: StatusContext): Playe
     return 'not-started';
   }
   // The stream is listed separately: it is what a Media Source player plays.
-  if (context.records.some(isPlayableStream)) return 'stream';
-  return context.records.some(isStream) ? 'stream-unavailable' : 'source-unavailable';
+  const streams = context.records.filter((stream) => isStream(stream) && mayShow(record, stream));
+  if (streams.some(isPlayableStream)) return 'stream';
+  return streams.length > 0 ? 'stream-unavailable' : 'source-unavailable';
 }
 
 /** Most actionable first: what the user can change comes before what nobody can. */
