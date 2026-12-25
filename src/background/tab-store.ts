@@ -1,15 +1,17 @@
 import type { GrabNote } from '../core/api';
 import { MAX_PIXEL_SIZE } from '../core/limits';
 import { worthKeeping } from '../core/media/assets';
-import { associate, contentOf, playlistsOf } from '../core/media/association';
+import { associate, playlistsOf } from '../core/media/association';
 import { canonicalKey, playlistKey, playlistKeys, playlistPath } from '../core/media/canonical';
 import { embedKey, playerKey, unsupported, type ClassifiedMedia } from '../core/media/classify';
 import {
   absorbRecord,
   askedAt,
+  contentOf,
   createRecord,
   joinEmbed,
   mergeRecord,
+  pageKeyOf,
   recordId,
 } from '../core/media/records';
 import {
@@ -388,7 +390,7 @@ export class TabStore {
     const state: TabState = {
       tabId,
       documentId: page.documentId,
-      pageKey: routeCounter > 0 ? `${baseKey}#${routeCounter}` : baseKey,
+      pageKey: pageKeyOf(baseKey, routeCounter),
       pageUrl: page.pageUrl,
       pageTitle: page.pageTitle,
       meta: existing && sameDocument ? existing.meta : null,

@@ -1,6 +1,6 @@
 import { ownerDomain } from '../security/url';
 import { playlistIdentifier, playlistKey, playlistPath, playlistShape } from './canonical';
-import { askedAt, elementOf } from './records';
+import { askedAt, contentOf, elementOf } from './records';
 import { isPreviewClip } from './status';
 import { PLAYED_SOURCES, type MediaRecord, type PlayerLink, type StreamPart } from './types';
 
@@ -29,11 +29,6 @@ export function playlistsOf(record: MediaRecord): string[] {
   return [...renditions.map((rendition) => rendition.uri), ...(analysis.previews ?? [])].filter(
     (uri) => /^https?:\/\//i.test(uri),
   );
-}
-
-/** What a player shows now. */
-export function contentOf(player: MediaRecord): string {
-  return player.playback ?? player.url;
 }
 
 function lengthOf(record: MediaRecord): number | null {

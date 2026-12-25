@@ -1,5 +1,6 @@
 import { isUnavailable, needsAccess } from '../streaming/failure';
 import { PROVIDERS } from './providers';
+import { contentOf, documentOf } from './records';
 import type { MediaRecord } from './types';
 
 /**
@@ -106,6 +107,11 @@ export function isDownloadable(record: MediaRecord): boolean {
     return !isUnavailable(record.stream) && !needsAccess(record.stream);
   }
   return record.capability === 'direct';
+}
+
+/** Whether a player still shows this stream. Players of other pages may have the same number. */
+export function isShowing(player: MediaRecord, stream: MediaRecord): boolean {
+  return documentOf(player) === documentOf(stream) && contentOf(player) === stream.shownBy?.content;
 }
 
 /** The status of one player record; null for media resources. */

@@ -156,6 +156,21 @@ export function elementOf(playback: string): string {
   return playback.replace(/-\d+$/, '');
 }
 
+/** What a player shows now. */
+export function contentOf(player: MediaRecord): string {
+  return player.playback ?? player.url;
+}
+
+/** Names a page: its document, and which of the addresses that this document has had. */
+export function pageKeyOf(document: string, route: number): string {
+  return route > 0 ? `${document}#${route}` : document;
+}
+
+/** The document a record was found in. Its elements stay when only the address changes. */
+export function documentOf({ tabId, pageKey }: MediaRecord): string {
+  return `${tabId} ${pageKey.replace(/#\d+$/, '')}`;
+}
+
 /** Several media elements may play the same file: the latest content of each is kept. */
 function mergePlaybacks(
   existing: MediaRecord,

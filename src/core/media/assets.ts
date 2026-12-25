@@ -1,6 +1,5 @@
-import { contentOf } from './association';
 import { canonicalKey } from './canonical';
-import { isDownloadable, isInterfaceSound } from './status';
+import { isDownloadable, isInterfaceSound, isShowing } from './status';
 import { PLAYED_SOURCES, type MediaRecord } from './types';
 
 /**
@@ -111,7 +110,7 @@ export function groupAssets<R extends MediaRecord>(records: readonly R[]): Asset
   for (const asset of assets.values()) {
     const link = asset.primary.stream ? asset.primary.shownBy : null;
     const player = link?.by ? byId.get(link.players[0] ?? '') : undefined;
-    if (!player || nested.has(player.id) || contentOf(player) !== link?.content) continue;
+    if (!player || nested.has(player.id) || !isShowing(player, asset.primary)) continue;
     asset.player = player;
     nested.add(player.id);
   }

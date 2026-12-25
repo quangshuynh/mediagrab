@@ -338,6 +338,35 @@ test.describe('lessons that were open before', () => {
     await expect(entries(again).nth(1)).toContainText('Lesson 1: Welcome');
   });
 
+  test('leave the player of the page that follows them alone', async ({ mg }) => {
+    const page = await mg.openPage('/players/course.html?run=page-load');
+    const tabId = await mg.tabId(page);
+    await settled(mg, tabId);
+    // A page of its own, which counts its players from the start again.
+    await page.goto(`${SITE}/empty.html`);
+    await page.evaluate(() => {
+      const video = Object.assign(document.createElement('video'), { controls: true });
+      video.title = 'Interview';
+      document.body.append(video);
+    });
+    await mg.waitForRecords(tabId, (items) => items.some((item) => item.title === 'Interview'));
+    const popup = await mg.popupFor(page);
+    await popup.getByRole('combobox', { name: 'Show media of' }).selectOption('This site');
+    await expect(entries(popup)).toHaveCount(2);
+    await expect(entries(popup).nth(0)).toContainText('Interview');
+    await expect(entries(popup).nth(0)).toContainText('has not loaded a video yet');
+    const earlier = entries(popup).nth(1);
+    await expect(earlier.locator('[data-place]')).toHaveText('Earlier page');
+    await expect(earlier).toContainText('Lesson 1: Welcome');
+    await expect(earlier).not.toContainText("the page's player");
+
+    // Putting the lesson away does not put away what the open page has.
+    await earlier.getByRole('button', { name: 'More actions' }).click();
+    await popup.getByRole('menuitem', { name: 'Hide' }).click();
+    await expect(entries(popup)).toHaveCount(1);
+    await expect(entries(popup)).toContainText('Interview');
+  });
+
   test('are marked in the library, which can show only them or the open pages', async ({ mg }) => {
     const page = await mg.openPage('/players/course.html?run=library');
     const tabId = await mg.tabId(page);

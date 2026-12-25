@@ -168,6 +168,21 @@ describe('groupAssets', () => {
     expect(outlines(records)).toHaveLength(2);
   });
 
+  it('does not take a player of the open page for that of an earlier one', () => {
+    const [, before] = tied(player('m1', 'Lesson 1'), stream(LESSON, 'm1'));
+    // The next page numbers its elements from the start again.
+    const next = { ...player('m1', 'Lesson 2'), pageKey: 'page-2' };
+    expect(before && outlines([before, next])).toEqual([
+      { primary: 'Lesson 1' },
+      { primary: 'Lesson 2' },
+    ]);
+    // A page that only changes its address keeps its elements, and what they play.
+    const still = { ...player('m1', 'Lesson 1'), pageKey: 'page-1#1' };
+    expect(before && outlines([before, still])).toEqual([
+      { primary: 'Lesson 1', player: 'Lesson 1' },
+    ]);
+  });
+
   it('finds the subtitles of a stream through its player', () => {
     const records = tied(
       player('m1', 'Lesson 1'),

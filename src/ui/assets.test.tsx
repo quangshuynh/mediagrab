@@ -20,6 +20,7 @@ function record(overrides: Partial<MediaRecord> = {}): MediaRecord {
   return {
     id: `r${sequence}`,
     tabId: 1,
+    pageKey: 'page-1',
     url: `https://cdn.test/file-${sequence}.mp4`,
     category: 'video',
     capability: 'direct',
@@ -115,6 +116,14 @@ describe('playerNote', () => {
     ['it is a file', asset(record({ shownBy: null })), null],
   ])('says how sure it is when %s', (_, entry, expected) => {
     expect(playerNote(entry, find)).toBe(expected);
+  });
+});
+
+describe('playerNote on an earlier page', () => {
+  it('does not name players of the page that is open now', () => {
+    const now = record({ id: 'p1', title: 'Welcome', pageKey: 'page-2' });
+    expect(playerNote(asset(stream({ by: null })), () => now)).toBeNull();
+    expect(playerNote(asset(stream({ by: 'page' })), () => now)).toBeNull();
   });
 });
 

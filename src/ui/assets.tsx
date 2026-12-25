@@ -2,6 +2,7 @@ import { ChevronRight, Download, MonitorPlay } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import type { DownloadJob } from '../core/download/types';
 import type { Asset } from '../core/media/assets';
+import { documentOf } from '../core/media/records';
 import type { MediaRecord } from '../core/media/types';
 import type { StreamSelection } from '../core/messages';
 import type { Settings } from '../core/settings/settings';
@@ -36,7 +37,8 @@ export function playerNote(
   }
   const names = link.players.flatMap((id) => {
     const found = find(id);
-    return found ? [mediaName(found)] : [];
+    // Players of the page that the tab shows now may have the same number.
+    return found && documentOf(found) === documentOf(primary) ? [mediaName(found)] : [];
   });
   if (names.length === 0) return null;
   if (link.by) return "Shown earlier in the page's player.";
