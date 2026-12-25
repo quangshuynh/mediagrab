@@ -296,7 +296,7 @@ test.describe('release package', () => {
       expect((await mg.worker.evaluate(() => chrome.permissions.getAll())).origins).toEqual([]);
       const settings = await mg.extensionPage('manager.html#settings');
       await expect(settings.getByRole('switch', ALL_WEBSITES)).not.toBeChecked();
-      // The browser has kept the menu's items: they are made only when MediaGrab is updated.
+      // The menu's items are made once in each browser session.
       await expectQuickGrab(mg);
     } finally {
       await mg.close();

@@ -15,9 +15,9 @@
  *                                        off after C bytes
  *   /forbidden/<path>                    always 403
  *   /redirect/<path>                     302 to /<path>
- *   /served/<any>?file=<path>[&type=T][&disposition=N]
+ *   /served/<any>?file=<path>[&type=T][&disposition=N][&wait=MS]
  *                                        a fixture file behind an arbitrary address, with Content-Type T
- *                                        and an attachment Content-Disposition named N
+ *                                        and an attachment Content-Disposition named N, sent after MS
  *   /signed/<asset>.m3u8?token=T         a video service with signed addresses (see createSignedDelivery)
  *   /__log, /__reset                     request log for assertions, state reset
  *
@@ -422,10 +422,12 @@ export function createFixtureServer({ name = 'site' } = {}) {
         response.end('Not found');
         return;
       }
-      sendFile(request, response, absolute, {
-        contentType: url.searchParams.get('type'),
-        disposition: url.searchParams.get('disposition'),
-      });
+      void wait(Number(url.searchParams.get('wait') ?? 0)).then(() =>
+        sendFile(request, response, absolute, {
+          contentType: url.searchParams.get('type'),
+          disposition: url.searchParams.get('disposition'),
+        }),
+      );
       return;
     }
 

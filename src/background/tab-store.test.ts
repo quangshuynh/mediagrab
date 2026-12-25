@@ -350,6 +350,31 @@ describe('TabStore storage', () => {
     expect(await stored(persistence)).toEqual(['tab:1', 'tab:2']);
   });
 
+  it('reads a stream again whose check ended with the service worker', async () => {
+    const { store, persistence } = createStore();
+    const check = (tabId: number, state: 'analyzing' | 'failed') => {
+      const [{ id }] = store.records(tabId) as [MediaRecord];
+      store.updateRecord(tabId, id, (record) => ({
+        ...record,
+        stream: record.stream && { ...record.stream, state },
+      }));
+    };
+    const stream = [classified('https://cdn.test/master.m3u8')];
+    for (const tabId of [1, 2, 3]) {
+      store.startPage(tabId, page(tabId));
+      store.ingest(tabId, stream, 0);
+      check(tabId, tabId === 2 ? 'failed' : 'analyzing');
+    }
+    store.startPage(3, { ...page(3, 'next'), pageUrl: 'https://site3.test/next' });
+    await store.flush();
+    const { store: restarted } = createStore(persistence);
+    await restarted.load();
+    const states = (records: MediaRecord[]) => records.map((record) => record.stream?.state);
+    expect(states(restarted.records(1))).toEqual(['pending']);
+    expect(states(restarted.records(2))).toEqual(['failed']);
+    expect(states(restarted.earlier(3))).toEqual(['pending']);
+  });
+
   it('ignores what it cannot read', async () => {
     const persistence = new MemoryPersistence();
     await persistence.set({ 'tab:1': '{', 'tab:2': 'null', 'tab:3': '{"tabId":3}' });

@@ -253,6 +253,13 @@ function parseState(value: unknown): TabState | null {
   return valid ? { ...(state as TabState), detectors: state?.detectors ?? {} } : null;
 }
 
+/** The worker was stopped while it read these streams, so nobody waits for them any more. */
+function resumeChecks(tab: TabState): void {
+  const pages = [Object.values(tab.records), ...(tab.earlier ?? []).map((page) => page.records)];
+  for (const { stream } of pages.flat())
+    if (stream?.state === 'analyzing') stream.state = 'pending';
+}
+
 export class TabStore {
   private readonly tabs = new Map<number, TabState>();
   private readonly dirty = new Set<number>();
@@ -280,6 +287,7 @@ export class TabStore {
         continue;
       }
       if (this.tabs.has(state.tabId)) continue;
+      resumeChecks(state);
       this.tabs.set(state.tabId, state);
       this.sizes.set(state.tabId, bytesOf(value as string));
     }
