@@ -115,23 +115,32 @@ test.describe('a course page with signed streams', () => {
     });
   }
 
-  test('keeps the preview that stays on the page, and no leftovers of the first lesson', async ({
-    mg,
-  }) => {
-    const page = await mg.openPage('/players/course.html?preview&run=stays');
-    const tabId = await mg.tabId(page);
-    await settled(mg, tabId);
-    await page.click('[data-lesson="3"]');
-    await page.waitForFunction(() => document.title.startsWith('Lesson 3'));
-    const records = await settled(mg, tabId);
-    const main = records.filter((record) => record.stream && !record.partOf);
-    expect(main.map((record) => [record.title, record.preview === true]).sort()).toEqual([
-      [null, true],
-      ['Lesson 3: Working with others', false],
-    ]);
-    const stream = streamOf(records, lesson(3));
-    expect(parts(records).every((part) => part.partOf?.stream === stream?.id)).toBe(true);
-  });
+  for (const [name, rate] of [
+    ['', 1],
+    // The browser then tells of the qualities before the page can tell of their stream.
+    [', on a slow computer too', 8],
+  ] as const) {
+    test(`keeps the preview that stays, and no leftovers of the first lesson${name}`, async ({
+      mg,
+    }) => {
+      const page = await mg.openPage('/players/course.html?preview&run=stays');
+      const tabId = await mg.tabId(page);
+      await settled(mg, tabId);
+      const session = await mg.context.newCDPSession(page);
+      await session.send('Emulation.setCPUThrottlingRate', { rate });
+      await page.click('[data-lesson="3"]');
+      await page.waitForFunction(() => document.title.startsWith('Lesson 3'));
+      const records = await settled(mg, tabId);
+      const main = records.filter((record) => record.stream && !record.partOf);
+      expect(main.map((record) => [record.title, record.preview === true]).sort()).toEqual([
+        [null, true],
+        ['Lesson 3: Working with others', false],
+      ]);
+      const stream = streamOf(records, lesson(3));
+      expect(parts(records).length).toBeGreaterThan(0);
+      expect(parts(records).every((part) => part.partOf?.stream === stream?.id)).toBe(true);
+    });
+  }
 
   test('tells streams and players apart by their length when nothing names them', async ({
     mg,

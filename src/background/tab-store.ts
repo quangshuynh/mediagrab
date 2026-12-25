@@ -4,6 +4,7 @@ import { canonicalKey, playlistKey, playlistKeys, playlistPath } from '../core/m
 import { embedKey, playerKey, unsupported, type ClassifiedMedia } from '../core/media/classify';
 import {
   absorbRecord,
+  askedAt,
   createRecord,
   joinEmbed,
   mergeRecord,
@@ -677,7 +678,7 @@ export class TabStore {
         noteRejected(tab, 'stream-part');
       } else if (playlists.length > 0 && names(record) === names(master)) {
         const [earlier, later] =
-          record.detectedAt > master.detectedAt ? [master, record] : [record, master];
+          askedAt(record) > askedAt(master) ? [master, record] : [record, master];
         delete tab.records[earlier.id];
         const known = later.title == null ? earlier : later;
         tab.records[later.id] = {
@@ -808,6 +809,7 @@ export class TabStore {
         elementKey: null,
         playback: null,
         documentId: null,
+        requestedAt: null,
         preview: null,
         inherited: null,
         scripted: false,

@@ -38,6 +38,7 @@ const item: RawItem = {
   player: null,
   initiator: null,
   partial: false,
+  at: null,
 };
 
 describe('parseDetectorMessage', () => {

@@ -1,5 +1,6 @@
 import { ownerDomain } from '../security/url';
 import { playlistIdentifier, playlistPath, playlistShape } from './canonical';
+import { askedAt } from './records';
 import { isPreviewClip } from './status';
 import { PLAYED_SOURCES, type MediaRecord, type PlayerLink, type StreamPart } from './types';
 
@@ -181,9 +182,9 @@ export function findParts(records: readonly MediaRecord[]): Map<string, StreamPa
 
   /** Whether `part` may be a quality of `stream`. */
   const mayBelong = (part: Stream, stream: Stream): boolean => {
-    if (part === stream || stream.rendition || stream.record.detectedAt > part.record.detectedAt) {
-      return false;
-    }
+    // A player learns the addresses of the qualities from the stream.
+    const before = askedAt(stream.record) <= askedAt(part.record);
+    if (part === stream || stream.rendition || !before) return false;
     // Addresses of one kind are those of two videos, or of two qualities.
     if (part.kind === stream.kind || !sameDocument(part.record, stream.record)) return false;
     // One stream that has been read shows what the qualities of its service look like.

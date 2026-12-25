@@ -59,6 +59,7 @@ export function createRecord(classified: ClassifiedMedia, context: PageContext):
     player: classified.player,
     scripted: classified.scripted,
     documentId: classified.documentId,
+    requestedAt: classified.requestedAt,
     playback: classified.playback,
     preview: classified.preview ?? false,
     inherited: classified.inherited ?? false,
@@ -128,11 +129,21 @@ export function mergeRecord(
     player: mergePlayer(existing.player, incoming.player),
     scripted: existing.scripted === true && incoming.scripted,
     documentId: existing.documentId ?? incoming.documentId,
+    requestedAt: earlierOf(existing.requestedAt, incoming.requestedAt),
     ...mergePlaybacks(existing, incoming.playback),
     preview: incoming.preview ?? existing.preview,
     // Once it is seen as part of the current route, it stays that.
     inherited: existing.inherited === true && incoming.inherited !== false,
   };
+}
+
+function earlierOf(a: number | null | undefined, b: number | null): number | null {
+  return a == null || b == null ? (a ?? b) : Math.min(a, b);
+}
+
+/** When the page asked for it, or else when MediaGrab learned of it. */
+export function askedAt(record: MediaRecord): number {
+  return record.requestedAt ?? record.detectedAt;
 }
 
 /** Pages rarely show one file in more places than this. */
@@ -240,6 +251,7 @@ export function absorbRecord(requested: MediaRecord, final: MediaRecord): MediaR
         elementKey: null,
         playback: final.playback ?? null,
         documentId: final.documentId ?? null,
+        requestedAt: final.requestedAt ?? null,
         preview: final.preview ?? null,
         inherited: final.inherited ?? null,
         scripted: final.scripted ?? false,

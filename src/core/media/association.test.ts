@@ -229,6 +229,19 @@ describe('findParts', () => {
       ]),
     );
 
+  it('goes by when the page asked for them, not by when MediaGrab learned of it', () => {
+    // The browser told of the qualities at once, and the page of its stream only later.
+    const qualities = ['a', 'b'].map((ticket, index) =>
+      found(quality(ticket), { requestedAt: 5010 + index }),
+    );
+    const stream = found(LESSON, { requestedAt: 5000 });
+    expect(stream.detectedAt).toBeGreaterThan(qualities[1]!.detectedAt);
+    expect(Object.values(parts([...qualities, stream]))).toEqual([LESSON, LESSON]);
+    // Qualities that were asked for before belong to something else.
+    const next = found(CLIP, { requestedAt: 9000 });
+    expect(Object.values(parts([...qualities, next]))).toEqual([]);
+  });
+
   it('puts playlists that call themselves renditions under the stream before them', () => {
     const [one, two] = [quality('one'), quality('two')];
     expect(parts([found(LESSON), found(one), found(two)])).toEqual({

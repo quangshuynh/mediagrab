@@ -50,6 +50,8 @@ export interface MediaCandidate {
   thumbnailOf: string | null;
   /** The document that shows or requested it, when known. */
   documentId: string | null;
+  /** When it was requested (ms since the epoch), if that is known. */
+  requestedAt: number | null;
   /** Identifies the media element within its document (players, their sources and streams). */
   elementKey: string | null;
   /** Counts what that element has played. */
@@ -84,6 +86,7 @@ export function emptyCandidate(url: string, method: DetectionMethod): MediaCandi
     adHint: false,
     thumbnailOf: null,
     documentId: null,
+    requestedAt: null,
     elementKey: null,
     play: null,
     preview: null,

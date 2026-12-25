@@ -71,6 +71,7 @@ export interface ClassifiedMedia {
   /** What that element plays (see `MediaRecord.playback`). */
   playback: string | null;
   documentId: string | null;
+  requestedAt: number | null;
   preview: boolean | null;
   inherited: boolean | null;
   /** Audio or video that a script of the page fetched, not a media element or a link. */
@@ -485,6 +486,7 @@ function baseResult(candidate: MediaCandidate, url: string): ClassifiedMedia {
         ? playbackKey(candidate.frameUrl, candidate.elementKey, candidate.play)
         : null,
     documentId: candidate.documentId,
+    requestedAt: candidate.requestedAt,
     preview: candidate.preview,
     inherited: candidate.inherited,
     scripted: false,

@@ -315,6 +315,30 @@ describe('players and their streams', () => {
     ]);
   });
 
+  it('says when a playlist was first asked for on this route', async () => {
+    const asked = (name: string) =>
+      reported()
+        .filter((item) => item.url.includes(name))
+        .at(-1)?.at;
+    startDetector();
+    await settle();
+    addPlayer('1', 'Lesson 1');
+    const first = Date.now();
+    request(`${LESSON_1}a`);
+    await vi.advanceTimersByTimeAsync(5000);
+    request(`${LESSON_1}b`);
+    await settle();
+    expect(asked('LessonOne')).toBe(first);
+    await vi.advanceTimersByTimeAsync(20_000);
+    changeRoute('/asked-again');
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(asked('LessonOne')).toBe(first);
+    const again = Date.now();
+    request(`${LESSON_1}c`);
+    await settle();
+    expect(asked('LessonOne')).toBe(again);
+  });
+
   it('keeps what the next page loaded before its address changed', async () => {
     startDetector();
     await settle();

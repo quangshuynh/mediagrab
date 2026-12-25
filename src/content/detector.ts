@@ -373,8 +373,8 @@ class Detector implements DetectorHandle {
     );
     const here = new Set<string>();
     for (const playlist of playlists) {
-      const { url, content } = playlist;
-      const since = content ? (content.startedAt ?? this.startedAtRoute) : playlist.times.at(-1);
+      const { url, content, times } = playlist;
+      const since = content ? (content.startedAt ?? this.startedAtRoute) : times.at(-1);
       const earlier = (since ?? 0) < this.routeStartedAt;
       if (!this.isShown(playlist, earlier, served)) continue;
       const key = playlistKey(url);
@@ -382,6 +382,7 @@ class Detector implements DetectorHandle {
         element: content?.element ?? null,
         play: content?.play ?? null,
         inherited: earlier && this.isTop,
+        at: epochOf(times.find((at) => at >= this.routeStartedAt) ?? times[0] ?? 0),
       });
       here.add(key);
       if (found.inherited) this.inheritedPlaylists.set(key, found);
@@ -795,6 +796,11 @@ class Detector implements DetectorHandle {
     }
     this.fullScan();
   }
+}
+
+/** The time of the day for a time since the page began. The computer may have slept in between. */
+function epochOf(time: number): number {
+  return Math.max(0, Math.round(Date.now() - performance.now() + time));
 }
 
 export function startDetector(): void {

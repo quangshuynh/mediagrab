@@ -123,6 +123,7 @@ export function item(
     player: null,
     initiator: null,
     partial: false,
+    at: null,
     ...extra,
   };
 }

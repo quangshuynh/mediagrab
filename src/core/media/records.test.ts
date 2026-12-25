@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { emptyCandidate, type MediaCandidate } from './candidate';
 import { classifyCandidate, type ClassifiedMedia } from './classify';
-import { createRecord, mergeRecord, recordId } from './records';
+import { askedAt, createRecord, mergeRecord, recordId } from './records';
 
 const page = {
   tabId: 7,
@@ -65,6 +65,17 @@ describe('mergeRecord', () => {
     expect(merged.methods).toEqual(['dom', 'network']);
     expect(merged.detectedAt).toBe(1000);
     expect(merged.lastSeenAt).toBe(5000);
+  });
+
+  it('remembers when the page first asked for it, whoever tells first', () => {
+    const at = (requestedAt: number | null) =>
+      classify('https://cdn.test/a.mp4', { method: 'network', requestedAt });
+    const later = mergeRecord(base(), at(900), 5000);
+    expect(later).toMatchObject({ detectedAt: 1000, requestedAt: 900 });
+    expect(mergeRecord(later, at(400), 6000).requestedAt).toBe(400);
+    expect(mergeRecord(later, at(950), 6000).requestedAt).toBe(900);
+    expect(mergeRecord(later, at(null), 6000).requestedAt).toBe(900);
+    expect([askedAt(base()), askedAt(later)]).toEqual([1000, 900]);
   });
 
   it('never replaces known values with unknown ones', () => {

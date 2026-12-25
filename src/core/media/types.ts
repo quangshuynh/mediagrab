@@ -255,6 +255,8 @@ export interface MediaRecord {
   scripted?: boolean;
   /** The document that showed or requested it, when known. */
   documentId?: string | null;
+  /** When the page first asked for it (ms since the epoch). MediaGrab may learn of it later. */
+  requestedAt?: number | null;
   /**
    * What a media element of the page plays: the player, its stream or files and
    * its subtitles share this until the element goes on to something else.

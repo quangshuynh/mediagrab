@@ -84,6 +84,8 @@ export const RawItemSchema = z.object({
   initiator: z.enum(['media', 'script']).nullable().default(null),
   /** Resource timing entries: the response was partial content (HTTP 206). */
   partial: z.boolean().default(false),
+  /** Playlists: when the page asked for it on this route (ms since the epoch). */
+  at: z.number().finite().nonnegative().nullable().default(null),
 });
 export type RawItem = z.infer<typeof RawItemSchema>;
 export type RawItemInput = z.input<typeof RawItemSchema>;
@@ -183,6 +185,7 @@ export function rawItemToCandidate(
     adHint: item.ad,
     thumbnailOf: item.thumbnailOf,
     documentId,
+    requestedAt: item.at,
     elementKey: item.element,
     play: item.play,
     preview: item.preview,
