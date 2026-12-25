@@ -215,13 +215,23 @@ describe('groupAssets', () => {
     ]);
   });
 
-  it('groups thousands of records at once', () => {
-    const records = Array.from({ length: 6000 }, (_, index) =>
-      played(`https://a.test/${index % 2 ? 'webm' : 'mp4'}/${index}.mp4`, `m${index >> 1}`),
-    );
-    const started = performance.now();
-    expect(groupAssets(records).assets).toHaveLength(3000);
-    expect(performance.now() - started).toBeLessThan(500);
+  it('takes no more work for each record when there are thousands', () => {
+    /** How often each of `count` records is looked at. A time limit would depend on the computer. */
+    const looksPerRecord = (count: number) => {
+      let looks = 0;
+      const records = Array.from({ length: count }, (_, index) => {
+        const file = `https://a.test/${index % 2 ? 'webm' : 'mp4'}/${index}.mp4`;
+        return new Proxy(played(file, `m${index >> 1}`), {
+          get: (target, key) => {
+            looks += 1;
+            return Reflect.get(target, key) as unknown;
+          },
+        });
+      });
+      expect(groupAssets(records).assets).toHaveLength(count / 2);
+      return looks / count;
+    };
+    expect(looksPerRecord(6000)).toBeLessThan(looksPerRecord(60) * 1.2);
   });
 });
 
