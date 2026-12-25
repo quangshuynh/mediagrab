@@ -1,5 +1,6 @@
 import { classifyCandidate, type ClassifiedMedia } from '../core/media/classify';
 import type { MediaCandidate } from '../core/media/candidate';
+import type { Rejections } from '../core/media/types';
 import { rawItemToCandidate, type DetectorMessage } from '../core/messages';
 import { originOf } from '../core/media/status';
 import { candidateFromResponse, type ResponseLike } from '../core/network';
@@ -66,9 +67,9 @@ export class DetectionService {
     candidates: MediaCandidate[],
     documentUrl: string | null | undefined = null,
     documentTitle: string | null = null,
-  ): { media: ClassifiedMedia[]; segments: number; rejected: Record<string, number> } {
+  ): { media: ClassifiedMedia[]; segments: number; rejected: Rejections } {
     const media: ClassifiedMedia[] = [];
-    const rejected: Record<string, number> = {};
+    const rejected: Rejections = {};
     let segments = 0;
     for (const candidate of candidates) {
       const result = classifyCandidate(candidate, {

@@ -56,6 +56,24 @@ export type UnsupportedCode =
   /** A player that has not loaded any media yet. */
   | 'player-not-started';
 
+/** Why something that a page names or loads is not listed at all. */
+export type RejectionReason =
+  | 'not-media'
+  | 'ambiguous-extension'
+  | 'unknown-format'
+  | 'scheme'
+  | 'blob'
+  | 'data-mime'
+  | 'official-platform'
+  | 'player-without-element'
+  | 'not-a-player'
+  | 'stream-part'
+  | 'tracking-pixel'
+  | 'piece-of-image';
+
+/** How often each reason applied. */
+export type Rejections = Partial<Record<RejectionReason, number>>;
+
 export interface UnsupportedInfo {
   code: UnsupportedCode;
   message: string;

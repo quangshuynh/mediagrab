@@ -286,7 +286,7 @@ describe('summarizeDiagnostics', () => {
           segmentCount: 7,
           diagnostics: {
             frames: [{ origin: 'https://player.video.test', detector: false, access: false }],
-            rejected: { 'not-media': 3, 'official-platform': 2 },
+            rejected: { 'not-media': 3, 'official-platform': 2, 'piece-of-image': 1 },
             lastScanAt: 1_700_000_000_000,
             resourceBufferFull: false,
             startedLate: true,
@@ -305,9 +305,10 @@ describe('summarizeDiagnostics', () => {
       frames: [{ origin: 'https://player.video.test', readable: false }],
       playerStatuses: { stream: 1, 'permission-required': 1 },
     });
-    expect(summary.rejections.map((entry) => entry.reason)).toEqual([
-      'not-media',
-      'official-platform',
+    expect(summary.rejections.map(({ label, count }) => `${label}: ${count}`)).toEqual([
+      'Not a media type: 3',
+      'Platform media served only to its own player: 2',
+      'Piece of an image, loaded by a script: 1',
     ]);
     expect(summary.rescan).toMatch(/Allow access/);
   });

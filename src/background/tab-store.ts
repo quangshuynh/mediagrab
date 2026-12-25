@@ -25,6 +25,8 @@ import {
   type MediaCategory,
   type MediaRecord,
   type PageMeta,
+  type RejectionReason,
+  type Rejections,
   type StreamAnalysis,
 } from '../core/media/types';
 import type { ScanStats } from '../core/messages';
@@ -137,7 +139,7 @@ export interface DetectorDocument {
 export interface StoredDiagnostics {
   /** Origins of frames embedded in the page, as its detector reported them. */
   frameOrigins: string[];
-  rejected: Record<string, number>;
+  rejected: Rejections;
   lastScanAt: number | null;
   resourceBufferFull: boolean;
   startedLate: boolean;
@@ -166,9 +168,9 @@ export function emptyDiagnostics(): StoredDiagnostics {
   };
 }
 
-function noteRejected(tab: TabState, reason: string): void {
-  const diagnostics = (tab.diagnostics ??= emptyDiagnostics());
-  diagnostics.rejected[reason] = (diagnostics.rejected[reason] ?? 0) + 1;
+function noteRejected(tab: TabState, reason: RejectionReason, times = 1): void {
+  const { rejected } = (tab.diagnostics ??= emptyDiagnostics());
+  rejected[reason] = (rejected[reason] ?? 0) + times;
 }
 
 /** An image that shows nothing, such as those that count visits. */
@@ -803,7 +805,7 @@ export class TabStore {
     tabId: number,
     facts: {
       frameOrigins?: string[];
-      rejected?: Record<string, number>;
+      rejected?: Rejections;
       scanned?: { resourceBufferFull: boolean; startedLate: boolean } | null;
     },
   ): void {
@@ -815,7 +817,7 @@ export class TabStore {
       if (!diagnostics.frameOrigins.includes(origin)) diagnostics.frameOrigins.push(origin);
     }
     for (const [reason, count] of Object.entries(facts.rejected ?? {})) {
-      diagnostics.rejected[reason] = (diagnostics.rejected[reason] ?? 0) + count;
+      noteRejected(tab, reason as RejectionReason, count);
     }
     if (facts.scanned) {
       diagnostics.lastScanAt = this.options.now();

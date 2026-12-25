@@ -14,6 +14,7 @@ import {
 import type {
   DetectionMethod,
   MediaRecord,
+  RejectionReason,
   StreamFailureReason,
   UnsupportedCode,
 } from './media/types';
@@ -72,7 +73,7 @@ export interface DiagnosticsSummary {
   };
   unavailable: UnavailableSummary[];
   methods: Partial<Record<DetectionMethod, number>>;
-  rejections: Array<{ reason: string; label: string; count: number }>;
+  rejections: Array<{ reason: RejectionReason; label: string; count: number }>;
   playerStatuses: Partial<Record<PlayerStatus, number>>;
   lastScanAt: number | null;
   resourceBufferFull: boolean;
@@ -83,7 +84,7 @@ export interface DiagnosticsSummary {
   recheck: boolean;
 }
 
-const REJECTION_LABELS: Record<string, string> = {
+const REJECTION_LABELS: Record<RejectionReason, string> = {
   'not-media': 'Not a media type',
   'ambiguous-extension': 'Extension needs a media type to confirm it',
   'unknown-format': 'Unknown format',
@@ -95,6 +96,7 @@ const REJECTION_LABELS: Record<string, string> = {
   'not-a-player': 'Invalid player report',
   'stream-part': 'Rendition playlist of a stream already listed',
   'tracking-pixel': 'Invisible image, such as a tracking pixel',
+  'piece-of-image': 'Piece of an image, loaded by a script',
 };
 
 const UNAVAILABLE_LABELS: Record<UnavailableReason, string> = {
@@ -212,8 +214,8 @@ export function summarizeDiagnostics(state: TabStateResponse): DiagnosticsSummar
     },
     unavailable: summarizeUnavailable(records),
     methods,
-    rejections: Object.entries(state.diagnostics.rejected)
-      .map(([reason, count]) => ({ reason, label: REJECTION_LABELS[reason] ?? reason, count }))
+    rejections: (Object.entries(state.diagnostics.rejected) as Array<[RejectionReason, number]>)
+      .map(([reason, count]) => ({ reason, label: REJECTION_LABELS[reason], count }))
       .sort((a, b) => b.count - a.count),
     playerStatuses,
     lastScanAt: state.diagnostics.lastScanAt,

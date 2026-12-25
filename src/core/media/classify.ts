@@ -32,6 +32,7 @@ import {
   type MediaCategory,
   type PlayerDetails,
   type QualityVariant,
+  type RejectionReason,
   type StreamInfo,
   type StreamProtocol,
   type SubtitleInfo,
@@ -82,7 +83,7 @@ export interface ClassifiedMedia {
 }
 
 export type ClassificationResult =
-  ClassifiedMedia | { kind: 'segment'; url: string } | { kind: 'ignore'; reason: string };
+  ClassifiedMedia | { kind: 'segment'; url: string } | { kind: 'ignore'; reason: RejectionReason };
 
 export interface ClassifyOptions {
   /** Longest data: URL (in characters) that is offered for download. */

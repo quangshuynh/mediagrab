@@ -1,5 +1,5 @@
 import type { DownloadJob } from './download/types';
-import type { MediaRecord, PageMeta } from './media/types';
+import type { MediaRecord, PageMeta, Rejections } from './media/types';
 import type { ScanStats } from './messages';
 
 /**
@@ -22,7 +22,7 @@ export interface FrameAccess {
 export interface PageDiagnostics {
   frames: FrameAccess[];
   /** Observations that were not listed, by reason. */
-  rejected: Record<string, number>;
+  rejected: Rejections;
   /** Last detector report for this page (ms since the epoch). */
   lastScanAt: number | null;
   /** The browser's resource timing buffer was full before detection started. */
