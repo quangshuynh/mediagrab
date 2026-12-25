@@ -145,13 +145,18 @@ export function linkPlayers(records: readonly MediaRecord[]): Map<string, Player
     }
   }
   const claimed = new Set(open.flatMap((stream) => links.get(stream.id)?.players ?? []));
-  // Players also load the same stream anew, for example after an error.
-  for (const stream of former) {
-    const player = players.find(({ id }) => id === stream.shownBy?.players[0]);
-    if (!player || taken.has(player.id) || claimed.has(player.id)) continue;
-    if (!equallyLong(stream, player)) continue;
-    if (!stream.shownBy?.named || stream.title === player.title) link(stream, player, 'length');
-  }
+  // Players also load the same stream anew, for example after an error, and pages put a
+  // new player in the place of the one before.
+  open = former;
+  settle('length', (stream, candidates) => {
+    const again = candidates.filter(
+      (player) =>
+        !claimed.has(player.id) &&
+        equallyLong(stream, player) &&
+        (!stream.shownBy?.named || stream.title === player.title),
+    );
+    return again.find(({ id }) => id === stream.shownBy?.players[0]) ?? single(again);
+  });
   return links;
 }
 

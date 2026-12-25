@@ -177,7 +177,14 @@ export class PlaybackLog {
       const then = named.filter((content) => began(content, at) || mayLast(content, at));
       if (then.length === 0) return { content: named.at(-1) ?? null, possible: [] };
       const owner = among(then, at);
-      return owner.content || !before?.content ? owner : { content: before.content, possible: [] };
+      if (owner.content) return owner;
+      // All of these show the video. Pages also put a new player in the place of the one before.
+      const { content } = among(
+        then.filter(({ endedAt }) => endedAt == null),
+        at,
+      );
+      if (content) return { content, possible: [] };
+      return before?.content ? { content: before.content, possible: [] } : owner;
     }
     const players = this.playersAt(at).filter((content) => !finished.includes(content));
     const loading = players.filter((content) => began(content, at));

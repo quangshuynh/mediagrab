@@ -193,6 +193,17 @@ describe('PlaybackLog', () => {
     expect(owners()).toEqual({ b7Kq: 'm3-1', d4Lp: 'm2-1', new: 'm3-1' });
   });
 
+  it('gives it to the player that is still there when several say that they show the video', () => {
+    plays('m1', 'one', 100, [LESSON_1]);
+    log.noteRequest(master(LESSON_1), 110);
+    // The page puts a new player in the place of the first, whose end is noticed a little later.
+    plays('m2', 'two', 400, [LESSON_1]);
+    log.noteRequest(master(LESSON_1), 405);
+    expect(owners()).toEqual({ b7Kq: ['m1-1', 'm2-1'] });
+    log.noteGone('m1', 480);
+    expect(owners()).toEqual({ b7Kq: 'm2-1' });
+  });
+
   it('notes a request once, however often the browser lists it', () => {
     const url = master(LESSON_1);
     log.noteRequest(url, 10);

@@ -160,6 +160,21 @@ describe('linkPlayers', () => {
     expect(linkPlayers([next, named]).get(named.id)?.content).toBe('m1-1');
   });
 
+  it('knows it again in the player that the page puts in the place of the one before', () => {
+    const [before, now] = ['m1', 'm2'].map((key) => player(key, 'Lesson 1', { duration: 724 }));
+    const stream = analysed({ ...found(LESSON), playback: 'm1-1' }, 724);
+    const named = associate([before!, stream]).get(stream.id)!;
+    expect(linked([now!, named])).toEqual({ [LESSON]: `length: ${now!.id}` });
+    // These may show something else: another lesson, a clip, or one of two the same video.
+    for (const players of [
+      [player('m2', 'Lesson 2', { duration: 724 })],
+      [player('m2', 'Lesson 1', { duration: 60 })],
+      [now!, player('m3', 'Lesson 1', { duration: 724 })],
+    ]) {
+      expect(linkPlayers([...players, named]).get(named.id)?.content).toBe('m1-1');
+    }
+  });
+
   it('keeps players and streams of different documents apart', () => {
     const lesson = player('m1', 'Lesson 1', { documentId: 'top' });
     const advert = { ...found(CLIP), documentId: 'frame' };
