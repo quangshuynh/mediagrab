@@ -827,25 +827,32 @@ export function collectMediaElements(
   return { elements, shadowRoots };
 }
 
-export function scanOpenGraph(document: Document, base: string): RawItem[] {
-  const content = (property: string) =>
-    document.querySelector(`meta[property="${property}"]`)?.getAttribute('content') ?? null;
-  const items: RawItem[] = [];
-  for (const [property, typeProperty] of OPEN_GRAPH_MEDIA) {
+/** The media that the head of a page names, each with the tag that does. */
+export function scanOpenGraph(
+  document: Document,
+  base: string,
+): Array<{ tag: Element; found: RawItem }> {
+  const tagOf = (property: string) => document.querySelector(`meta[property="${property}"]`);
+  const content = (property: string) => tagOf(property)?.getAttribute('content') ?? null;
+  return OPEN_GRAPH_MEDIA.flatMap(([property, typeProperty]) => {
+    const tag = tagOf(property);
     const url = resolve(content(property), base);
-    if (!url) continue;
+    if (!tag || !url) return [];
     const isVideo = property.startsWith('og:video');
-    items.push(
-      item(url, 'meta', {
-        mime: mimeOf(content(typeProperty)),
-        width: isVideo ? dimension(Number(content('og:video:width'))) : null,
-        height: isVideo ? dimension(Number(content('og:video:height'))) : null,
-        title: cleanText(content('og:title'), 300),
-        thumbnailUrl: isVideo ? resolve(content('og:image'), base) : null,
-      }),
-    );
-  }
-  return items;
+    const found = item(url, 'meta', {
+      mime: mimeOf(content(typeProperty)),
+      width: isVideo ? dimension(Number(content('og:video:width'))) : null,
+      height: isVideo ? dimension(Number(content('og:video:height'))) : null,
+      title: cleanText(content('og:title'), 300),
+      thumbnailUrl: isVideo ? resolve(content('og:image'), base) : null,
+    });
+    return [{ tag, found }];
+  });
+}
+
+/** Whether media in the head of a page may be named by this node, or in it. */
+export function mayNameMedia({ nodeName }: Node): boolean {
+  return nodeName === 'META' || nodeName === 'HEAD';
 }
 
 /** Identity of a reported item: players by element (several may share the page address), media by URL. */
@@ -873,6 +880,6 @@ export function scanRoot(
   for (const element of collectMediaElements(root, getRoot).elements) {
     add(scanElement(element, base, ads));
   }
-  if (isDocument(root)) add(scanOpenGraph(root, base));
+  if (isDocument(root)) add(scanOpenGraph(root, base).map(({ found }) => found));
   return items;
 }

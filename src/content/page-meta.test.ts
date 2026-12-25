@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it } from 'vitest';
-import { extractPageMeta } from './page-meta';
+import { describesFirstPage, extractPageMeta } from './page-meta';
 
 beforeEach(() => {
   document.head.innerHTML = '';
@@ -64,5 +64,36 @@ describe('extractPageMeta', () => {
   it('keeps a textual licence declaration', () => {
     document.head.innerHTML = '<meta name="dcterms.license" content="CC BY-SA 4.0">';
     expect(extractPageMeta(document, 'https://site.test/').license).toBe('CC BY-SA 4.0');
+  });
+});
+
+describe('describesFirstPage', () => {
+  const [first, now] = ['https://site.test/lesson-1?ref=mail', 'https://site.test/lesson-2'];
+  const states = (...tags: string[]) => {
+    document.head.innerHTML = tags.join('');
+    return describesFirstPage(document, first, now);
+  };
+  const shared = (url: string) => `<meta property="og:url" content="${url}">`;
+  const canonical = (url: string) => `<link rel="canonical" href="${url}">`;
+
+  it('is so when the page still states the address that was loaded', () => {
+    expect(states(shared('https://site.test/lesson-1'))).toBe(true);
+    expect(states(canonical('/lesson-1'))).toBe(true);
+  });
+
+  it('is not known when it states another address, the present one, or none', () => {
+    expect(states()).toBe(false);
+    expect(states(shared('https://site.test/lesson-2'))).toBe(false);
+    expect(states(shared('https://site.test/courses/7'))).toBe(false);
+    expect(states(shared('https://site.test/lesson-1'), canonical('/lesson-2'))).toBe(false);
+    expect(states(shared('not an address'))).toBe(false);
+  });
+
+  it('is not known when the address stated leaves out what tells the pages apart', () => {
+    document.head.innerHTML = shared('https://site.test/course');
+    const lesson = (number: number) => `https://site.test/course?lesson=${number}`;
+    expect(describesFirstPage(document, lesson(1), lesson(2))).toBe(false);
+    document.head.innerHTML = shared(lesson(1));
+    expect(describesFirstPage(document, lesson(1), lesson(2))).toBe(true);
   });
 });

@@ -4,7 +4,7 @@ import { MAX_REPORT_ITEMS } from '../core/limits';
 import { playlistKey } from '../core/media/canonical';
 import { classifyScheme, pageAddress } from '../core/security/url';
 import { ext } from '../platform/browser';
-import { extractPageMeta } from './page-meta';
+import { describesFirstPage, extractPageMeta } from './page-meta';
 import { PlaybackLog, type Content, type Playlist } from './playback';
 import {
   AdContainerCache,
@@ -15,6 +15,7 @@ import {
   isLoaded,
   isMediaElement,
   item,
+  mayNameMedia,
   playingOf,
   reportKey,
   scanElement,
@@ -49,6 +50,7 @@ const MAX_LENGTH_DOUBLINGS = 8;
 /** New titles followed per route: some pages count down in their title, or make it blink. */
 const MAX_TITLE_UPDATES = 10;
 const OBSERVED_ATTRIBUTES = [
+  'content',
   'src',
   'srcset',
   'href',
@@ -164,6 +166,9 @@ class Detector implements DetectorHandle {
   /** What was found on this route in elements from before it, which may still leave with it. */
   private readonly inherited = new Map<Element, RawItem[]>();
   private readonly inheritedPlaylists = new Map<string, RawItem>();
+  /** What the head of the page names, each with the address that was shown when it came there. */
+  private inHead = new Map<string, { found: RawItem; page: string }>();
+  private headChanged = false;
   private readonly lengthChecks = new WeakMap<Content, number>();
   private readonly lengthTimers = new Map<Content, ReturnType<typeof setTimeout>>();
   private mutationTimer: ReturnType<typeof setTimeout> | null = null;
@@ -259,6 +264,7 @@ class Detector implements DetectorHandle {
     this.mediaElements.clear();
     this.inherited.clear();
     this.inheritedPlaylists.clear();
+    this.inHead.clear();
     if (scope.__mediagrabDetector === this) delete scope.__mediagrabDetector;
   }
 
@@ -468,10 +474,39 @@ class Detector implements DetectorHandle {
     const started = performance.now();
     const { elements, shadowRoots } = collectMediaElements(document, this.getShadowRoot);
     this.watchShadowRoots(shadowRoots);
-    this.enqueue(scanOpenGraph(document, this.base()));
+    this.scanHead();
     this.processElements(elements, started);
     // For the playlists that were requested before.
     this.scheduleFlush();
+  }
+
+  /**
+   * Reports the media that the head of the page names. Pages that change
+   * without reloading often leave it as it was, or bring it up to date later:
+   * what it said already when another page was shown is about that one.
+   */
+  private scanHead(): void {
+    this.headChanged = false;
+    const before = this.inHead;
+    this.inHead = new Map();
+    const loaded = performance.getEntriesByType('navigation')[0]?.name ?? location.href;
+    const isOfFirst = this.startedLate && describesFirstPage(document, loaded, location.href);
+    const items: RawItem[] = [];
+    for (const { tag, found } of scanOpenGraph(document, this.base())) {
+      const key = reportKey(found);
+      const since = this.changedAt.get(tag) ?? null;
+      found.inherited = this.isTop && (since ?? this.startedAtRoute) < this.routeStartedAt;
+      const earlier = found.inherited ? before.get(key)?.page : undefined;
+      const first = since == null && isOfFirst ? pageAddress(loaded) : undefined;
+      const page = earlier ?? first ?? this.currentUrl;
+      this.inHead.set(key, { found, page });
+      if (page === this.currentUrl) items.push(found);
+    }
+    this.enqueue(items);
+    const gone = [...before].filter(
+      ([key, { page }]) => page === this.currentUrl && !this.inHead.has(key),
+    );
+    this.leave(gone.map(([, { found }]) => found));
   }
 
   /**
@@ -596,14 +631,18 @@ class Detector implements DetectorHandle {
   private observeMutations(): void {
     this.observer = new MutationObserver((mutations) => {
       const now = performance.now();
-      for (const mutation of mutations) {
-        if (mutation.type === 'attributes') {
-          this.changedAt.set(mutation.target as Element, now);
-          this.addPending(mutation.target as Element, null);
+      for (const { type, target, addedNodes, removedNodes } of mutations) {
+        if (type === 'attributes') {
+          this.changedAt.set(target as Element, now);
+          this.addPending(target as Element, null);
+          this.headChanged ||= mayNameMedia(target);
         } else {
-          for (const node of Array.from(mutation.addedNodes)) {
-            if (node.nodeType === Node.ELEMENT_NODE) this.addPending(node as Element, now);
+          for (const node of Array.from(addedNodes)) {
+            if (node.nodeType !== Node.ELEMENT_NODE) continue;
+            if (mayNameMedia(node)) this.changedAt.set(node as Element, now);
+            this.addPending(node as Element, now);
           }
+          this.headChanged ||= [...addedNodes, ...removedNodes].some(mayNameMedia);
         }
       }
       this.scheduleMutationScan();
@@ -647,6 +686,7 @@ class Detector implements DetectorHandle {
       this.checkUrl();
       this.checkTitle();
       this.checkGone(performance.now());
+      if (this.headChanged) this.scanHead();
       const elements = this.pendingElements();
       this.pending.clear();
       if (elements.size > 0) this.processElements([...elements]);

@@ -585,6 +585,80 @@ describe('players and their streams', () => {
     expect(names(current)).toEqual(['Lesson 2', 'd4Lp91cYtV5rLessonTwo.m3u8']);
   });
 
+  describe('whose head names a video', () => {
+    const tag = (lesson: number) =>
+      `<meta property="og:title" content="Lesson ${lesson}">
+       <meta property="og:video" content="https://cdn.test/lesson-${lesson}.mp4">
+       <meta property="og:url" content="${window.location.origin}/lesson-${lesson}">`;
+    beforeEach(() => window.history.replaceState({}, '', '/lesson-1'));
+    afterEach(() => {
+      document.head.innerHTML = '';
+    });
+
+    it('leaves out what it says of the page before, until that is shown again', async () => {
+      document.head.innerHTML = tag(1);
+      startDetector();
+      await settle();
+      expect(names(reported())).toEqual(['Lesson 1']);
+      sent = [];
+      changeRoute('/lesson-2');
+      await settle();
+      expect(names(reported())).toEqual([]);
+      changeRoute('/lesson-1');
+      await settle();
+      expect(names(reported())).toEqual(['Lesson 1']);
+    });
+
+    it('notices when the page brings it up to date', async () => {
+      document.head.innerHTML = tag(1);
+      startDetector();
+      await settle();
+      sent = [];
+      changeRoute('/lesson-2');
+      await vi.advanceTimersByTimeAsync(700);
+      document.head.innerHTML = tag(2);
+      await settle();
+      expect(names(reported())).toEqual(['Lesson 2']);
+      sent = [];
+      changeRoute('/lesson-3');
+      await vi.advanceTimersByTimeAsync(700);
+      const setTo = (property: string, content: string) =>
+        document.querySelector(`meta[property="${property}"]`)?.setAttribute('content', content);
+      setTo('og:title', 'Lesson 3');
+      setTo('og:video', 'https://cdn.test/lesson-3.mp4');
+      await settle();
+      expect(names(reported())).toEqual(['Lesson 3']);
+    });
+
+    it('also when that comes just before the address', async () => {
+      document.head.innerHTML = tag(1);
+      startDetector();
+      await settle();
+      sent = [];
+      document.head.innerHTML = tag(2);
+      await vi.advanceTimersByTimeAsync(20);
+      changeRoute('/lesson-2');
+      await settle();
+      expect(names(reported())).toEqual(['Lesson 2']);
+      expect(gone()).toEqual([]);
+    });
+
+    it('goes by the address in it when the scan starts late', async () => {
+      const loaded = `${window.location.origin}/lesson-1`;
+      vi.spyOn(performance, 'getEntriesByType').mockImplementation((type) =>
+        type === 'navigation' ? [{ name: loaded } as PerformanceEntry] : [],
+      );
+      window.history.pushState({}, '', '/lesson-2');
+      document.head.innerHTML = tag(1);
+      startDetector();
+      await settle();
+      expect(names(reported())).toEqual([]);
+      document.head.innerHTML = tag(2);
+      await settle();
+      expect(names(reported())).toEqual(['Lesson 2']);
+    });
+  });
+
   it('says so too when the player stays and shows the next video', async () => {
     startDetector();
     await settle();
