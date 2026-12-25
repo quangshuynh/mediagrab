@@ -262,33 +262,86 @@ describe('PlaybackLog', () => {
     expect(owners()).toEqual({ b7Kq: ['m1-1', 'm2-1'] });
   });
 
-  describe('two players that load the same stream one after the other', () => {
-    const LIVE = 'https://cdn.test/hls/master.m3u8';
+  describe('a playlist that is asked for again when another player begins', () => {
+    const LESSON = 'https://cdn.test/lesson/master.m3u8';
+    const CLIP_STREAM = 'https://cdn.test/clip/master.m3u8';
+    const ownerOf = (address: string) => {
+      const playlist = log.playlists().find(({ url }) => url === address);
+      return playlist?.content?.element ?? playlist?.possible.map(({ element }) => element);
+    };
 
-    it('asked each by the request next to its own beginning', () => {
-      plays('m1', 'first', 100);
-      log.noteRequest(LIVE, 105);
-      expect(log.playlists()[0]?.content).toMatchObject({ element: 'm1' });
-      plays('m2', 'second', 900);
-      log.noteRequest(LIVE, 905);
-      // The second began near the first request too, but has one of its own.
-      expect(log.playlists()[0]?.content).toMatchObject({ element: 'm1' });
+    it('was loaded in advance for that player', () => {
+      plays('clip', 'one', 0);
+      log.noteRequest(CLIP_STREAM, 10);
+      log.noteRequest(LESSON, 300);
+      // One player is all there is so far.
+      expect(ownerOf(LESSON)).toBe('clip');
+      plays('lesson', 'two', 600);
+      expect(ownerOf(LESSON)).toEqual(['clip', 'lesson']);
+      log.noteRequest(LESSON, 610);
+      expect(ownerOf(LESSON)).toBe('lesson');
+      expect(ownerOf(CLIP_STREAM)).toEqual(['clip', 'lesson']);
+    });
+
+    it('also when the other one began just before the page asked first', () => {
+      plays('clip', 'one', 0);
+      log.noteRequest(LESSON, 8);
+      log.noteRequest(CLIP_STREAM, 10);
+      plays('lesson', 'two', 600);
+      log.noteRequest(LESSON, 595);
+      expect(ownerOf(LESSON)).toBe('lesson');
     });
 
     it('also when the video is named near both', () => {
       plays('m1', 'first', 100, [LESSON_1]);
-      log.noteRequest(master(LESSON_1), 105);
+      log.noteRequest(master(LESSON_1), 400);
       plays('m2', 'second', 900, [LESSON_1]);
       log.noteRequest(master(LESSON_1), 905);
-      expect(owners()).toEqual({ b7Kq: 'm1-1' });
+      expect(owners()).toEqual({ b7Kq: 'm2-1' });
     });
 
-    it('may both have asked when that happened only once', () => {
-      plays('m1', 'first', 100);
-      log.noteRequest(LIVE, 105);
-      plays('m2', 'second', 900);
-      expect(log.playlists()[0]).toMatchObject({ content: null });
-      expect(log.playlists()[0]?.possible.map(({ element }) => element)).toEqual(['m1', 'm2']);
+    it('has nothing to do with a player that is there for long', () => {
+      plays('older', 'one', 0);
+      log.noteRequest(LESSON, 9600);
+      plays('lesson', 'two', 10_000);
+      log.noteRequest(LESSON, 10_300);
+      expect(ownerOf(LESSON)).toBe('lesson');
+    });
+
+    it('may be of either when that is some time after it began', () => {
+      plays('clip', 'one', 0);
+      log.noteRequest(LESSON, 300);
+      plays('lesson', 'two', 600);
+      log.noteRequest(LESSON, 1000);
+      expect(ownerOf(LESSON)).toEqual(['clip', 'lesson']);
+    });
+
+    it('may be of either when the new player asked for something else', () => {
+      plays('live', 'one', 0);
+      log.noteRequest(LESSON, 300);
+      plays('clip', 'two', 1000);
+      log.noteRequest(CLIP_STREAM, 1005);
+      // A live playlist is loaded every few seconds.
+      log.noteRequest(LESSON, 1010);
+      expect(ownerOf(LESSON)).toEqual(['live', 'clip']);
+    });
+
+    it('is of the new player when that took the place of the other', () => {
+      plays('m1', 'one', 100);
+      log.noteRequest(LESSON, 105);
+      log.noteGone('m1', 890);
+      plays('m2', 'two', 900);
+      expect(ownerOf(LESSON)).toEqual(['m1', 'm2']);
+      log.noteRequest(LESSON, 1300);
+      expect(ownerOf(LESSON)).toBe('m2');
+    });
+
+    it('stays with the first when that alone can have asked before', () => {
+      plays('live', 'one', 0);
+      log.noteRequest(LESSON, 300);
+      plays('clip', 'two', 6000);
+      log.noteRequest(LESSON, 6005);
+      expect(ownerOf(LESSON)).toBe('live');
     });
   });
 
@@ -396,9 +449,9 @@ describe('PlaybackLog', () => {
     log.noteRequest(master(LESSON_1), 110);
     // The page puts a new player in the place of the first, whose end is noticed a little later.
     plays('m2', 'two', 400, [LESSON_1]);
-    log.noteRequest(master(LESSON_1), 405);
-    expect(owners()).toEqual({ b7Kq: 'm1-1' });
-    log.noteGone('m1', 480);
+    log.noteRequest(master(LESSON_1), 600);
+    expect(owners()).toEqual({ b7Kq: ['m1-1', 'm2-1'] });
+    log.noteGone('m1', 680);
     expect(owners()).toEqual({ b7Kq: 'm2-1' });
   });
 

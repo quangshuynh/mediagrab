@@ -69,6 +69,8 @@ interface PlaylistRequest {
 
 /** A player asks for its playlist shortly before or after it begins to load. */
 const NEAR_MS = 2000;
+/** Many do both at once. */
+const AT_ONCE_MS = 100;
 /** That one player took the place of another is noticed when the script which did it has finished. */
 const NOTICED_MS = 50;
 /** So many are looked through for who asked for a playlist. */
@@ -154,8 +156,6 @@ export class PlaybackLog {
   /** The playlists asked for, in order, with what they were loaded for. */
   playlists(): Playlist[] {
     const known = new Map<string, Playlist>();
-    const times = new Map<string, number[]>();
-    for (const { key, at } of this.requests) times.set(key, [...(times.get(key) ?? []), at]);
     for (const request of this.requests) {
       const before = known.get(request.key);
       const finished = this.finishedAt(request.at);
@@ -164,9 +164,7 @@ export class PlaybackLog {
         url: request.url,
         times: [...(before?.times ?? []), request.at],
         finished: [...new Set([...(before?.finished ?? []), ...finished])],
-        ...this.ownerOf(request, finished, before ?? null, [...known.values()], (content) =>
-          asked(content, request.at, times.get(request.key) ?? []),
-        ),
+        ...this.ownerOf(request, finished, before ?? null, [...known.values()]),
       });
     }
     return [...known.values()];
@@ -195,7 +193,6 @@ export class PlaybackLog {
     finished: Content[],
     before: Playlist | null,
     others: Playlist[],
-    mayHaveAsked: (content: Content) => boolean,
   ): Owner {
     const { at, identifier } = request;
     const named = this.contents.filter(
@@ -203,7 +200,7 @@ export class PlaybackLog {
         identifiers.has(request.key) || (identifier != null && identifiers.has(identifier)),
     );
     if (named.length > 0) {
-      const then = named.filter((content) => mayHaveAsked(content) || mayLast(content, at));
+      const then = named.filter((content) => began(content, at) || mayLast(content, at));
       if (then.every((content) => isOver(content, at))) {
         // Asked for once more when its element began anew, and nothing else since: it goes on there.
         const next = this.playersAt(at).find(
@@ -226,22 +223,47 @@ export class PlaybackLog {
         at,
       );
       if (content) return { content, possible: [] };
-      return before?.content ? { content: before.content, possible: [] } : owner;
+      if (before?.content) return { content: before.content, possible: [] };
+      return (before && this.askedAgain(then, request)) ?? owner;
     }
     const players = this.playersAt(at).filter((content) => !finished.includes(content));
-    const loading = players.filter(mayHaveAsked);
+    const loading = players.filter((content) => began(content, at));
     // A page may also load a video in advance while another one plays.
     const owner = loading.length > 0 ? among(loading, at) : { content: null, possible: players };
     if (!before) return owner;
+    const again = before.content ? null : this.askedAgain(loading, request);
     // Asked for again: for the same as before, unless a new player shows the same video.
-    const next = owner.content;
+    const next = again?.content ?? owner.content;
     const former = before.content ? [before.content] : before.possible;
     const over = former.every(
-      ({ endedAt }) =>
-        endedAt != null && Math.min(endedAt, next?.startedAt ?? endedAt) <= at + NOTICED_MS,
+      (content) =>
+        content === next ||
+        (content.endedAt != null &&
+          Math.min(content.endedAt, next?.startedAt ?? Infinity) <= at + NOTICED_MS),
     );
     const first = next && !others.some((other) => other.content === next);
-    return over && first ? owner : { content: before.content, possible: before.possible };
+    return (again || over) && first
+      ? { content: next, possible: [] }
+      : { content: before.content, possible: before.possible };
+  }
+
+  /**
+   * The player that began to load just when a playlist was asked for once more.
+   * Whoever asked before, this one did now: some pages load a playlist before
+   * they make the player for it, and that loads it again.
+   */
+  private askedAgain(contents: Content[], request: PlaylistRequest): Owner | null {
+    const asking = contents.filter(({ startedAt }) => {
+      if (startedAt == null) return false;
+      const distance = Math.abs(request.at - startedAt);
+      // It asked for something else if that lies closer.
+      return (
+        distance <= AT_ONCE_MS &&
+        this.requests.every(({ at }) => Math.abs(at - startedAt) >= distance)
+      );
+    });
+    const owner = among(asking, request.at);
+    return owner.content ? owner : null;
   }
 
   /**
@@ -322,16 +344,6 @@ function began(content: Content, at: number): boolean {
     Math.abs(content.startedAt - at) <= NEAR_MS &&
     (content.endedAt ?? Infinity) > at
   );
-}
-
-/**
- * Whether it began to load next to a request. Where one playlist was asked for
- * several `times`, each player did so by the request nearest to its beginning.
- */
-function asked(content: Content, at: number, times: number[]): boolean {
-  const { startedAt } = content;
-  if (startedAt == null || !began(content, at)) return false;
-  return times.every((time) => Math.abs(time - startedAt) >= Math.abs(at - startedAt));
 }
 
 /** Whether it had ended by then, or was just being replaced. */
