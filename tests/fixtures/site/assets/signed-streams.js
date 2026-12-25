@@ -16,6 +16,7 @@
       exp: Math.floor(Date.now() / 1000) + number('ttl', 3600),
       parts: number('parts', 0),
       page: options.has('restricted'),
+      wait: number('slow', 0),
       run: options.get('run') ?? '',
       issued: performance.now(),
     };

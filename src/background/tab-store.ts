@@ -92,8 +92,10 @@ export interface TabState {
   incognito: boolean;
   updatedAt: number;
   routeCounter: number;
-  /** When the page was opened, or changed its address last without being loaded anew. */
+  /** When this route began: with the click that led to it, if the page knows of one. */
   routeStartedAt?: number;
+  /** When the page was opened, or changed its address last without being loaded anew. */
+  routeChangedAt?: number;
   stats: ScanStats | null;
   /**
    * Media of the previous single-page-app route (canonical key -> expiry). Late network
@@ -225,19 +227,25 @@ function isOfPreviousRoute(tab: TabState, item: ClassifiedMedia, now: number): b
  * goes on; null when nobody can tell. The page's own detector knows. One in a
  * frame that has stayed is told of the new route when the user looks at the
  * page. What no page has shown before is new, even if the frame had it by then.
+ * That is not certain of a playlist, which is answered some time after it was
+ * asked for, unless the frame says that it is for a video that no page has had.
  */
 function isInherited(tab: TabState, item: ClassifiedMedia): boolean | null {
-  const { documentId, key, stream, url, inherited } = item;
+  const { documentId, key, stream, url, inherited, playback, requestedAt } = item;
   const frame = documentId === tab.documentId ? undefined : tab.detectors[documentId ?? ''];
   if (!frame) return inherited;
   if (frame.since === tab.routeCounter) return false;
   if (frame.route === tab.routeCounter && inherited === false) return false;
   const known = tab.previousRouteKeys;
-  return (
-    known?.[key] != null ||
-    (stream != null && lookUp(known, url) != null) ||
-    (tab.earlier ?? []).some(({ records }) => records.some((record) => record.key === key))
-  );
+  if (known?.[key] != null || (stream && lookUp(known, url) != null)) return true;
+  const before = (tab.earlier ?? []).flatMap(({ records }) => records);
+  if (before.some((record) => record.key === key)) return true;
+  // The browser tells of an answer, not of when it was asked for.
+  if (inherited == null) return null;
+  if (playback != null) return before.some((record) => record.playback === playback);
+  if (!stream) return false;
+  const isLate = (requestedAt ?? Infinity) + CLOCK_TOLERANCE_MS < (tab.routeStartedAt ?? 0);
+  return isLate ? true : null;
 }
 
 /** Whether a frame came to the page on its current route. */
@@ -312,6 +320,8 @@ export interface TabStoreOptions {
 const KEY_PREFIX = 'tab:';
 const SEGMENTED_KEY_PREFIX = 'segmented:';
 const ROUTE_CHANGE_GRACE_MS = 5000;
+/** So much two documents may differ in the time of the same moment. */
+const CLOCK_TOLERANCE_MS = 10;
 const EVICTION_ORDER: MediaCategory[] = ['image', 'subtitle', 'audio', 'video', 'stream'];
 
 const isSamePage = (a: { pageUrl: string }, b: { pageUrl: string }) =>
@@ -467,7 +477,11 @@ export class TabStore {
   startPage(
     tabId: number,
     page: PageStart,
-    options: { force?: boolean; liveDocuments?: readonly string[] } = {},
+    options: {
+      force?: boolean;
+      startedAt?: number | null;
+      liveDocuments?: readonly string[];
+    } = {},
   ): TabState {
     const existing = this.tabs.get(tabId);
     if (
@@ -509,7 +523,12 @@ export class TabStore {
       incognito: page.incognito,
       updatedAt: now,
       routeCounter,
-      routeStartedAt: now,
+      // The page may know that it began earlier, but not before the one before it.
+      routeStartedAt: Math.min(
+        now,
+        Math.max(options.startedAt ?? now, before?.routeStartedAt ?? now),
+      ),
+      routeChangedAt: now,
       stats: null,
       // A route change keeps the document and its frames, and their detectors.
       detectors: before?.detectors ?? {},
@@ -752,7 +771,7 @@ export class TabStore {
     const tab = this.tabs.get(tabId);
     if (!tab || items.length === 0) return;
     const now = this.options.now();
-    const justChanged = now - (tab.routeStartedAt ?? 0) < ROUTE_CHANGE_GRACE_MS;
+    const justChanged = now - (tab.routeChangedAt ?? 0) < ROUTE_CHANGE_GRACE_MS;
     const gone = new Set(items.map((item) => recordId(tabId, item.key)));
     /** Frames, and whether one is taken away with the route on which it came. */
     const frames = new Map<string, boolean>();
@@ -763,7 +782,8 @@ export class TabStore {
     for (const record of Object.values(tab.records)) {
       const { id, player, inherited, frameUrl, documentId } = record;
       const isForeign = record.methods.every((method) => method === 'network');
-      const goes = gone.has(id) && (inherited || isForeign || player?.kind === 'element');
+      const isNew = inherited === false && !isForeign && player?.kind !== 'element';
+      const goes = gone.has(id) && !isNew;
       // What a frame still showed goes with it, and what it loaded in its last moments. Another
       // frame with the same address may be in its place already.
       const ofFrame = frameUrl != null && !isNewFrame(tab, documentId);

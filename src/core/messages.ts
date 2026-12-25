@@ -120,6 +120,8 @@ const DetectorMessageSchema = z.discriminatedUnion('type', [
     type: z.literal('detector/hello'),
     ...pageFields,
     navigation: z.boolean(),
+    /** After such a change: when it began (ms since the epoch), with the click that led to it. */
+    routeStartedAt: z.number().nonnegative().nullable().default(null),
     /** Injected on demand by the popup rather than by automatic registration. */
     manual: z.boolean().default(false),
     /** Null while the page is still loading (its metadata is not parsed yet) and in frames. */

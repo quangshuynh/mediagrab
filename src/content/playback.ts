@@ -54,6 +54,10 @@ export interface Playlist {
   url: string;
   /** When it was asked for. */
   times: number[];
+  /** When the last answer was there. */
+  answeredAt: number;
+  /** Its name says that it is one quality of a stream. */
+  rendition: boolean;
   /** What it was loaded for. */
   content: Content | null;
   /** What it may have been loaded for, while that is not known. */
@@ -185,6 +189,8 @@ export class PlaybackLog {
       known.set(request.key, {
         url: request.url,
         times: [...(before?.times ?? []), request.at],
+        answeredAt: request.answeredAt,
+        rendition: request.rendition,
         finished: [...new Set([...(before?.finished ?? []), ...finished])],
         byBrowser: request.byBrowser && before?.byBrowser !== false,
         ...owner,

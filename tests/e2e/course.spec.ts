@@ -205,6 +205,8 @@ test.describe('the last quality that a player asks for', () => {
   ] as const) {
     for (const [moment, option, reached] of [
       ['just before the user goes on', 'climb=600&ahead', 'high'],
+      // By then the video has played for more than two seconds.
+      ['while the page gets the next lesson', 'climb=1100&after=2000', 'medium'],
     ] as const) {
       test(`is not taken for the next lesson, ${place}: ${moment}`, async ({ mg }) => {
         const run = newRun('climb');

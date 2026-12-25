@@ -18,14 +18,14 @@ beforeEach(async () => {
   tabId = tab.id ?? 0;
 });
 
-function newStore() {
+function newStore(clock = { now: 1000 }) {
   return new TabStore(new MemoryPersistence(), {
     maxRecordsPerTab: 50,
     maxEarlierPerTab: 100,
     keepEarlier: () => true,
     maxTabs: 5,
     maxStoredBytes: 1_000_000,
-    now: () => 1000,
+    now: () => clock.now,
     flushDelayMs: 0,
   });
 }
@@ -49,7 +49,8 @@ function setup() {
 
 /** Detection whose settings and site access can change while pages are open. */
 function setupChanging(sites: string[], detectionSettings: Partial<Settings['detection']> = {}) {
-  const store = newStore();
+  const clock = { now: 1000 };
+  const store = newStore(clock);
   const state = {
     sites,
     settings: {
@@ -69,7 +70,7 @@ function setupChanging(sites: string[], detectionSettings: Partial<Settings['det
       detection: { ...state.settings.detection, ...detectionChanges },
     };
   };
-  return { store, detection, state, change };
+  return { store, detection, state, change, clock };
 }
 
 /** The top document of the tab, as the browser describes it to the background. */
@@ -90,6 +91,7 @@ const topHello = (overrides: Partial<Hello> = {}): Hello => ({
   isTop: true,
   topOrigin: null,
   navigation: false,
+  routeStartedAt: null,
   manual: false,
   meta: null,
   ...overrides,
@@ -205,6 +207,7 @@ describe('DetectionService.handleHello', () => {
     isTop: false,
     topOrigin: null,
     navigation: false,
+    routeStartedAt: null,
     manual: true,
     meta: { siteName: null, author: null, publisher: null, license: null, licenseUrl: null },
     ...overrides,
@@ -861,6 +864,19 @@ describe('DetectionService pages whose route changes', () => {
     // A frame that comes now has nothing to do with the page before.
     const other = frameSender({ documentId: 'doc-other' });
     expect(detection.handleHello(frameHello(), other)).toEqual({ active: true });
+  });
+
+  it('tells it when the user went on, which the page around it knows', () => {
+    const { detection, clock } = setupChanging(['school.test', 'video.test']);
+    const top = topSender({ documentId: 'doc-top' });
+    detection.handleHello(topHello(), top);
+    detection.handleHello(frameHello(), frameSender());
+    clock.now += 60_000;
+    const routeStartedAt = clock.now - 400;
+    const pageUrl = 'https://school.test/lesson-2';
+    detection.handleHello(topHello({ pageUrl, navigation: true, routeStartedAt }), top);
+    const again = detection.handleHello(frameHello({ manual: true }), frameSender());
+    expect(again).toEqual({ active: true, routeStartedAt });
   });
 
   it('forgets a player that has left since it began to play', () => {

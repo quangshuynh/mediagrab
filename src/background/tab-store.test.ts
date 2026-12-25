@@ -1692,6 +1692,87 @@ describe('TabStore pages whose route changes', () => {
       expect(files(store)).toEqual([['lesson-2'], ['lesson-1', 'lesson-1.mp4']]);
     });
 
+    describe('and the user goes on by a click', () => {
+      const quality = (lesson: number, more: Partial<MediaCandidate>) =>
+        classified(`https://manifest.video.test/v1/lesson-${lesson}/rendition.m3u8`, {
+          method: 'resource-timing',
+          frameUrl: address,
+          documentId: 'doc-frame',
+          inherited: false,
+          ...more,
+        });
+      const goOn = () => {
+        const { store, clock } = open();
+        const clickedAt = clock.now + 60_000;
+        // The page loads the next lesson, and only then changes its address.
+        clock.now = clickedAt + 6000;
+        const next = { ...page(1), pageUrl: 'https://site1.test/lesson-2' };
+        store.startPage(1, next, { force: true, startedAt: clickedAt });
+        return { store, clock, clickedAt };
+      };
+      const lessons = (store: TabStore) =>
+        store.records(1).map(({ url, inherited }) => [url.split('/').at(-2), inherited]);
+
+      it('knows what the frame asked for before, however late the answer came', () => {
+        const { store, clock, clickedAt } = goOn();
+        // The browser tells of the answer first. When it was asked for, only the frame knows.
+        const answered = quality(1, { method: 'network', inherited: null, requestedAt: clock.now });
+        store.ingest(1, [answered], 0, { fromNetwork: true });
+        store.ingest(1, [quality(1, { requestedAt: clickedAt - 100 })], 0);
+        store.ingest(1, [quality(2, { requestedAt: clickedAt + 1 })], 0);
+        // Its player may have asked for something else before it went on.
+        store.ingest(1, [quality(3, { requestedAt: clickedAt + 300 })], 0);
+        expect(lessons(store)).toEqual([
+          ['lesson-1', true],
+          ['lesson-2', null],
+          ['lesson-3', null],
+        ]);
+        // The user looks at the page: the frame is told of the route, and sorts its media by it.
+        const detector = { origin: 'https://player.video.test', automatic: true };
+        expect(store.acceptDetector(1, 'doc-frame', detector)).toBe(clickedAt);
+        store.ingest(1, [quality(2, { requestedAt: clickedAt + 1 })], 0);
+        store.leave(1, [quality(1, { inherited: true }), quality(2, {}), quality(3, {})]);
+        expect(lessons(store)).toEqual([['lesson-2', false]]);
+      });
+
+      it('goes by the video that a playlist was asked for, if the frame knows it', () => {
+        const { store, clock, go } = open();
+        const askedFor = (lesson: number, requestedAt: number) =>
+          quality(lesson, { elementKey: 'm1', play: lesson, requestedAt });
+        store.ingest(1, [askedFor(1, clock.now)], 0);
+        go('lesson-2');
+        // The frame went on by itself, a moment before the page around it changed its address.
+        store.ingest(1, [askedFor(2, clock.now - 400)], 0);
+        const other = askedFor(1, clock.now + 50);
+        store.ingest(1, [{ ...other, key: `${other.key}/high`, url: `${other.url}?high` }], 0);
+        expect(lessons(store)).toEqual([
+          ['lesson-2', false],
+          ['lesson-1', true],
+        ]);
+      });
+
+      it('takes away what a frame loaded in its last moments, though the click was long ago', () => {
+        const { store, clock } = goOn();
+        store.ingest(1, [plays(7)], 0);
+        clock.now += 2000;
+        store.leave(1, [embed(true)]);
+        expect(files(store)).toEqual([['lesson-2'], ['lesson-1', 'lesson-1.mp4']]);
+      });
+
+      it.each([
+        ['before the lesson before', -90_000, 0],
+        ['later than the page can know', 90_000, 60_000],
+      ])('does not believe that a lesson began %s', (_, offset, expected) => {
+        const { store, clock } = open();
+        const opened = clock.now;
+        clock.now += 60_000;
+        const next = { ...page(1), pageUrl: 'https://site1.test/lesson-2' };
+        store.startPage(1, next, { force: true, startedAt: clock.now + offset });
+        const detector = { origin: 'https://player.video.test', automatic: true };
+        expect(store.acceptDetector(1, 'doc-frame', detector)).toBe(opened + expected);
+      });
+    });
+
     describe('until another frame takes its place', () => {
       /** The next frame has the same address, and is quicker to report than the page around it. */
       const replace = ({ store, clock }: ReturnType<typeof open>, lesson: number) => {

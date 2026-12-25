@@ -144,6 +144,7 @@ export class DetectionService {
           force:
             message.navigation &&
             pageAddress(known?.pageUrl ?? '') !== pageAddress(message.pageUrl),
+          startedAt: message.routeStartedAt,
         },
       );
       if (message.meta) this.store.updatePage(tabId, { meta: message.meta });

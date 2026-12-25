@@ -345,6 +345,7 @@ class Detector implements DetectorHandle {
       isTop: this.isTop,
       topOrigin: this.isTop ? null : topOrigin(),
       navigation,
+      routeStartedAt: navigation ? epochOf(this.routeStartedAt) : null,
       manual: this.manual,
       meta:
         this.isTop && document.readyState !== 'loading'
@@ -439,19 +440,26 @@ class Detector implements DetectorHandle {
    */
   private notePlaylists(): void {
     const playlists = this.playback.playlists();
-    // Those whose stream is known, or that loaded something since the route began.
+    const isFromBefore = ({ content, possible, rendition, times }: Playlist) => {
+      const began = (one: Content) => one.startedAt ?? this.startedAtRoute;
+      if (content) return began(content) < this.routeStartedAt;
+      // The player before goes on until the page has the next video, and may change its quality.
+      const isItsLast = rendition && possible.length > 0;
+      if (isItsLast && possible.every((one) => began(one) < this.routeStartedAt)) return true;
+      return (times.at(-1) ?? 0) < this.routeStartedAt;
+    };
+    // Those whose stream is known, or that loaded something new since the route began.
     const served = new Set(
-      playlists.flatMap(({ content, possible, times }) => {
-        if (content) return [content];
-        return (times.at(-1) ?? 0) >= this.routeStartedAt ? possible : [];
+      playlists.flatMap((playlist) => {
+        if (playlist.content) return [playlist.content];
+        return isFromBefore(playlist) ? [] : playlist.possible;
       }),
     );
     const here = new Set<string>();
     for (const playlist of playlists) {
-      const { url, content, finished, times } = playlist;
+      const { url, content, finished, times, answeredAt, rendition } = playlist;
       const last = times.at(-1) ?? 0;
-      const since = content ? (content.startedAt ?? this.startedAtRoute) : last;
-      const earlier = since < this.routeStartedAt;
+      const earlier = isFromBefore(playlist);
       const key = playlistKey(url);
       const found = item(url, 'resource', {
         element: content?.element ?? null,
@@ -463,12 +471,13 @@ class Detector implements DetectorHandle {
         at: epochOf(times.find((at) => at >= this.routeStartedAt) ?? times[0] ?? 0),
       });
       if (!this.isShown(playlist, earlier, served)) {
-        // The background has seen the request as well, but cannot tell that it was for a player
+        // The background has seen the answer as well, but cannot tell that it was for a player
         // that has gone on. For which one a script asked is not always certain.
-        const isNews = last >= this.routeStartedAt && this.unwanted.get(key) !== last;
-        if (playlist.byBrowser && content && isNews) {
+        const isNews = answeredAt >= this.routeStartedAt && this.unwanted.get(key) !== last;
+        const isCertain = content ? playlist.byBrowser || rendition : earlier;
+        if (isCertain && isNews) {
           this.unwanted.set(key, last);
-          this.leave([found], () => key);
+          if (!this.inheritedPlaylists.has(key)) this.leave([found], () => key);
         }
         continue;
       }

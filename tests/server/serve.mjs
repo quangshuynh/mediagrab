@@ -128,9 +128,10 @@ function decodeClaims(text) {
  *
  * A token's claims are written by the page: `exp` (seconds since 1970), `parts`, for a service
  * whose rendition addresses work only that many seconds, `page`, for a service that answers only
- * requests of its own site's pages, which it knows by their Referer header, and `run`, by which a
- * test finds its own requests in the log. What the service refuses gets status
- * 403, whatever the reason, as with real services.
+ * requests of its own site's pages, which it knows by their Referer header, `wait`, for one that
+ * takes that many milliseconds for each playlist, and `run`, by which a test finds its own
+ * requests in the log. What the service refuses gets status 403, whatever the reason, as with
+ * real services.
  */
 function createSignedDelivery() {
   let answers = 0;
@@ -151,6 +152,7 @@ function createSignedDelivery() {
       playlist,
       exp,
       page: claims.page === true,
+      wait: claims.wait,
       run: claims.run,
       answer: answers,
     });
@@ -213,12 +215,10 @@ function createSignedDelivery() {
     }
     answers += 1;
     const text = readFileSync(absolute, 'utf8');
-    send(
-      response,
-      master
-        ? rewrite(text, (uri) => renditionAddress(request, claims, `${dirname(playlist)}/${uri}`))
-        : rewrite(text, (uri) => `${uri}?skid=default&signature=${hash(`${first}/${uri}`)}`),
-    );
+    const answer = master
+      ? rewrite(text, (uri) => renditionAddress(request, claims, `${dirname(playlist)}/${uri}`))
+      : rewrite(text, (uri) => `${uri}?skid=default&signature=${hash(`${first}/${uri}`)}`);
+    setTimeout(() => send(response, answer), Math.min(Number(claims.wait) || 0, 30_000));
   };
 }
 

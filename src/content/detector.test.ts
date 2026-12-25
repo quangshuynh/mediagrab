@@ -49,12 +49,21 @@ class BrowserNotes {
   disconnect(): void {}
 }
 
-const requestEntry = (name: string, startTime = performance.now(), initiatorType = 'fetch') =>
-  ({ name, startTime, initiatorType }) as PerformanceResourceTiming;
+const requestEntry = (
+  name: string,
+  startTime = performance.now(),
+  initiatorType = 'fetch',
+  responseEnd = startTime,
+) => ({ name, startTime, initiatorType, responseEnd }) as PerformanceResourceTiming;
 
 /** A script of the page loads something, or the element that is named. */
-function request(url: string, startTime?: number, initiatorType?: string): void {
-  const entry = requestEntry(url, startTime, initiatorType);
+function request(
+  url: string,
+  startTime?: number,
+  initiatorType?: string,
+  responseEnd?: number,
+): void {
+  const entry = requestEntry(url, startTime, initiatorType, responseEnd);
   for (const { type, deliver } of observers) if (type === 'resource') deliver([entry]);
 }
 
@@ -312,6 +321,28 @@ describe('detector', () => {
     expect(reportedUrls()).toEqual(['blob:https://site.test/1']);
   });
 
+  it('tells when a route began: with the click that led to it', async () => {
+    startDetector();
+    await settle();
+    expect(sent[0]).toMatchObject({ type: 'detector/hello', routeStartedAt: null });
+    sent = [];
+    const clickedAt = Date.now();
+    const click = new MouseEvent('click', { bubbles: true });
+    Object.defineProperties(click, {
+      isTrusted: { value: true },
+      timeStamp: { value: performance.now() },
+    });
+    document.body.dispatchEvent(click);
+    await vi.advanceTimersByTimeAsync(400);
+    changeRoute('/lesson-2');
+    await settle();
+    // The video ends, and the page goes on by itself.
+    const changedAt = Date.now();
+    changeRoute('/lesson-3');
+    const told = sent.filter((message) => message.type === 'detector/hello');
+    expect(told.map((message) => message.routeStartedAt)).toEqual([clickedAt, changedAt]);
+  });
+
   it('does not follow a title that never rests', async () => {
     startDetector();
     await settle();
@@ -371,6 +402,55 @@ describe('a page that is left', () => {
 describe('players and their streams', () => {
   const LESSON_1 = 'https://stream.test/b7Kq02mZxW9sLessonOne.m3u8?token=';
   const LESSON_2 = 'https://stream.test/d4Lp91cYtV5rLessonTwo.m3u8?token=';
+
+  describe('while the page takes a moment to show the next lesson', () => {
+    const QUALITY = 'https://manifest.test/v1/c7Qq/rendition.m3u8?signature=1';
+    const isQuality = (item: Item) => item.url === QUALITY;
+    beforeEach(async () => {
+      changeRoute('/lesson-1');
+      startDetector();
+      await settle();
+    });
+
+    it.each([
+      ['asks for after that', 200, 250],
+      ['asked for before, and was told only then', -50, 150],
+    ])('leaves out a quality that the player before %s', async (_, asked, answered) => {
+      const video = addPlayer('1', 'Lesson 1');
+      request(`${LESSON_1}1`);
+      await settle();
+      sent = [];
+      changeRoute('/lesson-2');
+      const changedAt = performance.now();
+      await vi.advanceTimersByTimeAsync(answered);
+      request(QUALITY, changedAt + asked, 'fetch', changedAt + answered);
+      await vi.advanceTimersByTimeAsync(400);
+      video.remove();
+      addPlayer('2', 'Lesson 2');
+      request(`${LESSON_2}2`);
+      await settle();
+      expect(reported().filter(isQuality)).toEqual([]);
+      // The background has seen the request as well, but knows nothing of the players.
+      expect(gone().filter(isQuality)).toHaveLength(1);
+      expect(names(reported())).toContain('Lesson 2');
+    });
+
+    it('lists the quality while nothing else is known of what the player shows', async () => {
+      const video = addPlayer('1', 'Lesson 1');
+      await settle();
+      sent = [];
+      // Only the comments are shown: the video plays on.
+      changeRoute('/lesson-1/comments');
+      await vi.advanceTimersByTimeAsync(200);
+      request(QUALITY);
+      await settle();
+      expect(reported().filter(isQuality)).toMatchObject([{ inherited: true }]);
+      expect(gone()).toEqual([]);
+      video.remove();
+      await settle();
+      expect(gone().filter(isQuality)).toHaveLength(1);
+    });
+  });
 
   it('says so from inside a frame too: often only the player of a page may be read', async () => {
     vi.spyOn(window, 'top', 'get').mockReturnValue({} as WindowProxy);

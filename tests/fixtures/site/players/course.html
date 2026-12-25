@@ -14,6 +14,7 @@
   //   ttl=S            how long an address is valid
   //   parts=S          how long the addresses of the qualities are valid, when less than that
   //   restricted       the service answers only the pages of its own site
+  //   slow=MS          the service takes this long to answer with a playlist
   //   again=N          the player asks for the stream N more times, as after a pause or an error
   //   climb=MS         the player goes on to each higher quality this long after the one before
   //   ahead            the player takes hold of its element before it asks for the stream
@@ -24,7 +25,7 @@
   //   fragments        the address names a lesson after its "#", as some sites do
   //   framed=HOW       the player is a page of the video service in a frame: the same one for all
   //                    lessons ("stays"), or a new one for each ("anew")
-  //   after=MS         such a lesson comes this long after its address
+  //   after=MS         the next lesson comes this long after its address; the one before plays on
   //   run=ID           marks the requests of one test in the server's log
   const options = new URLSearchParams(location.search);
   const number = (name, fallback) => Number(options.get(name) ?? fallback);
@@ -101,7 +102,7 @@
       frame = document.createElement('iframe');
       Object.assign(frame, { width: 360, height: 220, allow: 'autoplay; fullscreen' });
       const about = new URLSearchParams({ page: location.origin, run: options.get('run') ?? '' });
-      for (const name of ['climb', 'ahead']) {
+      for (const name of ['climb', 'ahead', 'slow']) {
         if (options.has(name)) about.set(name, options.get(name));
       }
       frame.src = `${delivery}/players/course-frame.html?${about}`;
@@ -117,6 +118,11 @@
 
   async function open(lesson, push) {
     if (options.has('framed')) return openFramed(lesson, push);
+    if (push && options.has('after')) {
+      history.pushState({}, '', lessonAddress(lesson));
+      await pause(number('after', 0));
+      push = false;
+    }
     const before = document.querySelector('lesson-player');
     const player = document.createElement('lesson-player');
     player.title = lessonTitle(lesson);
