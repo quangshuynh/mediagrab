@@ -19,7 +19,7 @@ import {
   type PageMeta,
 } from '../core/media/types';
 import type { ScanStats } from '../core/messages';
-import { stripHash } from '../core/security/url';
+import { pageAddress } from '../core/security/url';
 
 /**
  * Per-tab media state.
@@ -426,7 +426,7 @@ export class TabStore {
         records: page.records.filter((record) => !seenAgain.has(record.id)),
       })),
       { pageUrl: left.pageUrl, meta: left.meta, records },
-    ].filter((page) => !next || stripHash(page.pageUrl) !== stripHash(next.pageUrl));
+    ].filter((page) => !next || pageAddress(page.pageUrl) !== pageAddress(next.pageUrl));
     for (const page of pages) excess += page.records.length;
     for (const page of pages) {
       // The oldest make room.
@@ -450,7 +450,7 @@ export class TabStore {
 
   /** The browser shows a page again that it had kept, with all that it has loaded. */
   private comeBack(tab: TabState): void {
-    const isThis = ({ pageUrl }: EarlierPage) => stripHash(pageUrl) === stripHash(tab.pageUrl);
+    const isThis = ({ pageUrl }: EarlierPage) => pageAddress(pageUrl) === pageAddress(tab.pageUrl);
     const records = tab.earlier?.find(isThis)?.records ?? [];
     tab.records = Object.fromEntries(records.map((record) => [record.id, record]));
     tab.earlier = tab.earlier?.filter((page) => !isThis(page));

@@ -4,6 +4,7 @@ import {
   hostPermissionPattern,
   isRestrictedPageUrl,
   ownerDomain,
+  pageAddress,
   redactUrl,
   safeExternalUrl,
   siteDomain,
@@ -197,6 +198,25 @@ describe('safeExternalUrl', () => {
       expect(safeExternalUrl(url)).toBeNull();
     },
   );
+});
+
+describe('pageAddress', () => {
+  it('leaves out a fragment that names a place on the page', () => {
+    for (const fragment of ['', '#', '#notes', '#t=30', '#:~:text=lesson', '#/', '#!/', '#!']) {
+      expect(pageAddress(`https://a.test/course?id=1${fragment}`)).toBe(
+        'https://a.test/course?id=1',
+      );
+    }
+  });
+
+  it('keeps a fragment that names a page, as single-page sites use it', () => {
+    for (const route of ['#/lessons/2', '#!/lessons/2', '#/?lesson=2']) {
+      expect(pageAddress(`https://a.test/course${route}`)).toBe(`https://a.test/course${route}`);
+    }
+    expect(pageAddress('https://a.test/course#/lessons/2#notes')).toBe(
+      'https://a.test/course#/lessons/2',
+    );
+  });
 });
 
 describe('siteDomain', () => {

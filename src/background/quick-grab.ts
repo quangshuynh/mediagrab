@@ -6,7 +6,7 @@ import { classifyCandidate, unsupported } from '../core/media/classify';
 import { findClicked, whyNotSaved, type Clicked } from '../core/media/clicked';
 import type { DomSource, MediaRecord } from '../core/media/types';
 import type { DownloadItemRequest } from '../core/messages';
-import { stripHash } from '../core/security/url';
+import { pageAddress } from '../core/security/url';
 import type { Settings } from '../core/settings/settings';
 import { ext, lastErrorMessage, type Browser } from '../platform/browser';
 import { problemSign, SIGNS, type BadgeUpdater } from './badge';
@@ -46,7 +46,7 @@ async function tabWith(id: number): Promise<Tab | null> {
   return tab && { ...tab, id };
 }
 const isSamePage = (then: Tab, now: Tab | null) =>
-  now != null && stripHash(now.url ?? '') === stripHash(then.url ?? '');
+  now != null && pageAddress(now.url ?? '') === pageAddress(then.url ?? '');
 
 export interface QuickGrabDependencies {
   store: TabStore;
@@ -102,7 +102,7 @@ export class QuickGrab {
   /** Whether the media in the store is that of the page which the tab shows. */
   private knows({ id, url }: Tab): boolean {
     const page = this.deps.store.get(id);
-    return page != null && !page.left && (!url || stripHash(page.pageUrl) === stripHash(url));
+    return page != null && !page.left && (!url || pageAddress(page.pageUrl) === pageAddress(url));
   }
 
   /** Starts the download. Returns what the user has to know, if anything. */

@@ -3,7 +3,7 @@ import type { MediaCandidate } from '../core/media/candidate';
 import { rawItemToCandidate, type DetectorMessage } from '../core/messages';
 import { originOf } from '../core/media/status';
 import { candidateFromResponse, type ResponseLike } from '../core/network';
-import { isRestrictedPageUrl, stripHash } from '../core/security/url';
+import { isRestrictedPageUrl, pageAddress } from '../core/security/url';
 import { isAutoDetectionAllowed, isSiteExcluded, type Settings } from '../core/settings/settings';
 import type { Browser } from '../platform/browser';
 import { ext } from '../platform/browser';
@@ -139,7 +139,8 @@ export class DetectionService {
         {
           // A scan the user asked for may have started the new route already.
           force:
-            message.navigation && stripHash(known?.pageUrl ?? '') !== stripHash(message.pageUrl),
+            message.navigation &&
+            pageAddress(known?.pageUrl ?? '') !== pageAddress(message.pageUrl),
         },
       );
       if (message.meta) this.store.updatePage(tabId, { meta: message.meta });
@@ -185,7 +186,8 @@ export class DetectionService {
       },
       {
         force:
-          known?.documentId === documents.top && stripHash(known.pageUrl) !== stripHash(tab.url),
+          known?.documentId === documents.top &&
+          pageAddress(known.pageUrl) !== pageAddress(tab.url),
         liveDocuments: documents.all,
       },
     );

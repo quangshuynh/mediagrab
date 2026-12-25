@@ -19,6 +19,7 @@
   //   early=MS         the next lesson starts to load this long before the address changes
   //   anonymous        nothing near the players says which video they show
   //   late=MS          the player of the lesson before asks for its stream once more this long after
+  //   fragments        the address names a lesson after its "#", as some sites do
   //   run=ID           marks the requests of one test in the server's log
   const options = new URLSearchParams(location.search);
   const number = (name, fallback) => Number(options.get(name) ?? fallback);
@@ -88,6 +89,7 @@
   const assetOf = (lesson) => 'fixtureLesson' + String(lesson).padStart(7, '0');
   const lessonTitle = (lesson) => `Lesson ${lesson}: ${titles[lesson - 1]}`;
   const lessonAddress = (lesson) => {
+    if (options.has('fragments')) return '#/lessons/' + lesson;
     const query = new URLSearchParams(options);
     query.set('lesson', String(lesson));
     return '?' + query.toString();
@@ -123,7 +125,12 @@
     event.preventDefault();
     void open(Number(link.dataset.lesson), true);
   });
-  window.addEventListener('popstate', () => void open(Number(new URLSearchParams(location.search).get('lesson') ?? 1), false));
+  window.addEventListener('popstate', () => {
+    const lesson = options.has('fragments')
+      ? /^#\/lessons\/(\d)/.exec(location.hash)?.[1]
+      : new URLSearchParams(location.search).get('lesson');
+    void open(Number(lesson ?? 1), false);
+  });
   if (options.has('preview')) {
     const clip = document.createElement('cover-clip');
     show(clip, 'fixturePreview0000001');

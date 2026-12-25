@@ -304,6 +304,40 @@ test.describe('lessons that were open before', () => {
     expect(job?.filename).toContain('Lesson 1');
   });
 
+  test('are told apart by the fragment of the address too, where it names the lesson', async ({
+    mg,
+  }) => {
+    const page = await mg.openPage(`/players/course.html?fragments&run=${newRun('fragments')}`);
+    const tabId = await mg.tabId(page);
+    // The start page, and a place on it, are still the same page.
+    await page.evaluate(() => {
+      history.replaceState({}, '', '#/');
+      location.hash = '#lessons';
+    });
+    await settled(mg, tabId);
+    const popup = await mg.popupFor(page);
+    const scope = popup.getByRole('combobox', { name: 'Show media of' });
+    await scope.selectOption('This site');
+    await expect(entries(popup)).toHaveCount(1);
+    await expect(entries(popup)).toContainText('Lesson 1: Welcome');
+    await expect(entries(popup).locator('[data-place]')).toHaveCount(0);
+    await popup.close();
+
+    await page.bringToFront();
+    await page.click('[data-lesson="2"]');
+    await page.waitForFunction(() => document.title.startsWith('Lesson 2'));
+    const records = await settled(mg, tabId);
+    expect(records.every((record) => record.pageUrl.endsWith('#/lessons/2'))).toBe(true);
+    expect(streamOf(records, lesson(2))).toBeDefined();
+    expect(streamOf(records, lesson(1))).toBeUndefined();
+    const again = await mg.popupFor(page);
+    await expect(entries(again)).toHaveCount(1);
+    await expect(entries(again)).toContainText('Lesson 2: Your first project');
+    await again.getByRole('combobox', { name: 'Show media of' }).selectOption('This site');
+    await expect(entries(again)).toHaveCount(2);
+    await expect(entries(again).nth(1)).toContainText('Lesson 1: Welcome');
+  });
+
   test('are marked in the library, which can show only them or the open pages', async ({ mg }) => {
     const page = await mg.openPage('/players/course.html?run=library');
     const tabId = await mg.tabId(page);

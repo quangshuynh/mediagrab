@@ -2,7 +2,7 @@ import type { DetectorMessageInput, RawItem } from '../core/messages';
 import { isStopDetectorMessage } from '../core/detector-protocol';
 import { MAX_REPORT_ITEMS } from '../core/limits';
 import { playlistKey } from '../core/media/canonical';
-import { classifyScheme, stripHash } from '../core/security/url';
+import { classifyScheme, pageAddress } from '../core/security/url';
 import { ext } from '../platform/browser';
 import { extractPageMeta } from './page-meta';
 import { PlaybackLog, type Content, type Playlist } from './playback';
@@ -174,7 +174,7 @@ class Detector implements DetectorHandle {
   private stopped = false;
   /** Nothing is sent about a page the user has not opened yet. */
   private visible = false;
-  private currentUrl = stripHash(location.href);
+  private currentUrl = pageAddress(location.href);
   /** When the current route of a single-page app began (0: the page's first one). */
   private routeStartedAt = 0;
   private previousRouteStartedAt = 0;
@@ -232,7 +232,7 @@ class Detector implements DetectorHandle {
       // A manual scan of a page that was already being watched: report everything again.
       this.manual = true;
       this.sent.clear();
-      const url = stripHash(location.href);
+      const url = pageAddress(location.href);
       const navigated = url !== this.currentUrl;
       if (navigated) this.enterRoute(url);
       void this.hello(this.isTop && navigated);
@@ -796,7 +796,7 @@ class Detector implements DetectorHandle {
   }
 
   private checkUrl(): void {
-    const url = stripHash(location.href);
+    const url = pageAddress(location.href);
     if (url === this.currentUrl) return;
     this.enterRoute(url);
     if (!this.isTop) return;

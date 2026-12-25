@@ -23,7 +23,7 @@ import {
 import { currentFirst } from '../core/media/scope';
 import { MEDIA_CATEGORIES, type MediaRecord } from '../core/media/types';
 import type { StreamSelection } from '../core/messages';
-import { siteDomain, stripHash } from '../core/security/url';
+import { pageAddress, siteDomain } from '../core/security/url';
 import type { Settings } from '../core/settings/settings';
 import {
   AssetExtras,
@@ -80,7 +80,7 @@ function groupOf(record: LibraryEntry, groupBy: GroupBy): [key: string, name?: s
     case 'site':
       return [siteDomain(record.pageUrl) ?? 'Other'];
     case 'page':
-      return [stripHash(record.pageUrl), record.pageTitle || record.pageUrl];
+      return [pageAddress(record.pageUrl), record.pageTitle || record.pageUrl];
     case 'type':
       return [CATEGORY_META[record.category].plural];
     case 'none':

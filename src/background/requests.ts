@@ -15,7 +15,7 @@ import { extensionForMime, extensionFromUrl } from '../core/media/formats';
 import { selectAudioRendition, selectVideoRendition } from '../core/media/quality';
 import type { MediaRecord, StreamRendition } from '../core/media/types';
 import type { DownloadItemRequest } from '../core/messages';
-import { isRestrictedPageUrl, siteDomain, stripHash } from '../core/security/url';
+import { isRestrictedPageUrl, pageAddress, siteDomain } from '../core/security/url';
 import { isAutoDetectionAllowed, isSiteExcluded, type Settings } from '../core/settings/settings';
 import { ext, type Browser } from '../platform/browser';
 import { hasOriginAccess, hostAccessFor } from '../platform/permissions';
@@ -111,7 +111,8 @@ export async function buildTabState(
   const pageUrl = tabInfo?.url ?? (state?.left ? null : state?.pageUrl) ?? null;
   // The tab moved to another page that MediaGrab has not scanned: hide the old results.
   const stale = Boolean(
-    state?.left || (tabInfo?.url && state && stripHash(tabInfo.url) !== stripHash(state.pageUrl)),
+    state?.left ||
+    (tabInfo?.url && state && pageAddress(tabInfo.url) !== pageAddress(state.pageUrl)),
   );
   const incognito = tabInfo?.incognito ?? state?.incognito ?? false;
   const restricted = pageUrl ? isRestrictedPageUrl(pageUrl) : false;

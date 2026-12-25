@@ -33,10 +33,19 @@ export function toAbsoluteUrl(value: string, base: string): string | null {
   }
 }
 
-/** The address without its fragment, which does not name another page. */
+/** The address without its fragment. */
 export function stripHash(url: string): string {
   const index = url.indexOf('#');
   return index === -1 ? url : url.slice(0, index);
+}
+
+/**
+ * The address by which a page is known. A fragment names a place on the page,
+ * unless it looks like a path: some sites that change without reloading keep
+ * their routes there ("#/lessons/2").
+ */
+export function pageAddress(url: string): string {
+  return /^[^#]*#!?\/[^#]+/.exec(url)?.[0] ?? stripHash(url);
 }
 
 const RESTRICTED_HOST_PREFIXES: ReadonlyArray<readonly [string, string]> = [
