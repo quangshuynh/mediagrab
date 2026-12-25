@@ -36,6 +36,23 @@ export function formatLabel(record: MediaRecord): string {
   return record.container?.toUpperCase() ?? 'Unknown format';
 }
 
+/** Thumbnails are at most 80 pixels wide, of which a sharp screen shows twice as many. */
+const THUMBNAIL_WIDTH = 160;
+/** A picture larger than this is not loaded only to show it at the size of a stamp. */
+const MAX_THUMBNAIL_BYTES = 10 * 1024 * 1024;
+
+/** The cover of a video, or a picture itself in the smallest size that will do. */
+export function thumbnailOf(record: MediaRecord): string | null {
+  if (record.thumbnailUrl) return record.thumbnailUrl;
+  if (record.category !== 'image' || classifyScheme(record.url) === 'blob') return null;
+  // Sizes are named by their width ("320w") or by the screens they are for ("2x").
+  const [smallest] = record.variants
+    .filter(({ width, label }) => (width == null ? label.endsWith('x') : width >= THUMBNAIL_WIDTH))
+    .sort((a, b) => Number.parseFloat(a.label) - Number.parseFloat(b.label));
+  if (smallest) return smallest.url;
+  return (record.size ?? 0) <= MAX_THUMBNAIL_BYTES ? record.url : null;
+}
+
 /** Small thumbnail: the image itself, a poster, or the category icon. */
 export function MediaThumb({
   record,
@@ -48,9 +65,7 @@ export function MediaThumb({
 }) {
   const [failed, setFailed] = useState(false);
   const meta = CATEGORY_META[record.category];
-  const source =
-    record.thumbnailUrl ??
-    (record.category === 'image' && classifyScheme(record.url) !== 'blob' ? record.url : null);
+  const source = thumbnailOf(record);
   const dimensions = size === 'sm' ? 'h-9 w-12' : 'h-14 w-20';
   if (!loadImages || !source || failed) {
     return (

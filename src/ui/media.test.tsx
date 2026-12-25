@@ -2,7 +2,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { createJob, transition } from '../core/download/state';
 import type { StreamJobInfo } from '../core/download/types';
-import { describeStart, jobPercent, JobStatus } from './media';
+import type { MediaRecord } from '../core/media/types';
+import { describeStart, jobPercent, JobStatus, thumbnailOf } from './media';
 
 const queued = createJob({
   id: 'job-1',
@@ -34,6 +35,52 @@ describe('JobStatus', () => {
 });
 
 const MB = 1024 * 1024;
+
+describe('thumbnailOf', () => {
+  const picture = (overrides: Partial<MediaRecord> = {}) =>
+    ({
+      category: 'image',
+      url: 'https://cdn.example.com/photo.jpg',
+      thumbnailUrl: null,
+      size: null,
+      variants: [],
+      ...overrides,
+    }) as unknown as MediaRecord;
+  const sizes = (...labels: string[]) =>
+    labels.map((label) => ({
+      label,
+      width: label.endsWith('w') ? Number.parseInt(label, 10) : null,
+      url: `https://cdn.example.com/photo-${label}.jpg`,
+    })) as MediaRecord['variants'];
+
+  it('shows a picture in the smallest of its sizes that will do', () => {
+    expect(thumbnailOf(picture({ variants: sizes('3840w', '1920w', '320w', '64w') }))).toBe(
+      'https://cdn.example.com/photo-320w.jpg',
+    );
+    expect(thumbnailOf(picture({ variants: sizes('3x', '1.5x', '1x') }))).toBe(
+      'https://cdn.example.com/photo-1x.jpg',
+    );
+    // None is large enough, or only their formats are known.
+    for (const variants of [sizes('64w', '32w'), sizes('AVIF', 'WEBP'), []]) {
+      expect(thumbnailOf(picture({ variants }))).toBe('https://cdn.example.com/photo.jpg');
+    }
+  });
+
+  it('does not load a very large file for it', () => {
+    expect(thumbnailOf(picture({ size: 9 * MB }))).toBe('https://cdn.example.com/photo.jpg');
+    expect(thumbnailOf(picture({ size: 95 * MB }))).toBeNull();
+    expect(thumbnailOf(picture({ size: 95 * MB, variants: sizes('3840w', '320w') }))).toBe(
+      'https://cdn.example.com/photo-320w.jpg',
+    );
+  });
+
+  it('shows the cover of a video, and nothing for one without', () => {
+    const cover = 'https://cdn.example.com/cover.jpg';
+    expect(thumbnailOf(picture({ category: 'video', thumbnailUrl: cover }))).toBe(cover);
+    expect(thumbnailOf(picture({ category: 'video' }))).toBeNull();
+    expect(thumbnailOf(picture({ url: 'blob:https://example.com/1' }))).toBeNull();
+  });
+});
 
 describe('progress of a stream', () => {
   const downloading = transition(
