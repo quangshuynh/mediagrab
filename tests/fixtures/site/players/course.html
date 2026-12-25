@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Course · Example Academy</title><link rel="stylesheet" href="/assets/site.css"></head>
+<body>
+<header><h1>Example Academy course</h1><p>A synthetic course page whose lessons are streams with signed addresses, as video services deliver them.</p></header>
+<nav id="lessons" aria-label="Lessons"></nav>
+<main><h2 id="lesson-title"></h2><div id="lesson-body"></div><aside id="aside"></aside></main>
+<script src="/assets/mini-player.js"></script>
+<script>
+  // What the page does is set in its address, and stays there when the lesson changes:
+  //   lesson=N         the lesson that is open
+  //   delivery=ORIGIN  the video service (default: the fixture "CDN")
+  //   ttl=S            how long an address is valid
+  //   restricted       the service answers only the pages of its own site
+  //   again=N          the player asks for the stream N more times, as after a pause or an error
+  //   preview          a silent clip that repeats is shown next to the lesson
+  //   early=MS         the next lesson starts to load this long before the address changes
+  //   late=MS          the player of the lesson before asks for its stream once more this long after
+  //   run=ID           marks the requests of one test in the server's log
+  const options = new URLSearchParams(location.search);
+  const number = (name, fallback) => Number(options.get(name) ?? fallback);
+  const delivery = options.get('delivery') ?? 'http://localhost:' + (Number(location.port) + 1);
+  const titles = ['Welcome', 'Your first project', 'Working with others', 'Recap'];
+  const pause = (ms) => new Promise((done) => setTimeout(done, ms));
+
+  // As a site's own server would do it: a new token, valid for a while, for each request.
+  const encode = (value) => btoa(JSON.stringify(value)).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
+  function signedAddress(asset) {
+    const claims = {
+      exp: Math.floor(Date.now() / 1000) + number('ttl', 3600),
+      page: options.has('restricted'),
+      run: options.get('run') ?? '',
+      issued: performance.now(),
+    };
+    return `${delivery}/signed/${asset}.m3u8?token=${encode({ typ: 'JWT' })}.${encode(claims)}.fixture`;
+  }
+
+  // The video element is in a shadow root, as in most player components.
+  class SignedPlayer extends HTMLElement {
+    connectedCallback() {
+      if (this.shadowRoot) return;
+      const video = document.createElement('video');
+      video.muted = true;
+      this.prepare(video);
+      this.attachShadow({ mode: 'open' }).append(video);
+      void this.play(video);
+    }
+    load(video) {
+      return MiniPlayer.playAdaptive(video, signedAddress(this.dataset.asset)).catch(() => undefined);
+    }
+  }
+  customElements.define('lesson-player', class extends SignedPlayer {
+    prepare(video) {
+      video.controls = true;
+      video.width = 320;
+      video.height = 180;
+    }
+    async play(video) {
+      await this.load(video);
+      for (let time = 0; time < number('again', 0) && this.isConnected; time++) await this.load(video);
+    }
+  });
+  customElements.define('cover-clip', class extends SignedPlayer {
+    prepare(video) {
+      video.autoplay = true;
+      video.loop = true;
+      video.playsInline = true;
+      video.width = 160;
+      video.height = 200;
+    }
+    play(video) {
+      return this.load(video);
+    }
+  });
+
+  const assetOf = (lesson) => 'fixtureLesson' + String(lesson).padStart(7, '0');
+  const lessonTitle = (lesson) => `Lesson ${lesson}: ${titles[lesson - 1]}`;
+  const lessonAddress = (lesson) => {
+    const query = new URLSearchParams(options);
+    query.set('lesson', String(lesson));
+    return '?' + query.toString();
+  };
+
+  async function open(lesson, push) {
+    const before = document.querySelector('lesson-player');
+    const player = document.createElement('lesson-player');
+    player.title = lessonTitle(lesson);
+    player.dataset.asset = assetOf(lesson);
+    document.getElementById('lesson-title').textContent = lessonTitle(lesson);
+    document.getElementById('lesson-body').replaceChildren(player);
+    if (push) {
+      await pause(number('early', 0));
+      history.pushState({}, '', lessonAddress(lesson));
+      if (options.has('late') && before) {
+        void pause(number('late', 0)).then(() => fetch(signedAddress(before.dataset.asset)).then((answer) => answer.text()));
+      }
+    }
+    document.title = `${lessonTitle(lesson)} · Example Academy`;
+  }
+
+  for (const [index, title] of titles.entries()) {
+    const link = document.createElement('a');
+    link.href = lessonAddress(index + 1);
+    link.dataset.lesson = String(index + 1);
+    link.textContent = `${index + 1}. ${title}`;
+    document.getElementById('lessons').append(link, ' ');
+  }
+  document.getElementById('lessons').addEventListener('click', (event) => {
+    const link = event.target.closest('a[data-lesson]');
+    if (!link) return;
+    event.preventDefault();
+    void open(Number(link.dataset.lesson), true);
+  });
+  window.addEventListener('popstate', () => void open(Number(new URLSearchParams(location.search).get('lesson') ?? 1), false));
+  if (options.has('preview')) {
+    const clip = document.createElement('cover-clip');
+    clip.dataset.asset = 'fixturePreview0000001';
+    document.getElementById('aside').append(clip);
+  }
+  void open(number('lesson', 1), false);
+</script>
+</body>
+</html>

@@ -343,6 +343,107 @@ for (const variant of ['stream_video', 'stream_audio']) {
 
 normalisePlaylist(join(fmp4Dir, 'master.m3u8'));
 
+// HLS: a lesson in three qualities with separate sound, and a silent portrait clip as
+// pages show next to it. Test patterns compress well, so 17 seconds of video are small.
+const quiet = [
+  '-c:v',
+  'libx264',
+  '-preset',
+  'veryslow',
+  '-pix_fmt',
+  'yuv420p',
+  '-sc_threshold',
+  '0',
+];
+const fragmented = [
+  '-f',
+  'hls',
+  '-hls_playlist_type',
+  'vod',
+  '-hls_segment_type',
+  'fmp4',
+  '-hls_fmp4_init_filename',
+  'init.mp4',
+];
+const courseDir = join(media, 'hls', 'course');
+mkdirSync(courseDir, { recursive: true });
+ffmpeg(
+  [
+    '-f',
+    'lavfi',
+    '-i',
+    'testsrc=size=640x360:rate=12:duration=12',
+    '-f',
+    'lavfi',
+    '-i',
+    TONE(330, 12),
+    '-filter_complex',
+    '[0:v]split=3[a][b][high];[a]scale=240:136[low];[b]scale=480:270[medium]',
+    '-map',
+    '[low]',
+    '-map',
+    '[medium]',
+    '-map',
+    '[high]',
+    '-map',
+    '1:a',
+    ...quiet,
+    '-crf',
+    '34',
+    '-g',
+    '36',
+    '-keyint_min',
+    '36',
+    '-c:a',
+    'aac',
+    '-b:a',
+    '32k',
+    '-ac',
+    '1',
+    ...fragmented,
+    '-hls_time',
+    '3',
+    '-hls_segment_filename',
+    '%v/seg%03d.m4s',
+    '-master_pl_name',
+    'master.m3u8',
+    '-var_stream_map',
+    'v:0,agroup:aud,name:low v:1,agroup:aud,name:medium v:2,agroup:aud,name:high a:0,agroup:aud,name:audio,language:en,default:yes',
+    '%v/index.m3u8',
+  ],
+  courseDir,
+);
+normalisePlaylist(join(courseDir, 'master.m3u8'));
+const previewDir = join(media, 'hls', 'preview');
+mkdirSync(previewDir, { recursive: true });
+ffmpeg(
+  [
+    '-f',
+    'lavfi',
+    '-i',
+    'testsrc=size=720x900:rate=12:duration=5',
+    ...quiet,
+    '-crf',
+    '36',
+    '-g',
+    '60',
+    '-keyint_min',
+    '60',
+    '-an',
+    ...fragmented,
+    '-hls_time',
+    '5',
+    '-hls_segment_filename',
+    '%v/seg%03d.m4s',
+    '-master_pl_name',
+    'master.m3u8',
+    '-var_stream_map',
+    'v:0,name:only',
+    '%v/index.m3u8',
+  ],
+  previewDir,
+);
+
 // DASH: separate video and audio adaptation sets ---------------------------------
 const dashDir = join(media, 'dash');
 mkdirSync(dashDir, { recursive: true });

@@ -64,5 +64,44 @@
     if (source.readyState === 'open') source.endOfStream();
   }
 
-  window.MiniPlayer = { playHls };
+  /** Appends one segment after the other, each in the next higher quality while there is one. */
+  async function climb(buffer, qualities) {
+    let playlist = null;
+    for (let step = 0; !playlist || step < playlist.segments.length; step++) {
+      if (qualities[step]) {
+        playlist = mediaPlaylist(await text(qualities[step].url), qualities[step].url);
+        await append(buffer, await bytes(playlist.init));
+      }
+      await append(buffer, await bytes(playlist.segments[step]));
+    }
+  }
+
+  /**
+   * Plays an HLS fMP4 master playlist as adaptive players do: they begin with
+   * the lowest quality and go up, and so request the playlist of each quality.
+   */
+  async function playAdaptive(video, masterUrl) {
+    const master = await text(masterUrl);
+    const lines = master.split(/\r?\n/);
+    const qualities = lines.flatMap((line, index) => {
+      const codec = /^#EXT-X-STREAM-INF:.*CODECS="([^",]+)/.exec(line);
+      return codec ? [{ codec: codec[1], url: resolveUrl(lines[index + 1], masterUrl) }] : [];
+    });
+    const audio = /#EXT-X-MEDIA:TYPE=AUDIO.*URI="([^"]+)"/.exec(master);
+    const source = new MediaSource();
+    video.src = URL.createObjectURL(source);
+    await new Promise((resolve) => source.addEventListener('sourceopen', resolve, { once: true }));
+    // Both buffers exist before either gets data: later the source takes no more of them.
+    const highest = qualities[qualities.length - 1];
+    const picture = source.addSourceBuffer(`video/mp4; codecs="${highest.codec}"`);
+    const jobs = [climb(picture, qualities)];
+    if (audio) {
+      const sound = source.addSourceBuffer('audio/mp4; codecs="mp4a.40.2"');
+      jobs.push(climb(sound, [{ url: resolveUrl(audio[1], masterUrl) }]));
+    }
+    await Promise.all(jobs);
+    if (source.readyState === 'open') source.endOfStream();
+  }
+
+  window.MiniPlayer = { playHls, playAdaptive };
 })();
