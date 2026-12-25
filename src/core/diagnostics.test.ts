@@ -188,7 +188,13 @@ describe('playerStatus', () => {
         { url: 'blob:https://school.test/1', playback },
       );
     const [lesson, interview] = [playing('m1-1'), playing('m2-1')];
-    const link: PlayerLink = { players: [lesson.id], by: 'page', content: 'm1-1', named: false };
+    const link: PlayerLink = {
+      players: [lesson.id],
+      by: 'page',
+      content: 'm1-1',
+      named: false,
+      ad: false,
+    };
     const found = { ...stream(), shownBy: link };
     const context = { records: [lesson, interview, found], ...readable([]) };
     expect(playerStatus(lesson, context)).toBe('stream');
@@ -488,7 +494,7 @@ describe('diagnosticsReport', () => {
         {
           ...lesson,
           url: signed(-5),
-          shownBy: { players: [], by: 'page', content: 'SECRET-CONTENT', named: true },
+          shownBy: { players: [], by: 'page', content: 'SECRET-CONTENT', named: true, ad: false },
         },
         { ...stream(), url: signed(60), partOf: { stream: lesson.id } },
         record({ preview: true, duration: 5 }),

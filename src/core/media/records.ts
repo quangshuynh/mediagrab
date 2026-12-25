@@ -122,7 +122,7 @@ export function mergeRecord(
       ? (incoming.title ?? existing.title)
       : (existing.title ?? incoming.title),
     variants: mergeVariants(existing.variants, incoming.variants),
-    likelyAd: existing.likelyAd || incoming.likelyAd,
+    likelyAd: mergeAdMark(existing, incoming),
     thumbnailOf: existing.thumbnailOf ?? incoming.thumbnailOf,
     subtitle: existing.subtitle ?? incoming.subtitle,
     live: incoming.live ?? existing.live,
@@ -140,6 +140,15 @@ export function mergeRecord(
     inherited: existing.inherited === true && incoming.inherited !== false,
     hidden: existing.hidden && !goesOn,
   };
+}
+
+/**
+ * Players put a mark around their element while an advertisement plays, and take
+ * it away afterwards: the latest look at an element counts.
+ */
+function mergeAdMark(existing: MediaRecord, incoming: ClassifiedMedia): boolean {
+  if (incoming.method === 'dom' && incoming.elementKey) return incoming.likelyAd;
+  return existing.likelyAd || incoming.likelyAd;
 }
 
 function earlierOf(a: number | null | undefined, b: number | null): number | null {

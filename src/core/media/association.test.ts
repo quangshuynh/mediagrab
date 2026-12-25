@@ -230,6 +230,24 @@ describe('associate', () => {
     ]);
   });
 
+  it('takes a stream for an advertisement only while its player is one', () => {
+    const ads = (records: MediaRecord[]) =>
+      records.filter((record) => record.stream).map((record) => record.likelyAd);
+    // An advertisement plays before the lesson, in the same frame around the player.
+    const covered = player('m1', 'Lesson 1', { likelyAd: true });
+    const during = after([covered, { ...found(LESSON), playback: 'm1-1' }]);
+    expect(ads(during)).toEqual([true]);
+    const free = { ...covered, likelyAd: false };
+    expect(ads(after([free, during[1]!]))).toEqual([false]);
+    // The advertisement itself stays one when the player has gone on, or left.
+    const next = { ...free, playback: 'm1-2' };
+    expect(ads(after([next, during[1]!]))).toEqual([true]);
+    expect(ads(after([during[1]!]))).toEqual([true]);
+    // So does a stream that comes from an advertising service.
+    const served = { ...found('https://ad.doubleclick.net/a.m3u8'), playback: 'm1-1' };
+    expect(ads(after([free, after([covered, served])[1]!]))).toEqual([true]);
+  });
+
   it('believes the element that plays a stream by its address', () => {
     const clip = { ...found(CLIP), domSources: ['video' as const], preview: true };
     expect(after([clip])[0]?.preview).toBe(true);
@@ -306,7 +324,7 @@ describe('findParts', () => {
     const known: MediaRecord = {
       ...clip,
       playback: null,
-      shownBy: { players: ['p'], by: 'length', content: 'm2-1', named: false },
+      shownBy: { players: ['p'], by: 'length', content: 'm2-1', named: false, ad: false },
     };
     expect(parts([lesson, known, later])).toEqual({ [later.url]: LESSON });
   });

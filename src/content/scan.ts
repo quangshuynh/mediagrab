@@ -205,6 +205,7 @@ function isMediaLink(url: string, type: string | null): boolean {
   return info != null && info.category !== 'segment' && !info.needsMimeConfirmation;
 }
 
+/** Remembers its answers. Use a new one for each look at a page: what surrounds an element changes. */
 export class AdContainerCache {
   private readonly cache = new WeakMap<Element, boolean>();
 

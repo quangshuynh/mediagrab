@@ -191,6 +191,8 @@ export interface PlayerLink {
   content: string | null;
   /** The stream took its title from the player. */
   named: boolean;
+  /** It counts as an advertisement only because its player does. */
+  ad: boolean;
 }
 
 /** A playlist that is probably a quality or track of another stream. */

@@ -371,6 +371,31 @@ describe('players and their streams', () => {
     expect(stream).toMatchObject({ element: player?.element, play: 1, inherited: false });
   });
 
+  it('no longer takes a player for an advertisement once that is over', async () => {
+    const mark = () => reported().at(-1)?.ad;
+    startDetector();
+    await settle();
+    const around = document.createElement('div');
+    around.className = 'player ad-playing';
+    document.body.append(around);
+    const video = addPlayer('1', 'Lesson 1');
+    around.append(video);
+    await settle();
+    expect(mark()).toBe(true);
+    sent = [];
+    around.className = 'player';
+    // It says that it goes on loading.
+    video.dispatchEvent(new Event('progress'));
+    await settle();
+    expect(mark()).toBe(false);
+    // In a scan too, everything is looked at anew.
+    sent = [];
+    around.className = 'player ad-playing';
+    startDetector();
+    await settle();
+    expect(mark()).toBe(true);
+  });
+
   it('rules out a player that has all of its video as the one that asked', async () => {
     const buffered = (...ranges: Array<[number, number]>) => ({
       length: ranges.length,

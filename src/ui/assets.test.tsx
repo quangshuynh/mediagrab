@@ -52,7 +52,14 @@ const stream = (shownBy: Partial<PlayerLink> | null = null) =>
     capability: 'stream',
     title: 'Lesson 1',
     stream: { protocol: 'hls', state: 'pending', error: null, analysis: null, observedSegments: 0 },
-    shownBy: shownBy && { players: ['p1'], by: 'page', content: 'm1-1', named: true, ...shownBy },
+    shownBy: shownBy && {
+      players: ['p1'],
+      by: 'page',
+      content: 'm1-1',
+      named: true,
+      ad: false,
+      ...shownBy,
+    },
   });
 const asset = (primary: MediaRecord, more: Partial<Asset> = {}): Asset => ({
   ...assetOf(primary),

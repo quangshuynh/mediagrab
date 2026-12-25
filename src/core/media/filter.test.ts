@@ -87,7 +87,7 @@ function lesson(overrides: Partial<MediaRecord> = {}) {
     capability: 'stream',
     title: 'Lesson 1',
     stream: streamInfo(),
-    shownBy: { players: [player.id], by: 'page', content: 'm1-1', named: true },
+    shownBy: { players: [player.id], by: 'page', content: 'm1-1', named: true, ad: false },
     ...overrides,
   });
   const subtitles = record({ category: 'subtitle', filename: 'deutsch.vtt', playback: 'm1-1' });
@@ -404,7 +404,7 @@ describe('sortRecords', () => {
         stream: streamInfo(),
         shownBy,
       });
-    const link = { content: 'm2-1', named: false };
+    const link = { content: 'm2-1', named: false, ad: false };
     const player = record({ capability: 'none', playback: 'm2-1', unsupported: null });
     const now = stream(25, { ...link, players: [player.id], by: 'page' });
     const either = stream(20, {
@@ -412,6 +412,7 @@ describe('sortRecords', () => {
       by: null,
       content: null,
       named: false,
+      ad: false,
     });
     const before = stream(900, { ...link, players: [player.id], by: 'page', content: 'm2-0' });
     const unknown = stream(600);

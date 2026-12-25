@@ -187,6 +187,22 @@ describe('mergeRecord', () => {
     expect(merged.likelyAd).toBe(true);
   });
 
+  it('goes by what surrounds the element now that plays it', () => {
+    const shown = (adHint: boolean) =>
+      classify('https://cdn.test/a.mp4', { domSource: 'video', elementKey: 'm1', adHint });
+    const whileAdPlays = mergeRecord(base(), shown(true), 2000);
+    expect(whileAdPlays.likelyAd).toBe(true);
+    // The request for the file says nothing about it.
+    const requested = classify('https://cdn.test/a.mp4', { method: 'network' });
+    expect(mergeRecord(whileAdPlays, requested, 3000).likelyAd).toBe(true);
+    expect(mergeRecord(whileAdPlays, shown(false), 3000).likelyAd).toBe(false);
+    // An address that belongs to an advertising service does not change.
+    const served = () =>
+      classify('https://ad.doubleclick.net/a.mp4', { domSource: 'video', elementKey: 'm1' });
+    const ad = createRecord(served(), { ...page, now: 1 });
+    expect(mergeRecord(ad, served(), 2).likelyAd).toBe(true);
+  });
+
   it('unions quality variants by URL', () => {
     const first = createRecord(
       classify('https://cdn.test/p-480.jpg', {

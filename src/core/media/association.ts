@@ -65,8 +65,8 @@ export function linkPlayers(records: readonly MediaRecord[]): Map<string, Player
   const links = new Map<string, PlayerLink>();
   const taken = new Set<string>();
   const link = (stream: MediaRecord, player: MediaRecord, by: PlayerLink['by']) => {
-    const named = stream.shownBy?.named ?? false;
-    links.set(stream.id, { players: [player.id], by, content: contentOf(player), named });
+    const { named = false, ad = false } = stream.shownBy ?? {};
+    links.set(stream.id, { players: [player.id], by, content: contentOf(player), named, ad });
     taken.add(player.id);
   };
 
@@ -144,7 +144,8 @@ export function linkPlayers(records: readonly MediaRecord[]): Map<string, Player
   for (const stream of open) {
     const candidates = possible(stream).map((player) => player.id);
     if (candidates.length > 0) {
-      links.set(stream.id, { players: candidates, by: null, content: null, named: false });
+      const link = { players: candidates, by: null, content: null, named: false, ad: false };
+      links.set(stream.id, link);
     }
   }
   const claimed = new Set(open.flatMap((stream) => links.get(stream.id)?.players ?? []));
@@ -294,14 +295,16 @@ function withPlayer(
   const borrowed = stream.shownBy?.named === true;
   const own = borrowed ? null : stream.title;
   const lent = player?.player?.titleFromPage ? player.title : null;
+  const isAd = stream.likelyAd && stream.shownBy?.ad !== true;
+  const inAd = !isAd && link?.by !== 'only' && player?.likelyAd === true;
   // Browsers that play streams themselves report the element with the address of the stream.
   const itself = stream.domSources.some((source) => LOADED_SOURCES.has(source));
-  const shownBy = link && { ...link, named: own == null && lent != null };
+  const shownBy = link && { ...link, named: own == null && lent != null, ad: inAd };
   const next: MediaRecord = {
     ...stream,
     title: own ?? lent,
     preview: player ? isPreviewClip(player) : itself && stream.preview === true,
-    likelyAd: stream.likelyAd || (link?.by !== 'only' && player?.likelyAd === true),
+    likelyAd: isAd || inAd,
     shownBy,
   };
   const same =

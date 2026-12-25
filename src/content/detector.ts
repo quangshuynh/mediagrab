@@ -147,7 +147,8 @@ function shown(): Promise<void> {
 class Detector implements DetectorHandle {
   private readonly isTop = window === window.top;
   private readonly sent = new Map<string, string>();
-  private readonly ads = new AdContainerCache();
+  /** Players that an advertisement seemed to surround when they were looked at last. */
+  private readonly inAds = new WeakSet<Element>();
   private queue: RawItem[] = [];
   /** What was reported and has left the page since. */
   private gone: RawItem[] = [];
@@ -478,7 +479,11 @@ class Detector implements DetectorHandle {
    * before the current route began. `loadedAt` is when the element told that it
    * loads something.
    */
-  private scan(element: Element, loadedAt: number | null = null): RawItem[] {
+  private scan(
+    element: Element,
+    loadedAt: number | null = null,
+    ads = new AdContainerCache(),
+  ): RawItem[] {
     const base = this.base();
     let since = this.changedAt.get(element) ?? null;
     let content: Content | null = null;
@@ -490,7 +495,11 @@ class Detector implements DetectorHandle {
       since = content.startedAt;
       this.playback.noteLoaded(key, isLoaded(element), performance.now());
     }
-    const items = scanElement(element, base, this.ads, content);
+    const items = scanElement(element, base, ads, content);
+    if (content) {
+      if (items.some(({ ad }) => ad)) this.inAds.add(element);
+      else this.inAds.delete(element);
+    }
     const inherited = this.isTop && (since ?? this.startedAtRoute) < this.routeStartedAt;
     for (const found of items) {
       found.inherited = inherited;
@@ -553,9 +562,10 @@ class Detector implements DetectorHandle {
       const sliceStart = performance.now();
       const sliceFrom = index;
       const items: RawItem[] = [];
+      const ads = new AdContainerCache();
       while (index < elements.length && performance.now() - sliceStart < SLICE_BUDGET_MS) {
         const element = elements[index++];
-        if (element?.isConnected) items.push(...this.scan(element));
+        if (element?.isConnected) items.push(...this.scan(element, null, ads));
       }
       busy += performance.now() - sliceStart;
       this.noteFrames(elements.slice(sliceFrom, index));
@@ -704,6 +714,8 @@ class Detector implements DetectorHandle {
     else if (event.type === 'progress') {
       if (!isMediaElement(target)) return;
       this.playback.noteLoaded(elementKeyOf(target), isLoaded(target), event.timeStamp);
+      // The advertisement before a video ends without a word: only what is around it changes.
+      if (this.inAds.has(target)) this.enqueue(this.scan(target));
     } else if (isMediaElement(target) || target.localName === 'img') {
       this.enqueue(this.scan(target, event.timeStamp));
     }
