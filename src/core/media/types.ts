@@ -29,6 +29,8 @@ export const DOM_SOURCES = [
   'iframe',
 ] as const;
 export type DomSource = (typeof DOM_SOURCES)[number];
+/** Elements that play what they were found with. */
+export const PLAYED_SOURCES: ReadonlySet<DomSource> = new Set(['video', 'audio', 'source']);
 
 export type StreamProtocol = 'hls' | 'dash';
 
@@ -171,6 +173,27 @@ export interface PlayerDetails {
   titleFromPage: boolean;
 }
 
+/** The player that shows a stream, as far as the page lets MediaGrab tell. */
+export interface PlayerLink {
+  /** Ids of player records: the one that shows the stream, or all that may. */
+  players: string[];
+  /**
+   * How MediaGrab knows: the page ties the two together, they are equally long,
+   * or there is no other player and no other stream. Null while it does not know.
+   */
+  by: 'page' | 'length' | 'only' | null;
+  /** What the player showed then. With something else it has gone on to the next video. */
+  content: string | null;
+  /** The stream took its title from the player. */
+  named: boolean;
+}
+
+/** A playlist that is probably a quality or track of another stream. */
+export interface StreamPart {
+  /** Id of that stream; null when it may belong to several. */
+  stream: string | null;
+}
+
 /** Page-level metadata that a page exposes explicitly (never inferred). */
 export interface PageMeta {
   siteName: string | null;
@@ -230,4 +253,19 @@ export interface MediaRecord {
   player: PlayerDetails | null;
   /** Only scripts of the page asked for this file, as a streaming player does for its pieces. */
   scripted?: boolean;
+  /** The document that showed or requested it, when known. */
+  documentId?: string | null;
+  /**
+   * What a media element of the page plays: the player, its stream or files and
+   * its subtitles share this until the element goes on to something else.
+   */
+  playback?: string | null;
+  /** It plays without sound and controls, over and over or on a link, as previews do. */
+  preview?: boolean;
+  /** Streams: the player that shows it, or the players that may. */
+  shownBy?: PlayerLink | null;
+  /** Streams: this is probably not a video of its own. */
+  partOf?: StreamPart | null;
+  /** It was on the page before the route changed, and may be about to leave it. */
+  inherited?: boolean;
 }

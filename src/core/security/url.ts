@@ -155,6 +155,20 @@ export function siteDomain(url: string): string | null {
   return parsed.hostname.toLowerCase().replace(/^www\./, '');
 }
 
+/**
+ * The part of a host name that one owner usually has: its last two labels, or
+ * three under endings such as "co.uk". It says that two servers may belong
+ * together, and is never a reason to give or ask for access.
+ */
+export function ownerDomain(url: string): string | null {
+  const host = siteDomain(url);
+  if (!host || /^[\d.]+$|:/.test(host)) return host;
+  const labels = host.split('.');
+  const [second = '', top = ''] = labels.slice(-2);
+  const shared = top.length === 2 && second.length <= 3 && labels.length > 2;
+  return labels.slice(shared ? -3 : -2).join('.');
+}
+
 /** Match pattern used to request optional host access for a single site. */
 export function hostPermissionPattern(url: string): string | null {
   const parsed = tryParse(url.trim());

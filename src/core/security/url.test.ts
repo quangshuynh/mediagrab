@@ -3,6 +3,7 @@ import {
   classifyScheme,
   hostPermissionPattern,
   isRestrictedPageUrl,
+  ownerDomain,
   redactUrl,
   safeExternalUrl,
   siteDomain,
@@ -219,5 +220,28 @@ describe('hostPermissionPattern', () => {
 
   it('returns null for non-web URLs', () => {
     expect(hostPermissionPattern('chrome://settings')).toBeNull();
+  });
+});
+
+describe('ownerDomain', () => {
+  it('names the part of a host that one owner usually has', () => {
+    const owners = [
+      'https://stream.video.example.com/a',
+      'https://www.example.com/',
+      'https://cdn.example.co.uk/a',
+      'https://example.io/',
+      'http://127.0.0.1:4173/a',
+      'http://localhost:4174/a',
+      'blob:https://example.com/1',
+    ].map(ownerDomain);
+    expect(owners).toEqual([
+      'example.com',
+      'example.com',
+      'example.co.uk',
+      'example.io',
+      '127.0.0.1',
+      'localhost',
+      null,
+    ]);
   });
 });

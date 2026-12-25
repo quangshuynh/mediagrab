@@ -1,4 +1,4 @@
-import { isSensitiveParam } from '../security/url';
+import { isSensitiveParam, ownerDomain } from '../security/url';
 import { hashString } from '../util/text';
 import { expiryOf } from './expiry';
 
@@ -113,6 +113,30 @@ export function playlistKey(url: string): string {
     ([name, value]) => !DELIVERY_PARAM.test(name) && !isSensitiveParam(name, value),
   );
   return `${pathname}?${new URLSearchParams(params).toString()}`;
+}
+
+/** The identifiers in a text, such as an attribute that names the video of a player. */
+export function identifiersIn(text: string): string[] {
+  return text.match(new RegExp(IDENTIFIER, 'gi')) ?? [];
+}
+
+/** What names the video in the path of a playlist: its last identifier. */
+export function playlistIdentifier(url: string): string | null {
+  return identifiersIn(playlistPath(url) ?? '').at(-1) ?? null;
+}
+
+/**
+ * The kind of address a service gives its playlists: its site and the path with
+ * a star for each identifier. Null when nothing in the path tells videos apart.
+ */
+export function playlistShape(url: string): string | null {
+  const folders = playlistPath(url)?.split('/').slice(1);
+  if (!folders) return null;
+  const pattern = folders.map((folder, index) => {
+    if (!IDENTIFIER.test(folder)) return folder;
+    return index === folders.length - 1 ? `*${/\.\w+$/.exec(folder)?.[0] ?? ''}` : '*';
+  });
+  return [ownerDomain(url), ...pattern].join('/');
 }
 
 /**
