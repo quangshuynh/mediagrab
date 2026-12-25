@@ -827,6 +827,81 @@ describe('DetectionService pages whose route changes', () => {
     ]);
   });
 
+  it('tells a frame that has stayed, and then goes by what it says of that', () => {
+    const { store, detection } = setupChanging(['school.test', 'video.test']);
+    const top = topSender({ documentId: 'doc-top' });
+    detection.handleHello(topHello(), top);
+    expect(detection.handleHello(frameHello(), frameSender())).toEqual({ active: true });
+    detection.handleReport(reportOf(frameHello(), clip), frameSender());
+    const next = topHello({ pageUrl: 'https://school.test/lesson-2', navigation: true });
+    expect(detection.handleHello(next, top)).toEqual({ active: true });
+
+    // The popup makes all detectors introduce themselves again.
+    const again = { active: true, routeStartedAt: 1000 };
+    expect(detection.handleHello(frameHello({ manual: true }), frameSender())).toEqual(again);
+    const loaded = (url: string, inherited: boolean) => ({
+      ...reportOf(frameHello(), url),
+      items: [item(url, 'video', { inherited })],
+    });
+    detection.handleReport(loaded(clip, true), frameSender());
+    // It began a moment before the address changed, and no page has shown it.
+    const second = 'https://cdn.test/lesson-2.mp4';
+    detection.handleReport(loaded(second, true), frameSender());
+    const third = 'https://cdn.test/lesson-3.mp4';
+    detection.handleReport(loaded(third, false), frameSender());
+    expect(store.records(tabId).map(({ url, inherited }) => [url, inherited])).toEqual([
+      [clip, true],
+      [second, false],
+      [third, false],
+    ]);
+    // It goes on to something else: the first one was only left over from the page before.
+    const gone = [item(clip, 'resource'), item(second, 'resource')];
+    detection.handleReport({ ...reportOf(frameHello(), third), gone }, frameSender());
+    expect(store.records(tabId).map(({ url }) => url)).toEqual([second, third]);
+    // A frame that comes now has nothing to do with the page before.
+    const other = frameSender({ documentId: 'doc-other' });
+    expect(detection.handleHello(frameHello(), other)).toEqual({ active: true });
+  });
+
+  it('forgets a player that has left since it began to play', () => {
+    const { store, detection } = setupChanging(['school.test']);
+    const top = topSender({ documentId: 'doc-top' });
+    detection.handleHello(topHello(), top);
+    // At first it has no address of its own.
+    const [empty, playing] = ['https://school.test/lesson-1', 'blob:https://school.test/1'].map(
+      (url) =>
+        item(url, 'video', {
+          element: 'm1',
+          player: { started: null, encrypted: false, mediaSource: true, audio: false },
+        }),
+    );
+    if (!empty || !playing) throw new Error('No players');
+    const report = reportOf(topHello(), clip);
+    detection.handleReport({ ...report, items: [empty, playing] }, top);
+    expect(store.records(tabId)).toHaveLength(1);
+    detection.handleReport({ ...report, items: [empty, playing], gone: [playing] }, top);
+    expect(store.records(tabId)).toEqual([]);
+  });
+
+  it('does not take a new address of the same file for the end of it', () => {
+    const { store, detection } = setupChanging(['school.test', 'video.test']);
+    const top = topSender({ documentId: 'doc-top' });
+    const signed = (time: number) => `https://cdn.test/episode.mp4?expires=${time}`;
+    detection.handleHello(topHello(), top);
+    detection.handleHello(frameHello(), frameSender());
+    detection.handleReport(reportOf(frameHello(), signed(1)), frameSender());
+    // The player goes on while the user looks at the next page, and renews its address.
+    const next = topHello({ pageUrl: 'https://school.test/lesson-2', navigation: true });
+    detection.handleHello(next, top);
+    const report = reportOf(frameHello(), signed(2));
+    const gone = [item(signed(1), 'video')];
+    detection.handleReport({ ...report, gone }, frameSender());
+    expect(store.records(tabId).map(({ url }) => url)).toEqual([signed(2)]);
+    // Then it is closed.
+    detection.handleReport({ ...report, items: [], gone: report.items }, frameSender());
+    expect(store.records(tabId)).toEqual([]);
+  });
+
   it('keeps what each lesson played when one frame has served them all and then leaves', () => {
     const { store, detection } = setupChanging(['school.test', 'video.test']);
     const top = topSender({ documentId: 'doc-top' });

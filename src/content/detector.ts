@@ -1,5 +1,5 @@
 import type { DetectorMessageInput, RawItem } from '../core/messages';
-import { isStopDetectorMessage } from '../core/detector-protocol';
+import { isStopDetectorMessage, type DetectorAnswer } from '../core/detector-protocol';
 import { MAX_REPORT_ITEMS } from '../core/limits';
 import { playlistKey } from '../core/media/canonical';
 import { classifyScheme, pageAddress } from '../core/security/url';
@@ -43,6 +43,8 @@ const MAX_MINOR_ITEMS_PER_PAGE = 3000;
 const MAX_PENDING_ELEMENTS = 5000;
 const SLICE_BUDGET_MS = 8;
 const MANUAL_SCAN_WINDOW_MS = 10_000;
+/** So much two clocks may differ that tell the same moment. */
+const CLOCK_TOLERANCE_MS = 10;
 /** A click that leads to another page may load its media this long before the address changes. */
 const MAX_LEAD_MS = 10_000;
 /** A length that keeps changing is read again after 1, 2, 4… seconds, at last every few minutes. */
@@ -167,7 +169,11 @@ class Detector implements DetectorHandle {
   private readonly mediaElements = new Map<string, Element>();
   /** When elements came to the page or changed. The others were there from the start. */
   private readonly changedAt = new WeakMap<Element, number>();
-  /** What was found on this route in elements from before it, which may still leave with it. */
+  /**
+   * What was found on this route in elements from before it, which may still
+   * leave with it. The page around a frame can go on without the frame knowing,
+   * so that anything it plays may be left over.
+   */
   private readonly inherited = new Map<Element, RawItem[]>();
   private readonly inheritedPlaylists = new Map<string, RawItem>();
   /** What the head of the page names, each with the address that was shown when it came there. */
@@ -200,6 +206,8 @@ class Detector implements DetectorHandle {
   private scannedElements = 0;
   /** Started for a scan the user asked for (popup), rather than by site access. */
   private manual = isManualScanRecent();
+  /** In a frame that waits to hear about the page around it. */
+  private asking = false;
   private readonly startedLate = document.readyState === 'complete';
   private resourceBufferFull = false;
   private readonly getShadowRoot = contentShadowRootGetter();
@@ -240,18 +248,48 @@ class Detector implements DetectorHandle {
 
   rescan(): void {
     if (this.stopped) return;
-    if (isManualScanRecent()) {
-      // A manual scan of a page that was already being watched: report everything again.
-      this.manual = true;
-      this.sent.clear();
-      const url = pageAddress(location.href);
-      const navigated = url !== this.currentUrl;
-      if (navigated) this.enterRoute(url);
-      void this.hello(this.isTop && navigated);
-      // Players rarely request a stream twice.
-      this.noteResources(performance.getEntriesByType('resource'));
+    if (!isManualScanRecent()) {
+      this.fullScan();
+      return;
     }
+    // A manual scan of a page that was already being watched: report everything again.
+    this.manual = true;
+    const url = pageAddress(location.href);
+    const navigated = url !== this.currentUrl;
+    if (navigated) this.enterRoute(url);
+    const answer = this.hello(this.isTop && navigated);
+    if (this.isTop) {
+      this.reportAgain();
+      return;
+    }
+    // The answer tells what of all this belongs to the page around the frame.
+    this.asking = true;
+    void answer.then((page) => {
+      this.asking = false;
+      if (page?.routeStartedAt != null) this.followPage(page.routeStartedAt);
+      this.reportAgain();
+    });
+  }
+
+  private reportAgain(): void {
+    if (this.stopped) return;
+    this.sent.clear();
+    // Players rarely request a stream twice.
+    this.noteResources(performance.getEntriesByType('resource'));
     this.fullScan();
+  }
+
+  /**
+   * The page around this frame changed its route then. What began before may
+   * only go on, or be over, and so may anything that waits to be reported.
+   */
+  private followPage(routeStartedAt: number): void {
+    const startedAt = routeStartedAt - Date.now() + performance.now();
+    // Told of the same route again, it may seem to have begun a little later.
+    if (startedAt <= this.routeStartedAt + CLOCK_TOLERANCE_MS) return;
+    this.previousRouteStartedAt = this.routeStartedAt;
+    this.routeStartedAt = startedAt;
+    this.queue = [];
   }
 
   stop(): void {
@@ -283,11 +321,12 @@ class Detector implements DetectorHandle {
     return document.baseURI || location.href;
   }
 
-  private async send(message: DetectorMessageInput): Promise<{ active?: boolean } | undefined> {
+  private async send(message: DetectorMessageInput): Promise<Partial<DetectorAnswer> | undefined> {
     try {
-      return await ext.runtime.sendMessage<DetectorMessageInput, { active?: boolean } | undefined>(
-        message,
-      );
+      return await ext.runtime.sendMessage<
+        DetectorMessageInput,
+        Partial<DetectorAnswer> | undefined
+      >(message);
     } catch {
       // The extension was reloaded or removed: this context can no longer talk to it.
       this.stop();
@@ -373,7 +412,7 @@ class Detector implements DetectorHandle {
   }
 
   private flush(): void {
-    if (this.stopped) return;
+    if (this.stopped || this.asking) return;
     this.checkGone(performance.now());
     const requests = this.requests.splice(0).filter(({ at }) => at >= this.routeStartedAt);
     // Remembered apart: the element that shows a file says more about it than its request.
@@ -419,11 +458,11 @@ class Detector implements DetectorHandle {
         notFor: content
           ? []
           : finished.slice(0, MAX_RULED_OUT).map(({ element, play }) => ({ element, play })),
-        inherited: earlier && this.isTop,
+        inherited: earlier,
         at: epochOf(times.find((at) => at >= this.routeStartedAt) ?? times[0] ?? 0),
       });
       here.add(key);
-      if (found.inherited) this.inheritedPlaylists.set(key, found);
+      if (found.inherited || !this.isTop) this.inheritedPlaylists.set(key, found);
       else this.inheritedPlaylists.delete(key);
       this.add([found], () => key);
     }
@@ -506,7 +545,7 @@ class Detector implements DetectorHandle {
     for (const { tag, found } of scanOpenGraph(document, this.base())) {
       const key = reportKey(found);
       const since = this.changedAt.get(tag) ?? null;
-      found.inherited = this.isTop && (since ?? this.startedAtRoute) < this.routeStartedAt;
+      found.inherited = (since ?? this.startedAtRoute) < this.routeStartedAt;
       const earlier = found.inherited ? before.get(key)?.page : undefined;
       const first = since == null && isOfFirst ? pageAddress(loaded) : undefined;
       const page = earlier ?? first ?? this.currentUrl;
@@ -547,13 +586,15 @@ class Detector implements DetectorHandle {
       if (items.some(({ ad }) => ad)) this.inAds.add(element);
       else this.inAds.delete(element);
     }
-    const inherited = this.isTop && (since ?? this.startedAtRoute) < this.routeStartedAt;
+    const inherited = (since ?? this.startedAtRoute) < this.routeStartedAt;
     for (const found of items) {
       found.inherited = inherited;
       if (found.element) found.play = this.playback.contentOf(found.element)?.play ?? null;
     }
     const before = this.inherited.get(element);
-    if (inherited && items.length > 0) this.inherited.set(element, items);
+    const files = content && !this.isTop ? items.filter(({ player }) => !player) : [];
+    const mayGo = inherited ? items : files;
+    if (mayGo.length > 0) this.inherited.set(element, mayGo);
     else this.inherited.delete(element);
     if (before) {
       const now = new Set(items.map(reportKey));
@@ -569,7 +610,8 @@ class Detector implements DetectorHandle {
       this.mediaElements.delete(key);
       this.playback.noteGone(key, at);
       const player = this.players.get(`player:${key}`);
-      if (player && !this.inherited.has(element)) this.leave([player]);
+      const follows = this.inherited.get(element)?.some((found) => found.player);
+      if (player && !follows) this.leave([player]);
       // A playlist may have gone with it.
       this.scheduleFlush();
     }
@@ -900,7 +942,7 @@ class Detector implements DetectorHandle {
     this.inheritedPlaylists.clear();
   }
 
-  private continueAfterNavigation(response: { active?: boolean } | undefined): void {
+  private continueAfterNavigation(response: Partial<DetectorAnswer> | undefined): void {
     if (this.stopped) return;
     if (!response?.active) {
       // The new address is excluded or no longer allowed.

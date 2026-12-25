@@ -205,6 +205,41 @@ test.describe('lessons that a video service plays in a frame', () => {
       expect(lessonsIn((await mg.tabState(tabId)).records)).toEqual([number]);
     }
   });
+
+  test('are earlier ones once the frame has gone on to the next', async ({ mg }) => {
+    const page = await mg.openPage(`/players/course.html?framed=stays&run=one-frame`);
+    const tabId = await mg.tabId(page);
+    await settled(mg, tabId);
+    for (const number of [2, 3]) {
+      await page.click(`[data-lesson="${number}"]`);
+      await mg.waitForRecords(tabId, (items) => lessonsIn(items).includes(number));
+      await settled(mg, tabId);
+    }
+    // The popup looks at the page anew, and the frame still knows of all that it has loaded.
+    const popup = await mg.popupFor(page);
+    const entries = popup.getByRole('list', { name: 'Detected media' }).locator(':scope > li');
+    await popup.waitForTimeout(2000);
+    expect(lessonsIn((await mg.tabState(tabId)).records)).toEqual([3]);
+    await popup.getByRole('combobox', { name: 'Show media of' }).selectOption('This site');
+    await expect(entries).toHaveCount(3);
+    await expect(entries.filter({ has: popup.locator('[data-place]') })).toHaveCount(2);
+  });
+
+  test('are out of the way too when the user went through them quickly', async ({ mg }) => {
+    const page = await mg.openPage(`/players/course.html?framed=stays&run=quickly`);
+    const tabId = await mg.tabId(page);
+    await mg.waitForRecords(tabId, (items) => lessonsIn(items).includes(1));
+    for (const number of [2, 3]) {
+      await page.click(`[data-lesson="${number}"]`);
+      await mg.waitForRecords(tabId, (items) => lessonsIn(items).includes(number));
+    }
+    // The frame may tell of the first two only now that the page shows the third.
+    const popup = await mg.popupFor(page);
+    await popup.waitForTimeout(2500);
+    expect(lessonsIn((await mg.tabState(tabId)).records)).toEqual([3]);
+    const { records } = await mg.send<{ records: MediaRecord[] }>({ type: 'library/list' });
+    expect(new Set(lessonsIn(records))).toEqual(new Set([1, 2, 3]));
+  });
 });
 
 test.describe('the course page in the popup', () => {

@@ -136,7 +136,7 @@ export interface DetectorDocument {
   automatic: boolean;
   /** The route of the page on which it was accepted first. */
   since?: number;
-  /** The one on which it was accepted last. */
+  /** The last one of which it was told. */
   route?: number;
 }
 
@@ -220,13 +220,17 @@ function isOfPreviousRoute(tab: TabState, item: ClassifiedMedia, now: number): b
 }
 
 /**
- * Whether a frame that stayed when the page changed its route only goes on with
- * what it showed before. The frame itself does not know that the route changed.
+ * Whether something was there already when the page changed its route, and only
+ * goes on; null when nobody can tell. The page's own detector knows. One in a
+ * frame that has stayed is told of the new route when the user looks at the
+ * page. What no page has shown before is new, even if the frame had it by then.
  */
-function isShownStill(tab: TabState, { documentId, key, stream, url }: ClassifiedMedia): boolean {
-  if (documentId == null || documentId === tab.documentId) return false;
-  const detector = tab.detectors[documentId];
-  if (!detector || detector.route === tab.routeCounter) return false;
+function isInherited(tab: TabState, item: ClassifiedMedia): boolean | null {
+  const { documentId, key, stream, url, inherited } = item;
+  const frame = documentId === tab.documentId ? undefined : tab.detectors[documentId ?? ''];
+  if (!frame) return inherited;
+  if (frame.since === tab.routeCounter) return false;
+  if (frame.route === tab.routeCounter && inherited === false) return false;
   const known = tab.previousRouteKeys;
   return (
     known?.[key] != null ||
@@ -682,8 +686,7 @@ export class TabStore {
       const id = recordId(tabId, found.key);
       // The user may come back to the page on which a player began that is still there.
       const isOwn = tab.own?.includes(id) === true;
-      const inherited = isOwn ? false : isShownStill(tab, found) || found.inherited;
-      const item = { ...found, inherited };
+      const item = { ...found, inherited: isOwn ? false : isInherited(tab, found) };
       if (item.category === 'stream' && isStreamPart(tab, item.url)) {
         noteRejected(tab, 'stream-part');
         continue;
@@ -774,10 +777,14 @@ export class TabStore {
     return this.tabs.get(tabId)?.detectors ?? {};
   }
 
-  /** Lets a document report. The oldest frames make room; if still there, they are asked again. */
-  acceptDetector(tabId: number, documentId: string, detector: DetectorDocument): void {
+  /**
+   * Lets a document report. The oldest frames make room; if still there, they
+   * are asked again. Returns when the page changed its route, if the document
+   * has been there for longer.
+   */
+  acceptDetector(tabId: number, documentId: string, detector: DetectorDocument): number | null {
     const tab = this.tabs.get(tabId);
-    if (!tab) return;
+    if (!tab) return null;
     const route = tab.routeCounter;
     const { since = route } = tab.detectors[documentId] ?? {};
     tab.detectors[documentId] = { ...detector, since, route };
@@ -789,6 +796,7 @@ export class TabStore {
       delete tab.detectors[id];
     }
     this.changed(tabId);
+    return since === route ? null : (tab.routeStartedAt ?? null);
   }
 
   /** Accepts nothing more from these documents. */

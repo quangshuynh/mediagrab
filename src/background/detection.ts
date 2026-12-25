@@ -1,3 +1,4 @@
+import type { DetectorAnswer } from '../core/detector-protocol';
 import { classifyCandidate, type ClassifiedMedia } from '../core/media/classify';
 import type { MediaCandidate } from '../core/media/candidate';
 import type { Rejections } from '../core/media/types';
@@ -108,9 +109,10 @@ export class DetectionService {
 
   /**
    * A detector asks whether it may watch its document. It may on sites the user
-   * allowed, or for a scan the user asked for, unless a rule forbids it.
+   * allowed, or for a scan the user asked for, unless a rule forbids it. One in
+   * a frame that has stayed learns when the page around it changed its route.
    */
-  handleHello(message: Hello, sender: Browser.runtime.MessageSender): { active: boolean } {
+  handleHello(message: Hello, sender: Browser.runtime.MessageSender): DetectorAnswer {
     const tabId = sender.tab?.id;
     if (tabId == null || tabId < 0) return { active: false };
     // Only what the user sees: not a page the browser prepares or keeps in the background.
@@ -153,11 +155,13 @@ export class DetectionService {
         incognito,
       });
     }
-    this.store.acceptDetector(tabId, documentKey(sender), {
+    const routeStartedAt = this.store.acceptDetector(tabId, documentKey(sender), {
       origin: originOf(documentUrl) ?? '',
       automatic,
     });
-    return { active: true };
+    return routeStartedAt == null || message.isTop
+      ? { active: true }
+      : { active: true, routeStartedAt };
   }
 
   /** Whether a frame is on another page than the known one. The page itself may be out of sight. */
@@ -251,9 +255,14 @@ export class DetectionService {
     if (this.blocked(tab.pageUrl, incognito, settings)) return { active: false };
     const { media, segments, rejected } = this.classifyReport(message, message.items, sender, tab);
     this.store.ingest(tabId, media, segments);
-    // Last: what has left one place of the page may be shown in another.
-    const gone = this.classifyReport(message, message.gone, sender, tab);
-    this.store.leave(tabId, gone.media);
+    // Last: what has left one place of the page may be shown in another. A file whose address
+    // was signed anew is still there.
+    const latest = new Map(media.map(({ key, url }) => [key, url]));
+    const gone = this.classifyReport(message, message.gone, sender, tab).media;
+    this.store.leave(
+      tabId,
+      gone.filter(({ key, url }) => (latest.get(key) ?? url) === url),
+    );
     this.store.noteDiagnostics(tabId, {
       rejected,
       frameOrigins: message.isTop ? message.frameOrigins : [],

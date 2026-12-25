@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { DetectorAnswer } from '../core/detector-protocol';
 import type { DetectorMessageInput } from '../core/messages';
 import { ext } from '../platform/browser';
 import { startDetector } from './detector';
@@ -13,7 +14,7 @@ type Message = DetectorMessageInput;
 type Listener = (message: unknown, sender: { id?: string }) => void;
 
 let sent: Message[] = [];
-let answer: (message: Message) => { active: boolean } | undefined;
+let answer: (message: Message) => DetectorAnswer | Promise<DetectorAnswer | undefined> | undefined;
 let listeners: Listener[] = [];
 
 const types = () => sent.map((message) => message.type.replace('detector/', ''));
@@ -604,6 +605,128 @@ describe('players and their streams', () => {
     expect(names(gone())).toEqual(['Lesson 1', 'b7Kq02mZxW9sLessonOne.m3u8', 'lesson-1-notes.mp3']);
     const current = reported().filter((item) => !item.inherited);
     expect(names(current)).toEqual(['Lesson 2', 'd4Lp91cYtV5rLessonTwo.m3u8']);
+  });
+
+  describe('in a frame that stays while the page around it goes on', () => {
+    const lesson = (number: number) => `https://stream.test/lesson-${number}/master.m3u8`;
+    const video = () => document.querySelector('video')!;
+    const play = async (number: number) => {
+      stream(video(), String(number));
+      request(lesson(number));
+      await vi.advanceTimersByTimeAsync(20_000);
+    };
+    /** The popup is opened: the background tells when the page changed its route. */
+    const scan = async (routeStartedAt?: number) => {
+      answer = () => ({ active: true, ...(routeStartedAt == null ? {} : { routeStartedAt }) });
+      sent = [];
+      (globalThis as { __mediagrabManualScan?: number }).__mediagrabManualScan = Date.now();
+      startDetector();
+      await settle();
+    };
+    const listed = () => reported().map(({ url, inherited }) => [url, inherited]);
+
+    beforeEach(async () => {
+      vi.spyOn(window, 'top', 'get').mockReturnValue({} as WindowProxy);
+      document.body.innerHTML = '<video controls></video>';
+      startDetector();
+      await settle();
+      await play(1);
+    });
+
+    it('leaves out what it played for the pages before', async () => {
+      const next = Date.now();
+      await vi.advanceTimersByTimeAsync(300);
+      await play(2);
+      await scan();
+      expect(listed().map(([url]) => url)).toEqual([
+        'blob:https://site.test/2',
+        lesson(1),
+        lesson(2),
+      ]);
+      await scan(next);
+      expect(listed()).toEqual([
+        ['blob:https://site.test/2', false],
+        [lesson(2), false],
+      ]);
+      // It had told of the first lesson when the page was on the second one already.
+      expect(gone().map(({ url }) => url)).toEqual([lesson(1)]);
+    });
+
+    it('reports nothing between its question and the answer', async () => {
+      const next = Date.now();
+      await vi.advanceTimersByTimeAsync(300);
+      stream(video(), '2');
+      request(lesson(2));
+      await vi.advanceTimersByTimeAsync(100);
+      sent = [];
+      answer = async ({ type }) => {
+        if (type !== 'detector/hello') return { active: true };
+        await new Promise((resolve) => setTimeout(resolve, 5000));
+        return { active: true, routeStartedAt: next };
+      };
+      (globalThis as { __mediagrabManualScan?: number }).__mediagrabManualScan = Date.now();
+      startDetector();
+      await vi.advanceTimersByTimeAsync(4900);
+      expect(sent.map(({ type }) => type)).toEqual(['detector/hello']);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(listed()).toEqual([
+        ['blob:https://site.test/2', false],
+        [lesson(2), false],
+      ]);
+    });
+
+    it('tells which files it no longer plays', async () => {
+      const player = video();
+      player.src = 'https://cdn.test/lesson-1.mp4';
+      await vi.advanceTimersByTimeAsync(2000);
+      sent = [];
+      player.src = 'https://cdn.test/lesson-2.mp4';
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(listed()).toContainEqual(['https://cdn.test/lesson-2.mp4', false]);
+      expect(gone().map(({ url }) => url)).toEqual(['https://cdn.test/lesson-1.mp4']);
+      sent = [];
+      player.remove();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(gone().map(({ url }) => url)).toEqual([
+        'blob:https://site.test/1',
+        'https://cdn.test/lesson-2.mp4',
+      ]);
+    });
+
+    it('takes a page for the same one, though clocks are rounded', async () => {
+      const next = Date.now();
+      await vi.advanceTimersByTimeAsync(300);
+      await play(2);
+      await scan(next);
+      const before = listed();
+      // Nobody knows for what it was loaded: at first on the page before, and now again.
+      const notes = 'https://stream.test/notes/index.m3u8';
+      request(notes, performance.now() - 30_000);
+      request(notes);
+      const now = Date.now.bind(Date);
+      vi.spyOn(Date, 'now').mockImplementation(() => now() - 1);
+      await scan(next);
+      expect(listed()).toEqual(before);
+    });
+
+    it('says what it only goes on with, and when that ends', async () => {
+      await scan(Date.now() - 5000);
+      const before = [
+        ['blob:https://site.test/1', true],
+        [lesson(1), true],
+      ];
+      expect(listed()).toEqual(before);
+      // On this page it was told already.
+      await scan(Date.now() - 15_000);
+      expect(listed()).toEqual(before);
+      sent = [];
+      await play(2);
+      expect(gone().map(({ url }) => url)).toEqual([lesson(1)]);
+      expect(listed()).toEqual([
+        ['blob:https://site.test/2', false],
+        [lesson(2), false],
+      ]);
+    });
   });
 
   describe('whose head names a video', () => {
