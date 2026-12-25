@@ -246,6 +246,32 @@ export function providerFromMediaUrl(url: string): ProviderId | null {
   return null;
 }
 
+/**
+ * Domains from which video services send nothing but their videos, whatever
+ * page plays them. One stream comes from several servers of such a domain.
+ * Domains that hosting companies share among unrelated customers are left out.
+ */
+const DELIVERY_DOMAINS = [
+  'mux.com',
+  'vimeocdn.com',
+  'loom.com',
+  'wistia.com',
+  'wistia.net',
+  'mediadelivery.net',
+  'videodelivery.net',
+  'cloudflarestream.com',
+  'jwpcdn.com',
+  'jwplayer.com',
+  'brightcovecdn.com',
+  'boltdns.net',
+  'skool.com',
+];
+
+/** The domain of a video service that this server belongs to; null for any other server. */
+export function deliveryDomain(host: string): string | null {
+  return DELIVERY_DOMAINS.find((domain) => hostIs(host.toLowerCase(), domain)) ?? null;
+}
+
 /** Public thumbnail of a video when the provider documents a fixed address for it. */
 export function providerThumbnail(provider: ProviderInfo): string | null {
   if (provider.id === 'youtube' && provider.videoId) {

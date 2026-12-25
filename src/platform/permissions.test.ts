@@ -3,10 +3,12 @@ import { EXPECTED_MANIFEST } from '../../scripts/lib/package-check.mjs';
 import { ext } from './browser';
 import {
   ALL_SITES_ORIGINS,
+  deliveryAccessPatterns,
   GrantedAccess,
   hostAccessFor,
   siteAccess,
   siteAccessPatterns,
+  sitesOfPatterns,
 } from './permissions';
 
 /**
@@ -78,6 +80,40 @@ describe('siteAccessPatterns', () => {
   it('returns nothing for non-web pages', () => {
     expect(siteAccessPatterns('chrome://settings')).toEqual([]);
     expect(siteAccessPatterns('file:///C:/a.html')).toEqual([]);
+  });
+});
+
+describe('deliveryAccessPatterns', () => {
+  const pageUrl = 'https://www.course.test/lesson/2';
+  const servers = (...urls: string[]) => urls.map((url) => ({ url, pageUrl }));
+
+  it("covers the servers of the page's own site with one question", () => {
+    const patterns = deliveryAccessPatterns(
+      servers('https://stream.video.course.test/a.m3u8', 'https://east.video.course.test/b.m3u8'),
+    );
+    expect(patterns).toEqual(siteAccessPatterns(pageUrl));
+    expect(sitesOfPatterns(patterns)).toEqual(['course.test']);
+  });
+
+  it('covers all servers of a known video service', () => {
+    const patterns = deliveryAccessPatterns(
+      servers('https://stream.mux.com/a.m3u8', 'https://manifest-east.fastly.mux.com/b.m3u8'),
+    );
+    expect(patterns).toEqual(['https://mux.com/*', 'https://*.mux.com/*']);
+    expect(sitesOfPatterns(patterns)).toEqual(['mux.com']);
+  });
+
+  it('asks for other servers one by one, never for a whole hosting company', () => {
+    const urls = ['https://d111.cloudfront.net/a.m3u8', 'https://bucket.s3.amazonaws.com/b.m3u8'];
+    const patterns = deliveryAccessPatterns(servers(...urls, 'blob:https://x.test/1', 'broken'));
+    expect(patterns).toEqual([
+      'https://d111.cloudfront.net/*',
+      'https://bucket.s3.amazonaws.com/*',
+    ]);
+    const optional = EXPECTED_MANIFEST.optional_host_permissions;
+    for (const pattern of patterns) {
+      expect(optional.some((allowed) => covers(allowed, pattern))).toBe(true);
+    }
   });
 });
 

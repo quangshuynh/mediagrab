@@ -1,3 +1,4 @@
+import { deliveryDomain } from '../core/media/providers';
 import { siteDomain } from '../core/security/url';
 import { ext } from './browser';
 
@@ -146,6 +147,55 @@ export function requestOriginAccess(urls: string[]): Promise<boolean> {
     ),
   ];
   return origins.length > 0 ? ext.permissions.request({ origins }) : Promise.resolve(false);
+}
+
+/** A server that a stream comes from, and the page that plays the stream. */
+export interface DeliveryServer {
+  url: string;
+  pageUrl: string;
+}
+
+/**
+ * Match patterns for the servers that send the streams of a page, for one
+ * question to the user instead of one per server. A stream comes from several
+ * servers: they are covered together where they belong to the page's own site or
+ * to a known video service. Any other server is asked for by itself, since
+ * unrelated customers of a hosting company may share the rest of its name.
+ */
+export function deliveryAccessPatterns(servers: DeliveryServer[]): string[] {
+  const patterns = servers.flatMap(({ url, pageUrl }) => {
+    let server: URL;
+    try {
+      server = new URL(url);
+    } catch {
+      return [];
+    }
+    const { protocol, hostname } = server;
+    if (protocol !== 'https:' && protocol !== 'http:') return [];
+    const site = siteDomain(pageUrl);
+    if (site && (hostname === site || hostname.endsWith(`.${site}`))) {
+      return siteAccessPatterns(pageUrl);
+    }
+    const domain = deliveryDomain(hostname);
+    return domain
+      ? [`https://${domain}/*`, `https://*.${domain}/*`]
+      : [`${protocol}//${hostname}/*`];
+  });
+  return [...new Set(patterns)];
+}
+
+/** The websites that match patterns stand for, each once. */
+export function sitesOfPatterns(patterns: string[]): string[] {
+  const sites = patterns.flatMap(
+    (pattern) => /^[^:]+:\/\/(?:\*\.)?([^/*]+)\//.exec(pattern)?.[1] ?? [],
+  );
+  return [...new Set(sites)];
+}
+
+export function requestPatterns(patterns: string[]): Promise<boolean> {
+  return patterns.length > 0
+    ? ext.permissions.request({ origins: patterns })
+    : Promise.resolve(false);
 }
 
 export function requestAllSitesAccess(): Promise<boolean> {

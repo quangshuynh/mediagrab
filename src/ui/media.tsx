@@ -1,14 +1,12 @@
-import { Ban, Check, FolderOpen, Info, RotateCcw, ShieldAlert } from 'lucide-react';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Ban, Check, FolderOpen, RotateCcw, ShieldAlert } from 'lucide-react';
+import { useState, type ReactNode } from 'react';
 import type { DownloadStartResponse } from '../core/api';
 import { isTerminal } from '../core/download/state';
 import type { DownloadJob } from '../core/download/types';
 import { PROVIDERS } from '../core/media/providers';
-import { selectAudioRendition, selectVideoRendition } from '../core/media/quality';
 import type { MediaRecord } from '../core/media/types';
 import type { StreamSelection } from '../core/messages';
-import { classifyScheme, safeExternalUrl, siteDomain } from '../core/security/url';
-import type { Settings } from '../core/settings/settings';
+import { classifyScheme, safeExternalUrl } from '../core/security/url';
 import {
   formatBitrate,
   formatBytes,
@@ -18,9 +16,8 @@ import {
   formatSpeed,
 } from '../core/util/format';
 import { ext } from '../platform/browser';
-import { requestOriginAccess } from '../platform/permissions';
 import { CATEGORY_META } from './categories';
-import { Button, cx, ProgressBar, Select, Spinner } from './components';
+import { cx, ProgressBar } from './components';
 import { request } from './hooks';
 
 export function mediaName(record: MediaRecord): string {
@@ -418,165 +415,6 @@ export function copyableUrl(record: MediaRecord): string | null {
 export function openSourcePage(record: MediaRecord): void {
   const url = safeExternalUrl(record.pageUrl);
   if (url) void ext.tabs.create({ url });
-}
-
-/**
- * Track selection for an analysed stream. Defaults follow the user's quality
- * and audio preferences; separate audio is chosen automatically when the
- * selected video has none.
- */
-export function StreamControls({
-  record,
-  settings,
-  onDownload,
-}: {
-  record: MediaRecord;
-  settings: Settings;
-  onDownload: (selection: StreamSelection) => void;
-}) {
-  const stream = record.stream;
-  const analysis = stream?.analysis ?? null;
-  const requested = useRef(false);
-  const [videoId, setVideoId] = useState<string | null>(null);
-  const [audioId, setAudioId] = useState<string | null>(null);
-  const [subtitleId, setSubtitleId] = useState<string>('none');
-
-  useEffect(() => {
-    if (!stream || stream.state !== 'pending' || requested.current) return;
-    requested.current = true;
-    void request({ type: 'stream/analyze', tabId: record.tabId, mediaId: record.id }).catch(
-      () => undefined,
-    );
-  }, [record.id, record.tabId, stream]);
-
-  if (!stream) return null;
-  if (stream.state === 'pending' || stream.state === 'analyzing') {
-    return (
-      <p className="mt-1 flex items-center gap-2 text-[12px] text-muted">
-        <Spinner className="size-3.5" />
-        Reading the stream manifest
-      </p>
-    );
-  }
-  if (stream.state === 'failed') {
-    const host = siteDomain(record.url);
-    return (
-      <div className="mt-1 text-[12px]">
-        <p className="text-danger">{stream.error ?? 'The manifest could not be read.'}</p>
-        <div className="mt-1 flex gap-3">
-          <button
-            type="button"
-            className="text-muted hover:text-ink"
-            onClick={() =>
-              void request({ type: 'stream/analyze', tabId: record.tabId, mediaId: record.id })
-            }
-          >
-            Try again
-          </button>
-          {host ? (
-            <button
-              type="button"
-              className="text-muted hover:text-ink"
-              onClick={() =>
-                void requestOriginAccess([record.url]).then((granted) => {
-                  if (granted)
-                    void request({
-                      type: 'stream/analyze',
-                      tabId: record.tabId,
-                      mediaId: record.id,
-                    });
-                })
-              }
-            >
-              Allow access to {host}
-            </button>
-          ) : null}
-        </div>
-      </div>
-    );
-  }
-  if (stream.state !== 'ready' || !analysis) return null;
-
-  const { preferredVideoQuality, preferredAudioFormat } = settings.downloads;
-  const video =
-    analysis.video.find((rendition) => rendition.id === videoId) ??
-    selectVideoRendition(analysis.video, preferredVideoQuality);
-  const needsAudio = !video || !video.hasMuxedAudio;
-  const audio =
-    analysis.audio.find((rendition) => rendition.id === audioId) ??
-    (needsAudio
-      ? selectAudioRendition(
-          analysis.audio,
-          preferredAudioFormat,
-          navigator.language,
-          video?.audioGroupId,
-        )
-      : null);
-  const separateTracks = Boolean(video && audio && !video.hasMuxedAudio);
-
-  return (
-    <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-      {analysis.video.length > 0 ? (
-        <Select
-          label="Video quality"
-          value={video?.id ?? ''}
-          onChange={(value) => setVideoId(value)}
-          options={analysis.video.map((rendition) => ({
-            value: rendition.id,
-            label: `${rendition.label}${rendition.estimatedSize ? `  ≈ ${formatBytes(rendition.estimatedSize)}` : ''}`,
-          }))}
-          className="h-7 max-w-[170px] text-[12px]"
-        />
-      ) : null}
-      {analysis.audio.length > 0 && needsAudio ? (
-        <Select
-          label="Audio track"
-          value={audio?.id ?? ''}
-          onChange={(value) => setAudioId(value)}
-          options={analysis.audio.map((rendition) => ({
-            value: rendition.id,
-            label: rendition.label,
-          }))}
-          className="h-7 max-w-[130px] text-[12px]"
-        />
-      ) : null}
-      {analysis.subtitles.length > 0 ? (
-        <Select
-          label="Subtitles"
-          value={subtitleId}
-          onChange={setSubtitleId}
-          options={[
-            { value: 'none', label: 'No subtitles' },
-            ...analysis.subtitles.map((rendition) => ({
-              value: rendition.id,
-              label: rendition.label,
-            })),
-          ]}
-          className="h-7 max-w-[130px] text-[12px]"
-        />
-      ) : null}
-      <Button
-        variant="primary"
-        className="h-7 px-2.5 text-[12px]"
-        onClick={() =>
-          onDownload({
-            videoId: video?.id ?? null,
-            audioId: audio?.id ?? null,
-            subtitleId: subtitleId === 'none' ? null : subtitleId,
-          })
-        }
-      >
-        Download
-      </Button>
-      {separateTracks ? (
-        <p className="flex w-full items-start gap-1.5 text-[11px] leading-snug text-muted">
-          <Info className="mt-px size-3.5 shrink-0" aria-hidden />
-          Video and audio are separate tracks in this stream. MediaGrab joins them into one MP4 file
-          when their formats allow it, and otherwise saves two files.
-        </p>
-      ) : null}
-    </div>
-  );
 }
 
 export function isActiveJob(job: DownloadJob): boolean {

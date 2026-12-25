@@ -38,9 +38,9 @@ import {
   openSourcePage,
   PreviewView,
   startDownloads,
-  StreamControls,
   UnsupportedReason,
 } from '../ui/media';
+import { StreamAccessNotice, StreamControls, useStreamChecks } from '../ui/streams';
 import { PageHeader } from './App';
 
 type GroupBy = 'site' | 'type' | 'none';
@@ -104,6 +104,7 @@ export function LibraryView({
     return [...map.entries()];
   }, [visible, groupBy]);
 
+  const checking = useStreamChecks(visible);
   const selectedRecords = visible.filter((record) => selected.has(record.id));
   const focusedRecord = visible.find((record) => record.id === focused) ?? null;
   const toggle = (id: string) =>
@@ -239,6 +240,8 @@ export function LibraryView({
         </div>
       ) : null}
 
+      <StreamAccessNotice records={visible} />
+
       {message ? (
         <div className="px-6 pt-4">
           <Notice
@@ -303,6 +306,7 @@ export function LibraryView({
                       <LibraryRow
                         key={record.id}
                         record={record}
+                        checking={checking.has(record.id)}
                         job={jobsByMedia.get(record.id) ?? null}
                         settings={settings}
                         selected={selected.has(record.id)}
@@ -368,6 +372,7 @@ export function LibraryView({
 
 function LibraryRow({
   record,
+  checking,
   job,
   settings,
   selected,
@@ -380,6 +385,7 @@ function LibraryRow({
   onPreview,
 }: {
   record: LibraryEntry;
+  checking: boolean;
   job: DownloadJob | null;
   settings: Settings;
   selected: boolean;
@@ -445,6 +451,7 @@ function LibraryRow({
         {record.capability === 'stream' ? (
           <StreamControls
             record={record}
+            checking={checking}
             settings={settings}
             onDownload={(stream) => onDownload({ stream })}
           />

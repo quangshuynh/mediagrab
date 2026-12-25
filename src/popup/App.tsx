@@ -71,10 +71,10 @@ import {
   openSourcePage,
   PreviewView,
   startDownloads,
-  StreamControls,
   UnsupportedReason,
 } from '../ui/media';
 import { openExternal, PlayerNotice } from '../ui/players';
+import { StreamAccessNotice, StreamControls, useStreamChecks } from '../ui/streams';
 
 const SORT_OPTIONS: ReadonlyArray<{ value: SortKey; label: string }> = [
   { value: 'relevance', label: 'Best first' },
@@ -156,6 +156,7 @@ export function PopupApp() {
     sort,
     sort === 'name' ? 'asc' : 'desc',
   );
+  const checking = useStreamChecks(visible);
   const hiddenCount = records.filter((record) => record.hidden).length;
   const jobsByMedia = useMemo(() => latestJobsByMedia(jobs), [jobs]);
   const summary = useMemo(() => (tabState ? summarizeDiagnostics(tabState) : null), [tabState]);
@@ -329,6 +330,7 @@ export function PopupApp() {
           </label>
           <Select label="Sort" value={sort} onChange={setSort} options={SORT_OPTIONS} />
         </div>
+        <StreamAccessNotice records={visible} />
         {visible.length === 0 ? (
           <EmptyState icon={Search} title="Nothing matches">
             Try another search or category.
@@ -343,6 +345,7 @@ export function PopupApp() {
                 key={record.id}
                 record={record}
                 status={context ? playerStatus(record, context) : null}
+                checking={checking.has(record.id)}
                 job={jobsByMedia.get(record.id) ?? null}
                 settings={settings}
                 onDownload={download}
@@ -514,6 +517,7 @@ function CategoryLanes({
 function MediaRow({
   record,
   status,
+  checking,
   job,
   settings,
   onDownload,
@@ -524,6 +528,7 @@ function MediaRow({
   record: MediaRecord;
   /** Set for players: what MediaGrab can tell about the video they show. */
   status: PlayerStatus | null;
+  checking: boolean;
   job: DownloadJob | null;
   settings: Settings;
   onDownload: (
@@ -580,6 +585,7 @@ function MediaRow({
         {record.capability === 'stream' ? (
           <StreamControls
             record={record}
+            checking={checking}
             settings={settings}
             onDownload={(stream) => onDownload(record, { stream })}
           />
