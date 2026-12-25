@@ -5,7 +5,14 @@ import { playlistKey } from '../core/media/canonical';
 import { classifyScheme, pageAddress } from '../core/security/url';
 import { ext } from '../platform/browser';
 import { describesFirstPage, extractPageMeta } from './page-meta';
-import { isLeftOver, PLAYLIST_PATTERN, PlaybackLog, type Content, type Playlist } from './playback';
+import {
+  isLeftOver,
+  mayHaveBegunWith,
+  PLAYLIST_PATTERN,
+  PlaybackLog,
+  type Content,
+  type Playlist,
+} from './playback';
 import {
   AdContainerCache,
   collectMediaElements,
@@ -456,13 +463,15 @@ class Detector implements DetectorHandle {
       if (isItsLast && possible.every((one) => began(one) < this.routeStartedAt)) return true;
       return (times.at(-1) ?? 0) < this.routeStartedAt;
     };
-    // Those whose stream is known, or that loaded something new since the route began.
-    const served = new Set(
-      playlists.flatMap((playlist) => {
-        if (playlist.content) return [playlist.content];
-        return isFromBefore(playlist) ? [] : playlist.possible;
-      }),
-    );
+    // Those whose stream is known, or that loaded something new since the route began, with when
+    // that was asked for (0: since the route began).
+    const served = new Map<Content, number>();
+    for (const playlist of playlists) {
+      const isNew = !isFromBefore(playlist);
+      const at = isNew ? 0 : (playlist.times[0] ?? 0);
+      const owners = playlist.content ? [playlist.content] : isNew ? playlist.possible : [];
+      for (const one of owners) served.set(one, Math.min(at, served.get(one) ?? at));
+    }
     const here = new Set<string>();
     for (const playlist of playlists) {
       const { url, content, finished, times, answeredAt, rendition, forNothingAt } = playlist;
@@ -502,14 +511,17 @@ class Detector implements DetectorHandle {
   }
 
   /** Whether a playlist belongs to the page as it is now. `earlier` ones began before its route. */
-  private isShown(
-    { content, possible, times }: Playlist,
-    earlier: boolean,
-    served: Set<Content>,
-  ): boolean {
+  private isShown(playlist: Playlist, earlier: boolean, served: Map<Content, number>): boolean {
+    const { content, possible, times } = playlist;
     if (content) return !isLeftOver(content) && (content.endedAt == null || !earlier);
-    // It may be for a player on the page, unless that has a stream of its own by now.
-    if (possible.some((one) => one.endedAt == null && !(earlier && served.has(one)))) return true;
+    // It may be for a player on the page, unless that has a stream of its own by now. What it
+    // asked for later is no proof: that may be a quality of this one.
+    const isServed = (one: Content) => {
+      const since = served.get(one);
+      if (since == null) return false;
+      return since <= (times[0] ?? 0) || !mayHaveBegunWith(one, playlist);
+    };
+    if (possible.some((one) => one.endedAt == null && !(earlier && isServed(one)))) return true;
     const again = times.some((at) => at >= this.previousRouteStartedAt && at < this.routeStartedAt);
     return !earlier && !again;
   }

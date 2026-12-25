@@ -367,6 +367,43 @@ describe('PlaybackLog', () => {
     expect(owners()).toEqual({ b7Kq: ['m1-1', 'm2-1'] });
   });
 
+  describe('what the first of several players asked for before the others began', () => {
+    const [FIRST, SECOND] = ['one', 'two'].map((name) => `https://cdn.test/${name}/master.m3u8`);
+    const ask = (url: string | undefined, at: number) =>
+      log.noteRequest(url ?? '', at, false, at + 60);
+
+    it.each([
+      ['asks just before it takes hold of its element', 3],
+      ['waits for the answer', 64],
+    ])('is of that one when each of them %s', (_, later) => {
+      ask(FIRST, 1000);
+      plays('m1', 'one', 1000 + later);
+      ask(SECOND, 1300);
+      plays('m2', 'two', 1300 + later);
+      // The first may have asked for the other one as well.
+      expect(owners()).toEqual({ one: 'm1-1', two: ['m1-1', 'm2-1'] });
+    });
+
+    it('may be of any when they begin at once', () => {
+      ask(FIRST, 1000);
+      ask(SECOND, 1001);
+      plays('m1', 'one', 1003);
+      plays('m2', 'two', 1004);
+      const both = ['m1-1', 'm2-1'];
+      expect(owners()).toEqual({ one: both, two: both });
+    });
+
+    it('may be of any when it is not certain what they began with', () => {
+      ask(FIRST, 1000);
+      // The first player takes hold of its element only when it has a quality.
+      ask('https://cdn.test/quality/video.m3u8', 1300);
+      ask(SECOND, 1040);
+      plays('m2', 'two', 1045);
+      plays('m1', 'one', 1365);
+      expect(owners()).toMatchObject({ one: ['m2-1', 'm1-1'] });
+    });
+  });
+
   describe('a playlist that is asked for again when another player begins', () => {
     const LESSON = 'https://cdn.test/lesson/master.m3u8';
     const CLIP_STREAM = 'https://cdn.test/clip/master.m3u8';

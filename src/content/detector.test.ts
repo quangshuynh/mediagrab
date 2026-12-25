@@ -1075,6 +1075,26 @@ describe('players and their streams', () => {
     expect(names(reported())).toEqual(['Preview', 'd4Lp91cYtV5rLessonTwo.m3u8']);
   });
 
+  it('keeps the stream of a player that stays, even if only a quality is certainly of it', async () => {
+    startDetector();
+    await settle();
+    const began = performance.now();
+    addPlayer('0', 'Live');
+    request('https://cdn.test/live/master.m3u8', began, 'fetch', began + 250);
+    await vi.advanceTimersByTimeAsync(300);
+    // The next player begins just when the first has its stream, and may have waited for that.
+    const first = addPlayer('1', 'Lesson 1');
+    request('https://cdn.test/live/rendition.m3u8', began + 252, 'fetch', began + 280);
+    request(`${LESSON_1}a`, began + 300, 'fetch', began + 550);
+    await vi.advanceTimersByTimeAsync(20_000);
+    sent = [];
+    changeRoute('/the-live-stream-goes-on');
+    first.remove();
+    await settle();
+    expect(names(reported())).toEqual(['Live', 'master.m3u8', 'rendition.m3u8']);
+    expect(names(gone())).not.toContain('master.m3u8');
+  });
+
   it('does not list a stream of the page before that is loaded once more', async () => {
     startDetector();
     await settle();

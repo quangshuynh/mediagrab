@@ -255,7 +255,10 @@ export class PlaybackLog {
   private askingFor(request: PlaylistRequest, players: Content[]): Content[] {
     const isThere = ({ startedAt }: Content) => (startedAt ?? 0) <= request.at;
     const there = players.filter(isThere);
-    if (there.length === 0) return players;
+    if (there.length === 0) {
+      const asking = players.filter((content) => this.openingOf(content)?.key === request.key);
+      return asking.length > 0 ? asking : players;
+    }
     const goesOn = ({ element }: Content) => there.some((one) => one.element === element);
     const next = players.filter((content) => {
       if (isThere(content)) return false;
@@ -464,20 +467,32 @@ function among(contents: Content[], at: number): Owner {
     : { content: null, possible: contents };
 }
 
+/** Whether a player that began at `start` may have waited for this answer. */
+function hasWaited(answeredAt: number, start: number): boolean {
+  return answeredAt <= start && start - answeredAt <= AT_ONCE_MS;
+}
+
 /** What a player that began at `start` waited for, or what was asked for at that moment. */
 function closestTo(start: number, requests: PlaylistRequest[]): PlaylistRequest | null {
   let waitedFor: PlaylistRequest | null = null;
   let atOnce: PlaylistRequest | null = null;
   for (const request of requests) {
     const { at, answeredAt } = request;
-    const isAnswered = answeredAt <= start && start - answeredAt <= AT_ONCE_MS;
-    if (isAnswered && answeredAt >= (waitedFor?.answeredAt ?? 0)) waitedFor = request;
+    const isLast = answeredAt >= (waitedFor?.answeredAt ?? 0);
+    if (isLast && hasWaited(answeredAt, start)) waitedFor = request;
     const distance = Math.abs(at - start);
     if (distance <= AT_ONCE_MS && distance < Math.abs((atOnce?.at ?? Infinity) - start)) {
       atOnce = request;
     }
   }
   return waitedFor ?? atOnce;
+}
+
+/** Whether a player may have begun with this playlist, and has learned the others from it. */
+export function mayHaveBegunWith({ startedAt }: Content, playlist: Playlist): boolean {
+  if (startedAt == null) return false;
+  const [first = 0] = playlist.times;
+  return Math.abs(first - startedAt) <= AT_ONCE_MS || hasWaited(playlist.answeredAt, startedAt);
 }
 
 /** Whether it began to load about then, and had not ended yet. */
@@ -492,7 +507,7 @@ function began(content: Content, at: number): boolean {
 /** Whether a player began when the answer to this had come, or just when it was asked for. */
 function isJustBefore({ at, answeredAt }: PlaylistRequest, { startedAt }: Content): boolean {
   const start = startedAt ?? 0;
-  return start - at <= AT_ONCE_MS || (answeredAt <= start && start - answeredAt <= AT_ONCE_MS);
+  return start - at <= AT_ONCE_MS || hasWaited(answeredAt, start);
 }
 
 /** Whether it had ended by then, or was just being replaced. */
