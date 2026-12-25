@@ -215,6 +215,41 @@ describe('groupAssets', () => {
     ]);
   });
 
+  describe('a player that has not started', () => {
+    const COVER = 'https://a.test/covers/landing.jpg';
+    const video = (name: string, element: string) =>
+      played(`https://a.test/${name}.webm`, element, { title: name, thumbnailUrl: COVER });
+    const waiting = (element: string) =>
+      record('https://a.test/', {
+        domSource: 'video',
+        elementKey: element,
+        play: 1,
+        title: `Player ${element}`,
+        thumbnailUrl: COVER,
+        player: { started: false, encrypted: false, mediaSource: false, audio: false },
+      });
+    const picture = () => record(COVER, { domSource: 'img', title: 'Cover' });
+
+    it('is put under the video that it stands for, whose cover it shows', () => {
+      // Wikipedia replaces each video by an empty player until the user starts it.
+      expect(outlines([video('landing', 'm1'), waiting('m2'), picture()])).toEqual([
+        { primary: 'landing', player: 'Player m2', cover: 'Cover' },
+      ]);
+    });
+
+    it('stays when several videos or players show the same picture', () => {
+      expect(outlines([video('one', 'm1'), video('two', 'm2'), waiting('m3')])).toHaveLength(3);
+      expect(outlines([video('one', 'm1'), waiting('m2'), waiting('m3')])).toHaveLength(3);
+      expect(outlines([waiting('m1'), picture()])).toEqual([
+        { primary: 'Player m1', cover: 'Cover' },
+      ]);
+      // Players, of which one may play: they can be of two videos.
+      const playing = player('m1', 'Streaming');
+      expect(outlines([{ ...playing, thumbnailUrl: COVER }, waiting('m2')])).toHaveLength(2);
+      expect(outlines([waiting('m1'), waiting('m2')])).toHaveLength(2);
+    });
+  });
+
   it('takes no more work for each record when there are thousands', () => {
     /** How often each of `count` records is looked at. A time limit would depend on the computer. */
     const looksPerRecord = (count: number) => {

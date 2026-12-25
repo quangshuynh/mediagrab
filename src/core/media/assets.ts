@@ -143,15 +143,22 @@ export function groupAssets<R extends MediaRecord>(records: readonly R[]): Asset
       else unassigned.push(record);
     }
   }
-  nestCovers(assets);
+  nestByCover(assets);
 
   const order = new Map(records.map((record, index) => [record.id, index]));
   const position = (asset: Asset<R>) => order.get(asset.id) ?? 0;
   return { assets: [...assets.values()].sort((a, b) => position(a) - position(b)), unassigned };
 }
 
-/** Puts a picture under the only video that shows it as its cover. */
-function nestCovers<R extends MediaRecord>(assets: Map<string, Asset<R>>): void {
+/** Whether this is a player that shows nothing but its cover so far. */
+const isWaiting = ({ primary }: Asset) => primary.unsupported?.code === 'player-not-started';
+
+/**
+ * Puts a picture under the only video that shows it as its cover, together with
+ * the only player that waits behind the same cover: some pages, Wikipedia's
+ * among them, put an empty player in the place of each video until it is started.
+ */
+function nestByCover<R extends MediaRecord>(assets: Map<string, Asset<R>>): void {
   const pictures = new Map<string, Asset<R>>();
   const shown = new Map<string, Asset<R>[]>();
   for (const asset of assets.values()) {
@@ -167,9 +174,16 @@ function nestCovers<R extends MediaRecord>(assets: Map<string, Asset<R>>): void 
     if (others) others.push(asset);
     else shown.set(id, [asset]);
   }
-  for (const [id, [asset, ...others]] of shown) {
+  for (const [id, [first, second, ...more]] of shown) {
+    if (!first || more.length > 0) continue;
+    const [asset, player] = second && isWaiting(first) ? [second, first] : [first, second];
+    if (player) {
+      if (!isWaiting(player) || asset.player || asset.primary.player) continue;
+      asset.player = player.primary;
+      assets.delete(player.id);
+    }
     const picture = pictures.get(id);
-    if (!asset || !picture || others.length > 0) continue;
+    if (!picture) continue;
     asset.cover = picture.primary;
     assets.delete(picture.id);
   }
