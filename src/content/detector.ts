@@ -35,7 +35,9 @@ const MUTATION_DEBOUNCE_MS = 350;
 const MUTATION_MAX_WAIT_MS = 1500;
 const FLUSH_DEBOUNCE_MS = 300;
 const FLUSH_MAX_WAIT_MS = 1500;
-const MAX_ITEMS_PER_PAGE = 3000;
+const MAX_ITEMS_PER_PAGE = 4000;
+/** Pictures and the files that scripts load may be this many, so that there is room for videos. */
+const MAX_MINOR_ITEMS_PER_PAGE = 3000;
 const MAX_PENDING_ELEMENTS = 5000;
 const SLICE_BUDGET_MS = 8;
 const MANUAL_SCAN_WINDOW_MS = 10_000;
@@ -107,6 +109,13 @@ const scope = globalThis as DetectorGlobal;
 function schedule(callback: () => void): void {
   if (typeof requestIdleCallback === 'function') requestIdleCallback(callback, { timeout: 500 });
   else setTimeout(callback, 16);
+}
+
+/** How many items may be reported already when one like this is added. */
+function limitOf({ player, source, url }: RawItem): number {
+  const plays =
+    player != null || source === 'video' || source === 'audio' || PLAYLIST_PATTERN.test(url);
+  return plays ? MAX_ITEMS_PER_PAGE : MAX_MINOR_ITEMS_PER_PAGE;
 }
 
 /** The top page's origin as the browser reports it to this frame (frames only). */
@@ -313,7 +322,7 @@ class Detector implements DetectorHandle {
       ]);
       const id = keyOf(item);
       if (this.sent.get(id) === signature) continue;
-      if (!this.sent.has(id) && this.sent.size >= MAX_ITEMS_PER_PAGE) continue;
+      if (!this.sent.has(id) && this.sent.size >= limitOf(item)) continue;
       this.sent.set(id, signature);
       if (item.player) this.players.set(id, item);
       this.queue.push(item);
@@ -663,7 +672,7 @@ class Detector implements DetectorHandle {
       if (classifyScheme(url) !== 'http' || url.length > 8192) continue;
       if (PLAYLIST_PATTERN.test(url)) {
         this.playback.noteRequest(url, startTime);
-      } else if (this.requests.length < MAX_ITEMS_PER_PAGE) {
+      } else if (this.requests.length < MAX_MINOR_ITEMS_PER_PAGE) {
         const found = item(url, 'resource', {
           initiator: initiatorOf(initiatorType),
           // Chromium 109+ and Firefox expose the status; cross-origin entries report 0.

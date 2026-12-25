@@ -127,6 +127,24 @@ describe('detector', () => {
     expect(reportedUrls()).toEqual(['https://cdn.test/first.mp4', 'https://cdn.test/second.mp4']);
   });
 
+  it('still notices videos and streams on a page that has loaded thousands of things', async () => {
+    startDetector();
+    for (let index = 0; index < 3200; index += 1) request(`https://cdn.test/piece-${index}.m4a`);
+    await settle();
+    document.body.innerHTML = Array.from(
+      { length: 200 },
+      (_, index) => `<img src="https://cdn.test/${index}.jpg" width="300" height="300">`,
+    ).join('');
+    await settle();
+    addVideo('https://cdn.test/next.mp4');
+    request('https://cdn.test/next/master.m3u8');
+    await settle();
+    const urls = reportedUrls();
+    expect(urls.length).toBeLessThan(3100);
+    expect(urls).toContain('https://cdn.test/next.mp4');
+    expect(urls).toContain('https://cdn.test/next/master.m3u8');
+  });
+
   it('tells the size of an image once it has loaded, whatever it turns out to be', async () => {
     const image = document.createElement('img');
     image.src = 'https://stats.test/visit?id=7';
