@@ -194,8 +194,9 @@ test.describe('Quick Grab in Settings', () => {
   test('shows the shortcuts that the browser has, and where to change them', async ({ mg }) => {
     const settings = await mg.extensionPage('manager.html#settings');
     const section = settings.getByRole('region', { name: 'Quick Grab' });
-    await expect(section.getByText('Alt+Shift+G')).toBeVisible();
-    await expect(section.getByText('Alt+Shift+D')).toBeVisible();
+    // As the browser writes them: Brave names Shift first.
+    await expect(section.getByText(/^(Alt\+Shift|Shift\+Alt)\+G$/)).toBeVisible();
+    await expect(section.getByText(/^(Alt\+Shift|Shift\+Alt)\+D$/)).toBeVisible();
     const opened = mg.context.waitForEvent('page');
     await section.getByRole('button', { name: 'Change shortcuts' }).click();
     const page = await opened;
