@@ -6,7 +6,9 @@ import type { DownloadJob } from '../core/download/types';
 import { emptyCandidate, type MediaCandidate } from '../core/media/candidate';
 import { classifyCandidate } from '../core/media/classify';
 import type { Clicked } from '../core/media/clicked';
+import type { MediaRecord, StreamAnalysis } from '../core/media/types';
 import { DEFAULT_SETTINGS, type Settings } from '../core/settings/settings';
+import { applyStreamAnalysis, applyStreamFailure } from '../core/streaming/apply';
 import { ext } from '../platform/browser';
 import { SIGNS } from './badge';
 import { QuickGrab } from './quick-grab';
@@ -22,6 +24,8 @@ let signs: string[];
 let started: string[];
 let answer: Partial<DownloadStartResponse>;
 let scan: () => ScanResponse;
+/** What the server says when a stream is read. */
+let read: ReturnType<typeof vi.fn<(record: MediaRecord) => MediaRecord>>;
 let popup: ReturnType<typeof vi.fn<(tabId: number) => Promise<boolean>>>;
 let grab: QuickGrab;
 let tabId: number;
@@ -44,6 +48,7 @@ beforeEach(async () => {
   started = [];
   answer = {};
   scan = () => ({ ok: true });
+  read = vi.fn((record) => record);
   popup = vi.fn(() => Promise.resolve(true));
   grab = new QuickGrab({
     store,
@@ -55,6 +60,7 @@ beforeEach(async () => {
     now: Date.now,
     scan: () => Promise.resolve(scan()),
     state: (tab) => buildTabState(tab, store, settings),
+    read: (tab, mediaId) => Promise.resolve(store.updateRecord(tab, mediaId, read)),
     start: ({ mediaId }) => {
       started.push(store.find(tabId, mediaId)?.url ?? 'nothing');
       return Promise.resolve({ jobs: [], alreadyQueued: [], errors: [], ...answer });
@@ -82,6 +88,35 @@ function report(url: string, details: Partial<MediaCandidate> = {}) {
   if (found.kind !== 'media') throw new Error('expected media');
   store.ingest(tabId, [found], 0);
 }
+
+/** What a manifest says of a stream with one quality. */
+const analysisOf = (duration: number): StreamAnalysis => ({
+  protocol: 'hls',
+  live: false,
+  encrypted: false,
+  encryption: null,
+  duration,
+  video: [
+    {
+      id: 'v1',
+      type: 'video',
+      label: '720p',
+      uri: 'https://video.test/720p.m3u8',
+      width: 1280,
+      height: 720,
+      bitrate: null,
+      codecs: null,
+      mime: 'video/mp4',
+      language: null,
+      hasMuxedAudio: true,
+      audioGroupId: null,
+      estimatedSize: null,
+      isDefault: true,
+    },
+  ],
+  audio: [],
+  subtitles: [],
+});
 
 const click = (kind: Clicked['kind'], url: string | null, frameUrl: string | null = null) =>
   grab.save(tabId, { kind, url, frameUrl });
@@ -166,6 +201,48 @@ describe('QuickGrab', () => {
     await click('video', 'https://video.test/lesson.m3u8');
     expect(popup).toHaveBeenCalledTimes(1);
     expect(started).toEqual(['https://video.test/lesson.m3u8']);
+  });
+
+  describe('a stream that seems to be what a player shows', () => {
+    const [LESSON_1, LESSON_2] = [1, 2].map((n) => `https://video.test/lesson-${n}.m3u8`) as [
+      string,
+      string,
+    ];
+    const PLAYER = 'blob:https://school.test/two';
+    const failure = { reason: 'refused', status: 403, origin: null, access: true, at: 0 } as const;
+
+    beforeEach(() => {
+      openPage();
+      // The page still names the stream of the lesson before in its player.
+      report(PLAYER, {
+        domSource: 'video',
+        elementKey: 'm1',
+        play: 1,
+        title: 'Lesson 2',
+        duration: 845,
+        player: { started: true, encrypted: false, mediaSource: true, audio: false },
+      });
+      report(LESSON_1, { domSource: 'source', elementKey: 'm1', play: 1 });
+      report(LESSON_2, { method: 'resource-timing' });
+    });
+
+    it('is saved only if its length agrees', async () => {
+      read.mockImplementation((record) =>
+        applyStreamAnalysis(record, analysisOf(record.url === LESSON_1 ? 600 : 845)),
+      );
+      await click('video', PLAYER);
+      expect(started).toEqual([LESSON_2]);
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(popup).toHaveBeenCalledTimes(1);
+    });
+
+    it('is asked for once, also when the server refuses it', async () => {
+      read.mockImplementation((record) => applyStreamFailure(record, failure, ''));
+      await click('video', PLAYER);
+      expect(started).toEqual([]);
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(note()?.message).toMatch(/HTTP 403/);
+    });
   });
 
   it('saves a file that the page does not report, for example from a frame', async () => {

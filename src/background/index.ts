@@ -104,6 +104,7 @@ export function setupBackground(): void {
     now: Date.now,
     scan: scanTab,
     state: (tabId) => buildTabState(tabId, store, settings),
+    read: (tabId, mediaId) => analyzer.analyze(tabId, mediaId),
     start: (item) =>
       startDownloads([item], settings.downloads.saveAs, {
         ...startContext(),

@@ -56,6 +56,8 @@ export interface QuickGrabDependencies {
   scan: (tabId: number) => Promise<ScanResponse>;
   /** What the popup shows of a tab. */
   state: (tabId: number) => Promise<TabStateResponse>;
+  /** Reads the manifest of a stream; the store holds the outcome afterwards. */
+  read: (tabId: number, mediaId: string) => Promise<unknown>;
   start: (item: DownloadItemRequest) => Promise<DownloadStartResponse>;
   openPopup: (tabId: number) => Promise<boolean>;
 }
@@ -113,13 +115,19 @@ export class QuickGrab {
     const refusal = scanRefusal(tab, settings) ?? scanRefusal(frame, settings);
     if (refusal) return problem(refusal.message);
 
-    const record = (await this.find(tab, clicked)) ?? this.addByAddress(tabId, clicked);
+    let record = (await this.find(tab, clicked)) ?? this.addByAddress(tabId, clicked);
     if (typeof record === 'string') return problem(record);
+    if (record.capability === 'stream') {
+      // The browser shows by itself how a file comes along. For a stream, the popup does.
+      await this.deps.openPopup(tabId);
+      record = await this.read(tab, clicked, record);
+      if (record.stream?.state === 'failed' && record.stream.error) {
+        return problem(record.stream.error);
+      }
+    }
     if (record.capability === 'none') {
       return problem(whyNotSaved(record, statusContext(await this.deps.state(tabId))));
     }
-    // The browser shows by itself how a file comes along. For a stream, the popup does.
-    if (record.capability === 'stream') await this.deps.openPopup(tabId);
     const { alreadyQueued, errors } = await this.deps.start({
       tabId,
       mediaId: record.id,
@@ -133,10 +141,29 @@ export class QuickGrab {
     return null;
   }
 
+  private lookUp(tab: Tab, clicked: Clicked): MediaRecord | null {
+    return this.knows(tab) ? findClicked(this.deps.store.records(tab.id), clicked) : null;
+  }
+
+  /**
+   * Reads the stream that was clicked. How long it is can show that the player
+   * plays another one.
+   */
+  private async read(tab: Tab, clicked: Clicked, found: MediaRecord): Promise<MediaRecord> {
+    const asked = new Set<string>();
+    let record = found;
+    while (record.stream && record.stream.state !== 'ready' && !asked.has(record.id)) {
+      const { id } = record;
+      asked.add(id);
+      await this.deps.read(tab.id, id);
+      record = this.lookUp(tab, clicked) ?? this.deps.store.find(tab.id, id) ?? record;
+    }
+    return record;
+  }
+
   /** What was clicked, as the page's media lists it, or why the page cannot be read. */
   private async find(tab: Tab, clicked: Clicked): Promise<MediaRecord | string | null> {
-    const lookUp = () =>
-      this.knows(tab) ? findClicked(this.deps.store.records(tab.id), clicked) : null;
+    const lookUp = () => this.lookUp(tab, clicked);
     // A file may be known by its request before the page has said what it is called.
     const isFound = () => {
       const found = lookUp();
