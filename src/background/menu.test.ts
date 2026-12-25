@@ -1,20 +1,23 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { fakeBrowser } from 'wxt/testing/fake-browser';
 import { ext, type Browser } from '../platform/browser';
-import { clickedOn, syncMenu } from './menu';
+import { clickedOn, syncMenu, updateMenu } from './menu';
 
 type Item = Browser.contextMenus.CreateProperties;
 let items: Item[];
+let timesMade: number;
 let lastError: { message: string } | undefined;
 
 beforeEach(() => {
   fakeBrowser.reset();
   items = [];
+  timesMade = 0;
   lastError = undefined;
   Object.assign(ext, {
     contextMenus: {
       removeAll: (done: () => void) => {
         items = [];
+        timesMade += 1;
         done();
       },
       create: (item: Item, done: () => void) => {
@@ -85,6 +88,37 @@ describe('syncMenu', () => {
   it('tells when the browser refuses', async () => {
     lastError = { message: 'not now' };
     await expect(syncMenu(true)).rejects.toThrow('not now');
+  });
+});
+
+describe('updateMenu', () => {
+  it('makes the items once in each session of the browser', async () => {
+    // Each time the worker starts, it asks for them.
+    for (const _ of [1, 2, 3]) await updateMenu(true);
+    expect(items).toHaveLength(2);
+    expect(timesMade).toBe(1);
+    // The browser was started again, perhaps with a new version of MediaGrab.
+    await ext.storage.session.clear();
+    await updateMenu(true);
+    expect(timesMade).toBe(2);
+  });
+
+  it('follows the setting, also when it was changed while the worker was stopped', async () => {
+    await updateMenu(true);
+    await updateMenu(false);
+    expect(items).toEqual([]);
+    await updateMenu(false);
+    expect(timesMade).toBe(2);
+    await updateMenu(true);
+    expect(items).toHaveLength(2);
+  });
+
+  it('tries again when the browser had refused', async () => {
+    lastError = { message: 'not now' };
+    await expect(updateMenu(true)).rejects.toThrow('not now');
+    lastError = undefined;
+    await updateMenu(true);
+    expect(items).toHaveLength(2);
   });
 });
 

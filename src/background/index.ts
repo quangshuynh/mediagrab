@@ -31,7 +31,7 @@ import { BadgeUpdater } from './badge';
 import { DetectionService, type StoppedDetectors } from './detection';
 import { DownloadManager } from './downloads';
 import { DetectorRegistration, injectDetector, scanRefusal } from './injection';
-import { clickedOn, makeMenuOnce, syncMenu } from './menu';
+import { clickedOn, updateMenu } from './menu';
 import { PortHub } from './ports';
 import { QuickGrab } from './quick-grab';
 import {
@@ -111,7 +111,7 @@ export function setupBackground(): void {
       }),
     openPopup,
   });
-  const menu = oneAtATime(() => syncMenu(settings.quickGrab.contextMenu));
+  const menu = oneAtATime(() => updateMenu(settings.quickGrab.contextMenu));
 
   const forgetOldMedia = () => store.prune(settings.privacy.mediaRetentionMinutes * 60_000);
 
@@ -127,9 +127,7 @@ export function setupBackground(): void {
     await registration.sync().catch(logError('register the detector'));
     await applyHistoryRetention(settings).catch(logError('apply history retention'));
   })();
-  ready
-    .then(() => makeMenuOnce(menu).catch(logError("add to the browser's menu")))
-    .catch(logError('start'));
+  ready.then(() => menu().catch(logError("add to the browser's menu"))).catch(logError('start'));
 
   const ports = new PortHub({
     store,
@@ -315,11 +313,8 @@ export function setupBackground(): void {
     afterReady((changes: Record<string, { newValue?: unknown }>, area: string) => {
       const change = changes[SETTINGS_STORAGE_KEY];
       if (area !== 'local' || !change) return;
-      const { contextMenu } = settings.quickGrab;
       settings = migrateSettings(change.newValue);
-      if (settings.quickGrab.contextMenu !== contextMenu) {
-        void menu().catch(logError("change the browser's menu"));
-      }
+      void menu().catch(logError("change the browser's menu"));
       stopDetectors(detection.applyRules());
       forgetOldMedia();
       if (!settings.privacy.keepEarlierMedia) store.forgetEarlier();

@@ -61,14 +61,16 @@ export async function syncMenu(shown: boolean): Promise<void> {
 }
 
 /**
- * Makes the items once in each session. The browser keeps them for longer, but
- * it does not tell of every new version: users who load MediaGrab from a folder
- * may replace its files and start the browser again.
+ * Makes the items once in each session, and when the user changes the setting.
+ * The browser keeps them for longer, but it does not tell of every new version:
+ * users who load MediaGrab from a folder may replace its files and start the
+ * browser again. What has been made is remembered, as the worker may have been
+ * stopped when the setting changes.
  */
-export async function makeMenuOnce(make: () => Promise<void>): Promise<void> {
-  if (await sessionGet(MADE_KEY)) return;
-  await make();
-  await sessionSet(MADE_KEY, true);
+export async function updateMenu(shown: boolean): Promise<void> {
+  if ((await sessionGet(MADE_KEY)) === shown) return;
+  await syncMenu(shown);
+  await sessionSet(MADE_KEY, shown);
 }
 
 /** What the menu was opened on; null when it was not one of MediaGrab's items. */
