@@ -1139,6 +1139,20 @@ describe('players and their streams', () => {
     expect(names(reported())).toContain('master.m3u8');
   });
 
+  it('keeps a stream whose manifest took long, though the address changed meanwhile', async () => {
+    startDetector();
+    await settle();
+    const asked = performance.now();
+    await vi.advanceTimersByTimeAsync(300);
+    changeRoute('/while-the-manifest-loads');
+    await vi.advanceTimersByTimeAsync(3000);
+    request('https://cdn.test/film/manifest.mpd', asked, 'fetch', performance.now());
+    // As dash.js does, the player takes hold of its element only then.
+    addPlayer('1', 'The film');
+    await settle();
+    expect(names(reported())).toEqual(['The film', 'manifest.mpd']);
+  });
+
   it('does not list a stream of the page before that is loaded once more', async () => {
     startDetector();
     await settle();

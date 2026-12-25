@@ -73,6 +73,7 @@ export interface Playlist {
 }
 
 type Owner = Pick<Playlist, 'content' | 'possible'>;
+type Times = Pick<PlaylistRequest, 'at' | 'answeredAt'>;
 
 interface PlaylistRequest {
   url: string;
@@ -87,7 +88,7 @@ interface PlaylistRequest {
   byBrowser: boolean;
 }
 
-/** A player asks for its playlist shortly before or after it begins to load. */
+/** A player asks for its playlist shortly before or after it begins to load, or begins with the answer. */
 const NEAR_MS = 2000;
 /** Many do both at once. */
 const AT_ONCE_MS = 100;
@@ -186,7 +187,7 @@ export class PlaybackLog {
     const known = new Map<string, Playlist>();
     for (const request of this.requests) {
       const before = known.get(request.key) ?? null;
-      const finished = request.byBrowser ? [] : this.finishedAt(request.at);
+      const finished = request.byBrowser ? [] : this.finishedAt(request);
       const others = [...known.values()].filter((other) => other !== before);
       const owner = this.ownerOf(request, finished, before, others);
       // The browser may load a stream for a moment between two videos of a script. That is not
@@ -230,18 +231,19 @@ export class PlaybackLog {
   }
 
   /** The players that streamed through Media Source then. */
-  private playersAt(at: number): Content[] {
+  private playersAt(request: Times): Content[] {
     return this.contents.filter(
-      (content) => content.mediaSource && (began(content, at) || mayLast(content, at)),
+      (content) => content.mediaSource && (began(content, request) || mayLast(content, request.at)),
     );
   }
 
   /** What the browser may have played by itself then: streams that the page names. */
-  private playedByBrowser(at: number): Content[] {
+  private playedByBrowser(request: Times): Content[] {
+    const { at } = request;
     const streams = this.contents.filter(
       (content) =>
         content.addresses.some((address) => PLAYLIST_PATTERN.test(address)) &&
-        (began(content, at) || mayLast(content, at)),
+        (began(content, request) || mayLast(content, at)),
     );
     // It asks for nothing before it begins.
     const begun = streams.filter(({ startedAt }) => (startedAt ?? 0) <= at + NOTICED_MS);
@@ -284,7 +286,10 @@ export class PlaybackLog {
     if (known !== undefined) return known;
     const start = content.startedAt ?? 0;
     const near = this.requests.filter(
-      ({ at, byBrowser }) => !byBrowser && at > start - NEAR_MS && at <= start + AT_ONCE_MS,
+      ({ at, answeredAt, byBrowser }) =>
+        !byBrowser &&
+        at <= start + AT_ONCE_MS &&
+        (at > start - NEAR_MS || hasWaited(answeredAt, start)),
     );
     const streams = near.filter(({ rendition }) => !rendition);
     const opening =
@@ -296,9 +301,9 @@ export class PlaybackLog {
   }
 
   /** Those of them that had all of their video, unless that leaves none that could have asked. */
-  private finishedAt(at: number): Content[] {
-    const players = this.playersAt(at);
-    const finished = players.filter(({ loadedAt }) => loadedAt != null && loadedAt < at);
+  private finishedAt(request: Times): Content[] {
+    const players = this.playersAt(request);
+    const finished = players.filter(({ loadedAt }) => loadedAt != null && loadedAt < request.at);
     return finished.length < players.length ? finished : [];
   }
 
@@ -314,12 +319,12 @@ export class PlaybackLog {
         identifiers.has(request.key) || (identifier != null && identifiers.has(identifier)),
     );
     if (named.length > 0) {
-      const then = named.filter((content) => began(content, at) || mayLast(content, at));
+      const then = named.filter((content) => began(content, request) || mayLast(content, at));
       if (!byBrowser && then.every((content) => isOver(content, at))) {
         // Asked for once more when its element began anew, and nothing else since: it goes on there.
-        const next = this.playersAt(at).find(
+        const next = this.playersAt(request).find(
           (content) =>
-            began(content, at) &&
+            began(content, request) &&
             !named.includes(content) &&
             named.some(({ element }) => element === content.element),
         );
@@ -342,11 +347,11 @@ export class PlaybackLog {
     }
     if (byBrowser) {
       if (before) return { content: before.content, possible: before.possible };
-      return among(this.playedByBrowser(at), at);
+      return among(this.playedByBrowser(request), at);
     }
-    const unfinished = this.playersAt(at).filter((content) => !finished.includes(content));
+    const unfinished = this.playersAt(request).filter((content) => !finished.includes(content));
     const players = this.askingFor(request, unfinished);
-    const loading = players.filter((content) => began(content, at));
+    const loading = players.filter((content) => began(content, request));
     // A page may also load a video in advance while another one plays.
     const owner = loading.length > 0 ? among(loading, at) : { content: null, possible: players };
     if (!before) return owner;
@@ -495,13 +500,10 @@ export function mayHaveBegunWith({ startedAt }: Content, playlist: Playlist): bo
   return Math.abs(first - startedAt) <= AT_ONCE_MS || hasWaited(playlist.answeredAt, startedAt);
 }
 
-/** Whether it began to load about then, and had not ended yet. */
-function began(content: Content, at: number): boolean {
-  return (
-    content.startedAt != null &&
-    Math.abs(content.startedAt - at) <= NEAR_MS &&
-    (content.endedAt ?? Infinity) > at
-  );
+/** Whether it began to load about then, or when the answer was there, and had not ended yet. */
+function began({ startedAt, endedAt }: Content, { at, answeredAt }: Times): boolean {
+  if (startedAt == null || (endedAt ?? Infinity) <= at) return false;
+  return Math.abs(startedAt - at) <= NEAR_MS || hasWaited(answeredAt, startedAt);
 }
 
 /** Whether a player began when the answer to this had come, or just when it was asked for. */

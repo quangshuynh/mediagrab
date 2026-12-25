@@ -360,6 +360,27 @@ describe('PlaybackLog', () => {
     expect(owners()).toEqual({ b7Kq: 'm1-1' });
   });
 
+  it('also when the player waits long for the answer', () => {
+    log.noteRequest(master(LESSON_1), 1000, false, 5000);
+    plays('m1', 'one', 5010);
+    expect(owners()).toEqual({ b7Kq: 'm1-1' });
+  });
+
+  it('also when another one played until then', () => {
+    plays('m1', 'one', 100);
+    log.noteRequest(master(LESSON_1), 105);
+    log.noteRequest(master(LESSON_2), 20_000, false, 24_000);
+    log.noteGone('m1', 24_009);
+    plays('m2', 'two', 24_010);
+    expect(owners()).toEqual({ b7Kq: 'm1-1', d4Lp: 'm2-1' });
+  });
+
+  it('has nothing to do with a player that begins long after a slow answer', () => {
+    log.noteRequest(master(LESSON_1), 1000, false, 5000);
+    plays('m1', 'one', 5500);
+    expect(owners()).toEqual({ b7Kq: [] });
+  });
+
   it('names all players that may have asked when several did at once', () => {
     plays('m1', 'one', 100);
     plays('m2', 'two', 120);
