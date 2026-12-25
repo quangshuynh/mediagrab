@@ -223,6 +223,36 @@ describe('PlaybackLog', () => {
     expect(owners()).toEqual({ b7Kq: ['m1-1', 'm2-1'] });
   });
 
+  describe('two players that load the same stream one after the other', () => {
+    const LIVE = 'https://cdn.test/hls/master.m3u8';
+
+    it('asked each by the request next to its own beginning', () => {
+      plays('m1', 'first', 100);
+      log.noteRequest(LIVE, 105);
+      expect(log.playlists()[0]?.content).toMatchObject({ element: 'm1' });
+      plays('m2', 'second', 900);
+      log.noteRequest(LIVE, 905);
+      // The second began near the first request too, but has one of its own.
+      expect(log.playlists()[0]?.content).toMatchObject({ element: 'm1' });
+    });
+
+    it('also when the video is named near both', () => {
+      plays('m1', 'first', 100, [LESSON_1]);
+      log.noteRequest(master(LESSON_1), 105);
+      plays('m2', 'second', 900, [LESSON_1]);
+      log.noteRequest(master(LESSON_1), 905);
+      expect(owners()).toEqual({ b7Kq: 'm1-1' });
+    });
+
+    it('may both have asked when that happened only once', () => {
+      plays('m1', 'first', 100);
+      log.noteRequest(LIVE, 105);
+      plays('m2', 'second', 900);
+      expect(log.playlists()[0]).toMatchObject({ content: null });
+      expect(log.playlists()[0]?.possible.map(({ element }) => element)).toEqual(['m1', 'm2']);
+    });
+  });
+
   describe('a player that has all of its video', () => {
     const possible = (name: string) => (owners() as Record<string, unknown>)[name];
     const finished = () =>
@@ -328,7 +358,7 @@ describe('PlaybackLog', () => {
     // The page puts a new player in the place of the first, whose end is noticed a little later.
     plays('m2', 'two', 400, [LESSON_1]);
     log.noteRequest(master(LESSON_1), 405);
-    expect(owners()).toEqual({ b7Kq: ['m1-1', 'm2-1'] });
+    expect(owners()).toEqual({ b7Kq: 'm1-1' });
     log.noteGone('m1', 480);
     expect(owners()).toEqual({ b7Kq: 'm2-1' });
   });
