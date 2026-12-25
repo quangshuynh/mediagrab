@@ -346,6 +346,15 @@ describe('fetchManifest', () => {
     await expect(pieces.next()).rejects.toMatchObject({ request: { readable: false } });
   });
 
+  it('is not sure of a server that it read with cookies: access may have ended with the tab', async () => {
+    vi.stubGlobal('fetch', () => Promise.resolve(new Response('#EXTM3U')));
+    await fetchManifest('https://own-lists.test/master.m3u8');
+    vi.stubGlobal('fetch', () => Promise.reject(new TypeError('Failed to fetch')));
+    await expect(fetchManifest('https://own-lists.test/720p.m3u8')).rejects.toMatchObject({
+      request: { status: null, readable: false },
+    });
+  });
+
   it('tells a server that says nothing from one that cannot be reached', async () => {
     vi.useFakeTimers();
     try {

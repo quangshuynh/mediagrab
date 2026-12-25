@@ -51,8 +51,7 @@ const credentialsByOrigin = new Map<string, RequestCredentials>();
  * Servers that have sent pieces of streams. The browser reports a server that
  * MediaGrab may not read just like one that is out of reach: these can only be
  * out of reach. Playlists do not count: a server may let everyone read those,
- * but not the pieces. For another playlist it is enough that the server has
- * answered before (see `credentialsByOrigin`).
+ * but not the pieces.
  */
 const readable = new Set<string>();
 
@@ -183,7 +182,9 @@ export async function fetchManifest(
     const text = await readText(connection.read(response), 'The manifest is too large.');
     return { text, url: response.url || url };
   } catch (error) {
-    throw networkError(error, 'the manifest', url, credentialsByOrigin.has(originKey(url)));
+    // Where cookies are taken, access may have ended with the tab. What needs none stays readable.
+    const isOpen = credentialsByOrigin.get(originKey(url)) === 'omit';
+    throw networkError(error, 'the manifest', url, isOpen);
   } finally {
     connection.close();
   }
