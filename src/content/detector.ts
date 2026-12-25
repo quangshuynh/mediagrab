@@ -204,6 +204,8 @@ class Detector implements DetectorHandle {
   private resourceBufferFull = false;
   private readonly getShadowRoot = contentShadowRootGetter();
   private readonly watchedShadowRoots = new WeakSet<ShadowRoot>();
+  /** Where media events are listened to. Pages drop components, which must not be kept alive. */
+  private listeningTo: Array<WeakRef<Document | ShadowRoot>> = [];
   private shadowRootCount = 0;
   private readonly frameOrigins = new Set<string>();
   private readonly cleanups: Array<() => void> = [];
@@ -261,6 +263,11 @@ class Detector implements DetectorHandle {
     for (const timer of this.lengthTimers.values()) clearTimeout(timer);
     this.lengthTimers.clear();
     for (const cleanup of this.cleanups.splice(0)) cleanup();
+    for (const root of this.listeningTo.splice(0)) {
+      for (const type of MEDIA_EVENTS) {
+        root.deref()?.removeEventListener(type, this.onMediaEvent, { capture: true });
+      }
+    }
     this.queue = [];
     this.gone = [];
     this.requests = [];
@@ -578,8 +585,10 @@ class Detector implements DetectorHandle {
    * so each shadow root found is observed on its own.
    */
   private watchShadowRoots(roots: ShadowRoot[]): void {
-    for (const root of roots) {
-      if (this.watchedShadowRoots.has(root)) continue;
+    const found = roots.filter((root) => !this.watchedShadowRoots.has(root));
+    if (found.length === 0) return;
+    this.listeningTo = this.listeningTo.filter((root) => root.deref());
+    for (const root of found) {
       this.watchedShadowRoots.add(root);
       this.shadowRootCount += 1;
       this.observer?.observe(root, MUTATION_OPTIONS);
@@ -805,11 +814,7 @@ class Detector implements DetectorHandle {
     for (const type of MEDIA_EVENTS) {
       root.addEventListener(type, this.onMediaEvent, { capture: true, passive: true });
     }
-    this.cleanups.push(() => {
-      for (const type of MEDIA_EVENTS) {
-        root.removeEventListener(type, this.onMediaEvent, { capture: true });
-      }
-    });
+    this.listeningTo.push(new WeakRef(root));
   }
 
   private listen(): void {

@@ -132,6 +132,41 @@ test.describe('automatic detection', () => {
     expect(records.find((record) => record.url.endsWith('/tone.flac'))?.category).toBe('audio');
   });
 
+  test('does not keep components in memory that the page has dropped', async ({ mg }) => {
+    const page = await mg.openPage('/empty.html');
+    await expect.poll(async () => (await mg.tabState(await mg.tabId(page))).scanned).toBe(true);
+    const cdp = await mg.context.newCDPSession(page);
+    const shadowRoots = async (): Promise<number> => {
+      await cdp.send('HeapProfiler.collectGarbage');
+      const { result } = await cdp.send('Runtime.evaluate', { expression: 'ShadowRoot.prototype' });
+      const { objects } = await cdp.send('Runtime.queryObjects', {
+        prototypeObjectId: result.objectId ?? '',
+      });
+      const found = { objectId: objects.objectId ?? '' };
+      const { result: count } = await cdp.send('Runtime.callFunctionOn', {
+        ...found,
+        functionDeclaration: 'function () { return this.length; }',
+        returnByValue: true,
+      });
+      // Until then the answer keeps them in memory itself.
+      await cdp.send('Runtime.releaseObject', found);
+      return Number(count.value);
+    };
+    await page.evaluate(() => {
+      for (let index = 0; index < 50; index += 1) {
+        const card = document.createElement('div');
+        const root = card.attachShadow({ mode: 'open' });
+        if (index === 0) root.innerHTML = '<video src="/media/video/sample.mp4"></video>';
+        document.body.append(card);
+      }
+    });
+    // MediaGrab has looked into them.
+    await mg.waitForRecords(await mg.tabId(page), ([record]) => record?.domSources[0] === 'video');
+    expect(await shadowRoots()).toBe(50);
+    await page.evaluate(() => document.body.replaceChildren());
+    await expect.poll(shadowRoots).toBe(0);
+  });
+
   test('lists media that a page loads only in sight, each once, before and after', async ({
     mg,
   }) => {
