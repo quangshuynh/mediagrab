@@ -203,6 +203,19 @@ describe('groupAssets', () => {
     expect(outlines([image, film, second])).toHaveLength(3);
   });
 
+  it('puts the qualities of a stream under the file that stands for both', () => {
+    const records = tied(
+      played(`https://stream.video.test/${LESSON}.m3u8`, 'm1', { title: 'Lesson 1' }),
+      played('https://a.test/lesson-1.mp4', 'm1', { title: 'Lesson 1' }),
+      quality('one'),
+    );
+    const { assets, unassigned } = groupAssets(records);
+    expect(assets.map(outline)).toEqual([
+      { primary: 'Lesson 1', alternatives: ['Lesson 1'], parts: 1 },
+    ]);
+    expect(unassigned).toEqual([]);
+  });
+
   it('keeps every record, each in one place', () => {
     const records = tied(
       player('m1', 'Lesson 1'),

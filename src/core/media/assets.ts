@@ -119,6 +119,11 @@ export function groupAssets<R extends MediaRecord>(records: readonly R[]): Asset
   /** The entry for what an element plays. Files that it plays come before what else it is known by. */
   const byPlayback = new Map<string, Asset<R>>();
   const entries = [...assets.values()];
+  const entryOf = new Map(
+    entries.flatMap((asset) =>
+      [asset.primary, ...asset.alternatives].map((record) => [record.id, asset] as const),
+    ),
+  );
   const files = entries.filter((asset) => isPlayed(asset.primary));
   for (const asset of [...files, ...entries]) {
     const { primary, alternatives } = asset;
@@ -137,7 +142,7 @@ export function groupAssets<R extends MediaRecord>(records: readonly R[]): Asset
       if (parent) parent.subtitles.push(record);
       else assets.set(record.id, assetOf(record));
     } else if (record.partOf) {
-      const parent = assets.get(record.partOf.stream ?? '');
+      const parent = entryOf.get(record.partOf.stream ?? '');
       if (parent) parent.parts.push(record);
       else unassigned.push(record);
     }
