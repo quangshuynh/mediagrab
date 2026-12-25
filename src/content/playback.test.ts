@@ -205,6 +205,95 @@ describe('PlaybackLog', () => {
       expect(log.playlists()).toMatchObject([{ url: STREAM, content: { play: 2 } }]);
     });
 
+    describe('that the browser turns to by itself once a script lets go', () => {
+      const QUALITY = 'https://cdn.test/lesson-1/720p.m3u8';
+      const LAST = 'https://cdn.test/lesson-3/master.m3u8';
+      const browserAsks = (url: string, at: number) => log.noteRequest(url, at, true);
+      const shown = () => log.playlists().map(({ url, content }) => [url, content?.play]);
+
+      it.each([5, 40, 150, 1500])('are not the next video, %i ms later', (pause) => {
+        streams('one', [STREAM], 100);
+        log.noteRequest(STREAM, 110);
+        expect(chooses([STREAM], 60_000).play).toBe(1);
+        browserAsks(STREAM, 60_002);
+        browserAsks(QUALITY, 60_003);
+        const next = streams('two', [STREAM], 60_000 + pause);
+        expect(next).toMatchObject({ play: 2, leftover: [STREAM] });
+        log.noteRequest(NEXT, 60_001 + pause);
+        expect(shown()).toEqual([
+          [STREAM, 1],
+          [QUALITY, 1],
+          [NEXT, 2],
+        ]);
+      });
+
+      it('are not news when another video was shown in between', () => {
+        streams('one', [STREAM], 100);
+        log.noteRequest(STREAM, 110);
+        streams('two', [STREAM], 60_000);
+        log.noteRequest(NEXT, 60_010);
+        const left = chooses([STREAM], 90_000);
+        expect(left).toMatchObject({ addresses: [STREAM], leftover: [STREAM] });
+        browserAsks(STREAM, 90_002);
+        browserAsks(QUALITY, 90_003);
+        const last = streams('three', [STREAM], 90_050);
+        expect(last).toMatchObject({ play: left.play + 1, leftover: [STREAM] });
+        log.noteRequest(LAST, 90_060);
+        expect(shown()).toEqual([
+          [STREAM, 1],
+          [NEXT, 2],
+          [QUALITY, left.play],
+          [LAST, last.play],
+        ]);
+      });
+
+      it('are apart from the next one, which the browser may play by itself as well', () => {
+        streams('one', [STREAM], 100);
+        log.noteRequest(STREAM, 110);
+        chooses([STREAM], 60_000);
+        browserAsks(QUALITY, 60_010);
+        expect(chooses([NEXT], 60_100).play).toBe(2);
+        browserAsks(NEXT, 60_102);
+        browserAsks('https://cdn.test/lesson-2/720p.m3u8', 60_110);
+        expect(log.playlists().map(({ content }) => content?.play)).toEqual([1, 1, 2, 2]);
+      });
+
+      it.each([
+        [60_002, 60_035],
+        [60_037, 60_035],
+        [60_002, 60_045],
+      ])('are played again when the script asks for them anew (%i, %i)', (browser, script) => {
+        streams('one', [STREAM], 100);
+        log.noteRequest(STREAM, 110);
+        chooses([STREAM], 60_000);
+        browserAsks(STREAM, browser);
+        streams('two', [STREAM], 60_040);
+        log.noteRequest(STREAM, script);
+        expect(shown()).toEqual([[STREAM, 2]]);
+      });
+
+      it('go on in an element that the page gives their address', () => {
+        plays('m1', 'one', 100);
+        log.noteRequest(STREAM, 110);
+        // The script gives up, and leaves it to the browser.
+        expect(chooses([STREAM], 60_000).play).toBe(2);
+        browserAsks(STREAM, 60_002);
+        browserAsks(QUALITY, 60_004);
+        expect(shown()).toEqual([
+          [STREAM, 2],
+          [QUALITY, 2],
+        ]);
+      });
+    });
+
+    it('are not asked for by a script when the browser plays them', () => {
+      log.noteElement('m1', { ...NOTHING, addresses: [STREAM], at: 100 });
+      plays('m2', 'two', 120);
+      log.noteRequest(STREAM, 101, true);
+      log.noteRequest('https://cdn.test/a1/720p.m3u8', 125, true);
+      expect(log.playlists().map(({ content }) => content?.element)).toEqual(['m1', 'm1']);
+    });
+
     it('are played once more by the next player, unless that asked for something else', () => {
       streams('one', [STREAM], 100);
       log.noteRequest(STREAM, 110);

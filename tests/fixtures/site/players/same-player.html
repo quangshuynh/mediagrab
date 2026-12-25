@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Lessons · Example Academy</title><link rel="stylesheet" href="/assets/site.css"></head>
+<body>
+<header><h1>One player for all lessons</h1><p>The markup goes on naming the stream of the first lesson, while a script plays one lesson after the other.</p></header>
+<nav id="lessons" aria-label="Lessons"></nav>
+<main></main>
+<script src="/assets/mini-player.js"></script>
+<script src="/assets/signed-streams.js"></script>
+<script>
+  // What the page does is set in its address:
+  //   gap=MS   the script lets go of the element this long before it plays the next lesson. The
+  //            browser then turns to the stream in the markup by itself, if it can play such streams.
+  //   routes   each lesson has an address of its own
+  //   run=ID   marks the requests of one test in the server's log
+  const options = new URLSearchParams(location.search);
+  const delivery = 'http://localhost:' + (Number(location.port) + 1);
+  const address = (lesson) => SignedStreams.address(delivery, SignedStreams.assetOf(lesson), options);
+
+  const video = document.createElement('video');
+  Object.assign(video, { controls: true, muted: true, width: 320, height: 180, title: 'Lesson 1' });
+  const source = document.createElement('source');
+  Object.assign(source, { type: 'application/vnd.apple.mpegurl', src: address(1) });
+  video.append(source);
+  document.querySelector('main').append(video);
+
+  async function open(lesson) {
+    if (options.has('routes')) {
+      const query = new URLSearchParams(options);
+      query.set('lesson', String(lesson));
+      history.pushState({}, '', '?' + query);
+    }
+    video.removeAttribute('src');
+    video.load();
+    await new Promise((done) => setTimeout(done, Number(options.get('gap') ?? 0)));
+    video.title = `Lesson ${lesson}`;
+    await MiniPlayer.playHls(video, lesson === 1 ? source.src : address(lesson));
+  }
+
+  for (const lesson of [1, 2, 3]) {
+    const button = document.createElement('button');
+    button.dataset.lesson = String(lesson);
+    button.textContent = `Lesson ${lesson}`;
+    button.addEventListener('click', () => void open(lesson));
+    document.getElementById('lessons').append(button, ' ');
+  }
+  void MiniPlayer.playHls(video, source.src);
+</script>
+</body>
+</html>

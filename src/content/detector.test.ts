@@ -49,12 +49,12 @@ class BrowserNotes {
   disconnect(): void {}
 }
 
-const requestEntry = (name: string, startTime = performance.now()) =>
-  ({ name, startTime, initiatorType: 'fetch' }) as PerformanceResourceTiming;
+const requestEntry = (name: string, startTime = performance.now(), initiatorType = 'fetch') =>
+  ({ name, startTime, initiatorType }) as PerformanceResourceTiming;
 
-/** A script of the page loads something. */
-function request(url: string, startTime?: number): void {
-  const entry = requestEntry(url, startTime);
+/** A script of the page loads something, or the element that is named. */
+function request(url: string, startTime?: number, initiatorType?: string): void {
+  const entry = requestEntry(url, startTime, initiatorType);
   for (const { type, deliver } of observers) if (type === 'resource') deliver([entry]);
 }
 
@@ -503,6 +503,81 @@ describe('players and their streams', () => {
       give('https://cdn.test/lesson-3.mp4');
       await settle();
       expect(played()).toEqual([['lesson-3.mp4', 'video', 3]]);
+    });
+
+    describe('and the browser turns to that once a script lets go', () => {
+      const QUALITY = 'https://manifest.cdn.test/v1/c7Qq/rendition.m3u8';
+      const LATER = 'https://manifest.cdn.test/v1/d8Rr/rendition.m3u8';
+      /** The browser plays by itself what the page still names. */
+      const turnBack = async (quality: string, pause: number) => {
+        const video = document.querySelector('video')!;
+        video.removeAttribute('src');
+        Object.defineProperty(video, 'currentSrc', { value: STREAM, configurable: true });
+        video.dispatchEvent(new Event('loadstart'));
+        await vi.advanceTimersByTimeAsync(5);
+        for (const url of [STREAM, quality]) request(url, performance.now(), 'video');
+        await vi.advanceTimersByTimeAsync(pause);
+        Reflect.deleteProperty(video, 'currentSrc');
+      };
+      const goOn = async (lesson: number) => {
+        document.querySelector('video')!.title = `Lesson ${lesson}`;
+        give(`blob:https://site.test/${lesson}`);
+        request(`https://cdn.test/lesson-${lesson}/master.m3u8`);
+        await settle();
+      };
+      /** What was reported since, and has not gone again. */
+      const kept = () => {
+        const left = gone().map(({ url }) => url);
+        return reported().flatMap(({ url, play }) =>
+          left.includes(url) ? [] : [[url.replace(/^.*\.test\//, ''), play]],
+        );
+      };
+      const open = async () => {
+        document.body.innerHTML = `<video controls title="Lesson 1"><source src="${STREAM}"></video>`;
+        startDetector();
+        await settle();
+        give('blob:https://site.test/1');
+        request(STREAM);
+        await settle();
+        sent = [];
+      };
+
+      it.each([10, 3000])('has nothing of it on the next page, %i ms later', async (pause) => {
+        await open();
+        changeRoute(`/left-over-2-${pause}`);
+        await turnBack(QUALITY, pause);
+        await goOn(2);
+        const second = [
+          ['2', 2],
+          ['lesson-2/master.m3u8', 2],
+        ];
+        expect(kept()).toEqual(second);
+        // The background has seen the request, too, and cannot tell what it was for.
+        expect(gone().map(({ url }) => url)).toContain(QUALITY);
+        sent = [];
+        changeRoute(`/left-over-3-${pause}`);
+        await turnBack(LATER, pause);
+        await goOn(3);
+        expect(kept().filter(([url]) => url !== '2')).toEqual([
+          ['3', 4],
+          ['lesson-3/master.m3u8', 4],
+        ]);
+        expect(gone().map(({ url }) => url)).toContain(LATER);
+      });
+
+      it('leaves the stream alone that the same page has played before', async () => {
+        await open();
+        await turnBack(QUALITY, 10);
+        await goOn(2);
+        await turnBack(LATER, 10);
+        await goOn(3);
+        const streams = kept().filter(([url]) => String(url).endsWith('master.m3u8'));
+        expect(streams.filter(([, play]) => play !== 1)).toEqual([
+          ['lesson-2/master.m3u8', 2],
+          ['lesson-3/master.m3u8', 4],
+        ]);
+        expect(gone().map(({ url }) => url)).toEqual([LATER]);
+      });
     });
 
     it('is tied to the stream that the page names, and then to the next one', async () => {

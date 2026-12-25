@@ -1129,7 +1129,7 @@ describe('TabStore pieces of a stream', () => {
     const loaded = (name: string, size?: number) =>
       classified(`https://cdn.test/${name}`, { method: 'network', requestType: 'media', size });
     const element = classified('https://cdn.test/index.m3u8', { domSource: 'video' });
-    store.ingest(1, [loaded('init.mp4', 846), element], 0);
+    store.ingest(1, [loaded('header.mp4', 846), element], 0);
     store.ingest(
       1,
       ['1.mp4', '2.mp4', '3.mp4'].map((name) => loaded(name)),
@@ -1435,6 +1435,39 @@ describe('TabStore pages whose route changes', () => {
     store.ingest(1, [image(false)], 0);
     store.leave(1, [image(true)]);
     expect(store.records(1)).toHaveLength(1);
+  });
+
+  describe('while requests alone tell of a playlist on the new route', () => {
+    const QUALITY = 'https://manifest.video.test/v1/c7Qq/rendition.m3u8';
+    const seen = () => {
+      const { store, goOn } = start();
+      goOn();
+      const request = classified(QUALITY, { method: 'network' });
+      store.ingest(1, [request], 0, { fromNetwork: true });
+      expect(store.records(1)).toHaveLength(1);
+      return store;
+    };
+
+    it('forgets it once the page knows that it is for nothing there', () => {
+      const store = seen();
+      store.leave(1, [loaded(QUALITY, 'm1')]);
+      expect(store.records(1)).toEqual([]);
+    });
+
+    it('believes the page that it was for the video before, which leaves later', () => {
+      const store = seen();
+      store.ingest(1, [loaded(QUALITY, 'm1', { inherited: true })], 0);
+      expect(store.records(1)).toHaveLength(1);
+      store.leave(1, [loaded(QUALITY, 'm1', { inherited: true })]);
+      expect(store.records(1)).toEqual([]);
+    });
+
+    it('keeps it once the page has asked for it on this route', () => {
+      const store = seen();
+      store.ingest(1, [loaded(QUALITY, 'm2')], 0);
+      store.leave(1, [loaded(QUALITY, 'm1', { inherited: true })]);
+      expect(store.records(1)).toHaveLength(1);
+    });
   });
 
   it('ignores late answers for the qualities of the stream before, too', () => {

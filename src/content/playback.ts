@@ -12,6 +12,9 @@ import { playlistKey, playlistNames } from '../core/media/canonical';
  * Of the page's text the log keeps nothing but identifiers.
  */
 
+/** Addresses of playlists. */
+export const PLAYLIST_PATTERN = /\.(m3u8|mpd)(?:$|[?#;])/i;
+
 /** One thing that a media element plays, until it goes on to the next. */
 export interface Content {
   element: string;
@@ -23,12 +26,13 @@ export interface Content {
   endedAt: number | null;
   /** When it was seen to have all of its video. */
   loadedAt: number | null;
+  /** A script feeds the element, or did so until the browser took over. */
   mediaSource: boolean;
   /** Its own address, or all that the page names for the same video. */
   addresses: string[];
   /** What the page named besides when this began. */
   offered: string[];
-  /** Those of them that it had named already for what the element played before. */
+  /** What of this it had named already for what the element played before. */
   leftover: string[];
   /** Identifiers of the video near the element, and the keys of its own addresses. */
   identifiers: Set<string>;
@@ -56,6 +60,8 @@ export interface Playlist {
   possible: Content[];
   /** What had all of its video when this was asked for, so that something else needed it. */
   finished: Content[];
+  /** No script asked for it: the browser did, to play a stream by itself. */
+  byBrowser: boolean;
 }
 
 type Owner = Pick<Playlist, 'content' | 'possible'>;
@@ -65,6 +71,8 @@ interface PlaylistRequest {
   key: string;
   identifier: string | null;
   at: number;
+  /** The browser asked for it, to play a stream by itself. */
+  byBrowser: boolean;
 }
 
 /** A player asks for its playlist shortly before or after it begins to load. */
@@ -98,11 +106,11 @@ export class PlaybackLog {
         now.addresses.some((address) => known.addresses.includes(address)));
     if (known && same) {
       if (now.addresses.length > 0) {
-        if (isEmpty) Object.assign(known, beginning(now, []));
+        if (isEmpty) Object.assign(known, beginning(now, null));
         else known.addresses = [...now.addresses, ...namedFor(known, now)];
       }
       if (takenOver) known.startedAt = now.at ?? known.startedAt;
-      known.mediaSource = now.mediaSource || (now.addresses.length === 0 && known.mediaSource);
+      known.mediaSource ||= now.mediaSource;
       known.endedAt = null;
       for (const identifier of identifiersOf(now, known.addresses)) {
         known.identifiers.add(identifier);
@@ -111,7 +119,7 @@ export class PlaybackLog {
       return known;
     }
     if (known) known.endedAt ??= now.at ?? known.startedAt ?? 0;
-    const begun = beginning(now, known ? [...known.addresses, ...known.offered] : []);
+    const begun = beginning(now, known ?? null);
     const content: Content = {
       element,
       play: (known?.play ?? this.forgottenPlays) + 1,
@@ -145,10 +153,10 @@ export class PlaybackLog {
     return this.current.get(element) ?? null;
   }
 
-  noteRequest(url: string, at: number): void {
+  noteRequest(url: string, at: number, byBrowser = false): void {
     if (this.requests.some((request) => request.at === at && request.url === url)) return;
     const { key, identifier } = playlistNames(url);
-    this.requests.push({ url, at, key, identifier });
+    this.requests.push({ url, at, key, identifier, byBrowser });
     this.requests.sort((a, b) => a.at - b.at);
     if (this.requests.length > MAX_REQUESTS) this.requests.shift();
   }
@@ -157,14 +165,22 @@ export class PlaybackLog {
   playlists(): Playlist[] {
     const known = new Map<string, Playlist>();
     for (const request of this.requests) {
-      const before = known.get(request.key);
-      const finished = this.finishedAt(request.at);
+      const before = known.get(request.key) ?? null;
+      const finished = request.byBrowser ? [] : this.finishedAt(request.at);
+      const others = [...known.values()].filter((other) => other !== before);
+      const owner = this.ownerOf(request, finished, before, others);
+      // The browser may load a stream for a moment between two videos of a script. That is not
+      // another playback of the stream.
+      const { content } = owner;
+      const isFallback = content != null && (content.mediaSource || isLeftOver(content));
+      if (before && request.byBrowser && isFallback) continue;
       known.delete(request.key);
       known.set(request.key, {
         url: request.url,
         times: [...(before?.times ?? []), request.at],
         finished: [...new Set([...(before?.finished ?? []), ...finished])],
-        ...this.ownerOf(request, finished, before ?? null, [...known.values()]),
+        byBrowser: request.byBrowser && before?.byBrowser !== false,
+        ...owner,
       });
     }
     return [...known.values()];
@@ -181,6 +197,18 @@ export class PlaybackLog {
     );
   }
 
+  /** What the browser may have played by itself then: streams that the page names. */
+  private playedByBrowser(at: number): Content[] {
+    const streams = this.contents.filter(
+      (content) =>
+        content.addresses.some((address) => PLAYLIST_PATTERN.test(address)) &&
+        (began(content, at) || mayLast(content, at)),
+    );
+    // It asks for nothing before it begins.
+    const begun = streams.filter(({ startedAt }) => (startedAt ?? 0) <= at + NOTICED_MS);
+    return begun.length > 0 ? begun : streams;
+  }
+
   /** Those of them that had all of their video, unless that leaves none that could have asked. */
   private finishedAt(at: number): Content[] {
     const players = this.playersAt(at);
@@ -194,14 +222,14 @@ export class PlaybackLog {
     before: Playlist | null,
     others: Playlist[],
   ): Owner {
-    const { at, identifier } = request;
+    const { at, identifier, byBrowser } = request;
     const named = this.contents.filter(
       ({ identifiers }) =>
         identifiers.has(request.key) || (identifier != null && identifiers.has(identifier)),
     );
     if (named.length > 0) {
       const then = named.filter((content) => began(content, at) || mayLast(content, at));
-      if (then.every((content) => isOver(content, at))) {
+      if (!byBrowser && then.every((content) => isOver(content, at))) {
         // Asked for once more when its element began anew, and nothing else since: it goes on there.
         const next = this.playersAt(at).find(
           (content) =>
@@ -225,6 +253,10 @@ export class PlaybackLog {
       if (content) return { content, possible: [] };
       if (before?.content) return { content: before.content, possible: [] };
       return (before && this.askedAgain(then, request)) ?? owner;
+    }
+    if (byBrowser) {
+      if (before) return { content: before.content, possible: before.possible };
+      return among(this.playedByBrowser(at), at);
     }
     const players = this.playersAt(at).filter((content) => !finished.includes(content));
     const loading = players.filter((content) => began(content, at));
@@ -291,13 +323,18 @@ export class PlaybackLog {
 
 /**
  * What an element plays from now on. A script that streams plays what the page
- * names for the element, unless that was there for the video `before`. Where
+ * names for the element, unless that was there for the video before. Where
  * only files are named, it may as well play something else.
  */
 function beginning(
   now: Playing,
-  before: string[],
+  known: Content | null,
 ): Pick<Content, 'startedAt' | 'addresses' | 'offered' | 'leftover'> {
+  const before = known ? [...known.addresses, ...known.offered] : [];
+  // When a script lets go of the element, the browser turns to what is left in the page.
+  const left = known?.mediaSource
+    ? now.addresses.filter((address) => known.leftover.includes(address))
+    : [];
   const urls = now.offered.map(({ url }) => url);
   const fresh = now.offered.filter(({ url }) => !before.includes(url));
   const isStream = now.mediaSource && fresh.some(({ playlist }) => playlist);
@@ -305,8 +342,13 @@ function beginning(
     startedAt: now.at,
     addresses: [...now.addresses, ...(isStream ? fresh.map(({ url }) => url) : [])],
     offered: urls,
-    leftover: urls.filter((url) => before.includes(url)),
+    leftover: [...left, ...urls.filter((url) => before.includes(url))],
   };
+}
+
+/** Whether nobody chose to play this: a script has only let go of the element for a moment. */
+export function isLeftOver({ addresses, leftover }: Content): boolean {
+  return addresses.some((address) => leftover.includes(address));
 }
 
 /** What the page still names of the files that an element plays. */
@@ -316,7 +358,7 @@ function namedFor({ addresses }: Content, now: Playing): string[] {
 
 /** Whether a script plays from now on what the browser was to play: a stream that the page names. */
 function takesOver(known: Content, now: Playing): boolean {
-  if (known.mediaSource || !now.mediaSource) return false;
+  if (known.mediaSource || isLeftOver(known) || !now.mediaSource) return false;
   return now.offered.some(({ url, playlist }) => playlist && known.addresses.includes(url));
 }
 

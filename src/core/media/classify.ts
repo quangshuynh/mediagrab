@@ -102,8 +102,8 @@ const DEFAULT_MAX_DATA_URL_LENGTH = 2_000_000;
 const RANGE_QUERY = /[?&](range|bytes|byterange)=/i;
 /**
  * Initialisation segments of fragmented MP4 streams ("init.mp4", "init_0.mp4",
- * "video-init.m4a", "init-stream1.mp4"): a header that players fetch before
- * the stream's fragments, never a video of its own.
+ * "video-init.m4a", "init-stream1.mp4"): a header that players, and browsers
+ * that play a stream themselves, fetch before the stream's fragments.
  */
 const INIT_SEGMENT_NAME =
   /(?:^|[-_.])init(?:ialization)?(?:[-_.]?(?:stream)?\d+)?\.(?:mp4|m4v|m4a|cmfv|cmfa)$/i;
@@ -423,15 +423,16 @@ function classifyHttp(candidate: MediaCandidate): ClassificationResult {
   }
 
   // Streaming players fetch fragments from script; media elements load whole files.
+  const isRequest = candidate.method === 'network' || candidate.method === 'resource-timing';
   const scriptFetched =
-    (candidate.method === 'network' || candidate.method === 'resource-timing') &&
+    isRequest &&
     candidate.requestType != null &&
     candidate.requestType !== 'media' &&
     candidate.requestType !== 'object';
   if (
     (category === 'video' || category === 'audio') &&
-    scriptFetched &&
-    (candidate.partialResponse || RANGE_QUERY.test(url) || isInitSegmentName(url))
+    ((scriptFetched && (candidate.partialResponse || RANGE_QUERY.test(url))) ||
+      (isRequest && isInitSegmentName(url)))
   ) {
     return { kind: 'segment', url };
   }

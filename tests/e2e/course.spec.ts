@@ -246,6 +246,35 @@ test.describe('lessons that a video service plays in a frame', () => {
   });
 });
 
+test.describe('lessons that a script plays in one player', () => {
+  // The markup goes on naming the first lesson's stream, and browsers that can play such streams
+  // turn to it whenever the script lets go of the player.
+  for (const [name, option, kept] of [
+    ['on one page', '', [1, 2, 3]],
+    ['with an address for each', '&routes', [3]],
+  ] as const) {
+    test(`have their own streams and names, ${name}`, async ({ mg }) => {
+      const page = await mg.openPage(`/players/same-player.html?gap=150&run=one-player${option}`);
+      const tabId = await mg.tabId(page);
+      const isNamed = (number: number) => (records: MediaRecord[]) =>
+        streamOf(records, lesson(number))?.title === `Lesson ${number}`;
+      await mg.waitForRecords(tabId, isNamed(1));
+      for (const number of [2, 3]) {
+        await page.click(`[data-lesson="${number}"]`);
+        await mg.waitForRecords(tabId, isNamed(number));
+      }
+      const records = await settled(mg, tabId);
+      const streams = records.filter((record) => record.stream && !record.partOf);
+      const found = streams.map(({ url, title }) => [/fixture\w+/.exec(url)?.[0], title]);
+      expect(found.sort()).toEqual(kept.map((number) => [lesson(number), `Lesson ${number}`]));
+      const player = records.find((record) => record.player);
+      expect(player?.title).toBe('Lesson 3');
+      expect(streamOf(records, lesson(3))?.shownBy).toMatchObject({ players: [player?.id] });
+      expect(records.filter((record) => !record.stream && !record.player)).toEqual([]);
+    });
+  }
+});
+
 test.describe('the course page in the popup', () => {
   const listOf = (popup: Page) => popup.getByRole('list', { name: 'Detected media' });
   /** The entries themselves, without what opens beneath them. */

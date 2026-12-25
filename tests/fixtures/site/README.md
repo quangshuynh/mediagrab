@@ -19,6 +19,9 @@ reload, before or after their stream is requested. With `framed`, the lessons
 play in a frame of the video service (`players/course-frame.html`), which is the
 same one for all of them or a new one for each.
 
+`players/same-player.html` plays such lessons one after the other in one player,
+while the markup goes on naming the stream of the first.
+
 The streams come from `/signed/` in `tests/server/serve.mjs`. The page makes its
 tokens when it needs them, so there is none in the repository; they are plain
 data and protect nothing.

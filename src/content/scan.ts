@@ -10,7 +10,7 @@ import type { RawItem } from '../core/messages';
 import { MAX_DATA_URL_LENGTH, MAX_PIXEL_SIZE, MAX_URL_LENGTH } from '../core/limits';
 import { classifyScheme, toAbsoluteUrl } from '../core/security/url';
 import { cleanText } from '../core/util/text';
-import { PlaybackLog, type Content, type Playing } from './playback';
+import { isLeftOver, PlaybackLog, type Content, type Playing } from './playback';
 
 /**
  * DOM media scanning. Reads only publicly exposed media references
@@ -450,8 +450,10 @@ function scanMediaElement(
     element: elementKeyOf(element),
     preview: playsAsPreview(media),
   };
-  const { play, addresses, leftover } =
+  const known =
     content ?? new PlaybackLog().noteElement('', { ...playingOf(media, base), at: null });
+  if (isLeftOver(known)) return [];
+  const { play, addresses, leftover } = known;
   shared.play = play;
   const others = offered.flatMap((url): RawItem[] => {
     const facts = factsOf(url);

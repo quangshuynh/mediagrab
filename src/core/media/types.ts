@@ -301,6 +301,9 @@ export interface MediaRecord {
   shownBy?: PlayerLink | null;
   /** Streams: this is probably not a video of its own. */
   partOf?: StreamPart | null;
-  /** It was on the page before the route changed, and may be about to leave it. */
-  inherited?: boolean;
+  /**
+   * It was on the page before the route changed, and may be about to leave it.
+   * Null while only requests tell of it, which do not say so.
+   */
+  inherited?: boolean | null;
 }

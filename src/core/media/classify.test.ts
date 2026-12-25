@@ -422,20 +422,18 @@ describe('classifyCandidate: streams and segments', () => {
     'https://cdn.x.test/v/720p-init.mp4?token=t',
     'https://cdn.x.test/v/audio_init-2.m4a',
     'https://cdn.x.test/v/init-stream1.mp4',
-  ])('treats the initialisation segment %s fetched by a player script as a segment', (url) => {
+  ])('treats the initialisation segment %s as one, whoever fetches it for a stream', (url) => {
     for (const method of ['network', 'resource-timing'] as const) {
-      expect(
-        classifyCandidate(candidate(url, { method, requestType: 'xmlhttprequest' })).kind,
-      ).toBe('segment');
+      // Browsers play some streams themselves.
+      for (const requestType of ['xmlhttprequest', 'media']) {
+        expect(classifyCandidate(candidate(url, { method, requestType })).kind).toBe('segment');
+      }
     }
   });
 
-  it('keeps files named like segments when a media element loads them', () => {
+  it('keeps files named like segments when the page shows them', () => {
     const url = 'https://cdn.x.test/v/init.mp4';
     expect(classifyCandidate(candidate(url, { domSource: 'video' })).kind).toBe('media');
-    expect(
-      classifyCandidate(candidate(url, { method: 'resource-timing', requestType: 'media' })).kind,
-    ).toBe('media');
   });
 
   it('keeps whole files fetched by scripts, unless the response was partial', () => {

@@ -5,7 +5,7 @@ import { playlistKey } from '../core/media/canonical';
 import { classifyScheme, pageAddress } from '../core/security/url';
 import { ext } from '../platform/browser';
 import { describesFirstPage, extractPageMeta } from './page-meta';
-import { PlaybackLog, type Content, type Playlist } from './playback';
+import { isLeftOver, PLAYLIST_PATTERN, PlaybackLog, type Content, type Playlist } from './playback';
 import {
   AdContainerCache,
   collectMediaElements,
@@ -88,7 +88,6 @@ function initiatorOf(type: string): 'media' | 'script' | null {
 }
 const RESOURCE_PATTERN =
   /\.(m3u8|mpd|mp4|m4v|webm|mov|mkv|mp3|m4a|aac|oga|ogg|opus|flac|wav|vtt|srt|ttml)(?:$|[?#;])/i;
-const PLAYLIST_PATTERN = /\.(m3u8|mpd)(?:$|[?#;])/i;
 /**
  * Browsers keep only this many resource timing entries unless the page asks for
  * more. Entries beyond it reach observers that already exist, but are lost to a
@@ -176,6 +175,8 @@ class Detector implements DetectorHandle {
    */
   private readonly inherited = new Map<Element, RawItem[]>();
   private readonly inheritedPlaylists = new Map<string, RawItem>();
+  /** Playlists that are for nothing on this page (key), and when they were asked for last. */
+  private readonly unwanted = new Map<string, number>();
   /** What the head of the page names, each with the address that was shown when it came there. */
   private inHead = new Map<string, { found: RawItem; page: string }>();
   private headChanged = false;
@@ -448,9 +449,9 @@ class Detector implements DetectorHandle {
     const here = new Set<string>();
     for (const playlist of playlists) {
       const { url, content, finished, times } = playlist;
-      const since = content ? (content.startedAt ?? this.startedAtRoute) : times.at(-1);
-      const earlier = (since ?? 0) < this.routeStartedAt;
-      if (!this.isShown(playlist, earlier, served)) continue;
+      const last = times.at(-1) ?? 0;
+      const since = content ? (content.startedAt ?? this.startedAtRoute) : last;
+      const earlier = since < this.routeStartedAt;
       const key = playlistKey(url);
       const found = item(url, 'resource', {
         element: content?.element ?? null,
@@ -461,6 +462,16 @@ class Detector implements DetectorHandle {
         inherited: earlier,
         at: epochOf(times.find((at) => at >= this.routeStartedAt) ?? times[0] ?? 0),
       });
+      if (!this.isShown(playlist, earlier, served)) {
+        // The background has seen the request as well, but cannot tell that it was for a player
+        // that has gone on. For which one a script asked is not always certain.
+        const isNews = last >= this.routeStartedAt && this.unwanted.get(key) !== last;
+        if (playlist.byBrowser && content && isNews) {
+          this.unwanted.set(key, last);
+          this.leave([found], () => key);
+        }
+        continue;
+      }
       here.add(key);
       if (found.inherited || !this.isTop) this.inheritedPlaylists.set(key, found);
       else this.inheritedPlaylists.delete(key);
@@ -479,7 +490,7 @@ class Detector implements DetectorHandle {
     earlier: boolean,
     served: Set<Content>,
   ): boolean {
-    if (content) return content.endedAt == null || !earlier;
+    if (content) return !isLeftOver(content) && (content.endedAt == null || !earlier);
     // It may be for a player on the page, unless that has a stream of its own by now.
     if (possible.some((one) => one.endedAt == null && !(earlier && served.has(one)))) return true;
     const again = times.some((at) => at >= this.previousRouteStartedAt && at < this.routeStartedAt);
@@ -800,7 +811,7 @@ class Detector implements DetectorHandle {
       if (!RESOURCE_INITIATORS.has(initiatorType) || !RESOURCE_PATTERN.test(url)) continue;
       if (classifyScheme(url) !== 'http' || url.length > 8192) continue;
       if (PLAYLIST_PATTERN.test(url)) {
-        this.playback.noteRequest(url, startTime);
+        this.playback.noteRequest(url, startTime, initiatorOf(initiatorType) === 'media');
       } else if (this.requests.length < MAX_MINOR_ITEMS_PER_PAGE) {
         const found = item(url, 'resource', {
           initiator: initiatorOf(initiatorType),
@@ -940,6 +951,7 @@ class Detector implements DetectorHandle {
     this.gone = [];
     this.inherited.clear();
     this.inheritedPlaylists.clear();
+    this.unwanted.clear();
   }
 
   private continueAfterNavigation(response: Partial<DetectorAnswer> | undefined): void {

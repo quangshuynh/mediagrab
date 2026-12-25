@@ -64,7 +64,7 @@ export function createRecord(classified: ClassifiedMedia, context: PageContext):
     playback: classified.playback,
     ...(classified.notFor.length > 0 ? { notFor: classified.notFor } : {}),
     preview: classified.preview ?? false,
-    inherited: classified.inherited ?? false,
+    inherited: classified.inherited,
   };
 }
 
@@ -139,7 +139,10 @@ export function mergeRecord(
     ...mergeTies(existing, incoming),
     preview: incoming.preview ?? existing.preview,
     // Once it is seen as part of the current route, it stays that.
-    inherited: existing.inherited === true && incoming.inherited !== false,
+    inherited:
+      existing.inherited == null
+        ? incoming.inherited
+        : existing.inherited && incoming.inherited !== false,
     hidden: existing.hidden && !goesOn,
   };
 }

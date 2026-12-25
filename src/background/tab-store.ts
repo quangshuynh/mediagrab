@@ -745,7 +745,8 @@ export class TabStore {
   /**
    * Something is no longer on the page. Players are forgotten, as they cannot
    * be used any more, and so is what the page still showed from the route
-   * before. Media that was found on the current route stays.
+   * before, or never had: requests do not tell what they are for. Media that
+   * was found on the current route stays.
    */
   leave(tabId: number, items: ClassifiedMedia[]): void {
     const tab = this.tabs.get(tabId);
@@ -761,7 +762,8 @@ export class TabStore {
     let streamed = false;
     for (const record of Object.values(tab.records)) {
       const { id, player, inherited, frameUrl, documentId } = record;
-      const goes = gone.has(id) && (inherited || player?.kind === 'element');
+      const isForeign = record.methods.every((method) => method === 'network');
+      const goes = gone.has(id) && (inherited || isForeign || player?.kind === 'element');
       // What a frame still showed goes with it, and what it loaded in its last moments. Another
       // frame with the same address may be in its place already.
       const ofFrame = frameUrl != null && !isNewFrame(tab, documentId);
