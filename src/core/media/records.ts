@@ -133,8 +133,7 @@ export function mergeRecord(
     scripted: existing.scripted === true && incoming.scripted,
     documentId: existing.documentId ?? incoming.documentId,
     requestedAt: earlierOf(existing.requestedAt, incoming.requestedAt),
-    ...mergePlaybacks(existing, incoming.playback),
-    ...(incoming.notFor.length > 0 ? { notFor: incoming.notFor } : {}),
+    ...mergeTies(existing, incoming),
     preview: incoming.preview ?? existing.preview,
     // Once it is seen as part of the current route, it stays that.
     inherited: existing.inherited === true && incoming.inherited !== false,
@@ -183,18 +182,29 @@ export function documentOf({ tabId, pageKey }: MediaRecord): string {
   return `${tabId} ${pageKey.replace(/#\d+$/, '')}`;
 }
 
-/** Several media elements may play the same file: the latest content of each is kept. */
-function mergePlaybacks(
+/**
+ * What it was loaded for. Several media elements may play the same file: the
+ * latest content of each is kept. Who asked for a playlist is decided anew by
+ * its page whenever another player begins: the latest word counts, also when
+ * the page can no longer tell.
+ */
+function mergeTies(
   existing: MediaRecord,
-  incoming: string | null,
-): Pick<MediaRecord, 'playback' | 'playedAlso'> {
-  if (incoming == null) return {};
+  { playback, notFor, method, documentId }: ClassifiedMedia,
+): Pick<MediaRecord, 'playback' | 'playedAlso' | 'notFor'> {
+  const isOwnPage = existing.documentId == null || existing.documentId === documentId;
+  if (method === 'resource-timing' && isOwnPage && existing.domSources.length === 0) {
+    return { playback, playedAlso: [], notFor };
+  }
+  const ruledOut = notFor.length > 0 ? { notFor } : {};
+  if (playback == null) return ruledOut;
   const others = [existing.playback, ...(existing.playedAlso ?? [])].filter(
-    (known): known is string => known != null && elementOf(known) !== elementOf(incoming),
+    (known): known is string => known != null && elementOf(known) !== elementOf(playback),
   );
   return {
-    playback: incoming,
+    playback,
     ...(others.length > 0 ? { playedAlso: others.slice(0, MAX_PLACES) } : {}),
+    ...ruledOut,
   };
 }
 
@@ -282,8 +292,8 @@ export function absorbRecord(requested: MediaRecord, final: MediaRecord): MediaR
         method,
         domSource: null,
         elementKey: null,
-        playback: final.playback ?? null,
-        notFor: final.notFor ?? [],
+        playback: final.playback ?? joined.playback ?? null,
+        notFor: final.notFor ?? joined.notFor ?? [],
         documentId: final.documentId ?? null,
         requestedAt: final.requestedAt ?? null,
         preview: final.preview ?? null,

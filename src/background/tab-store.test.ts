@@ -727,6 +727,28 @@ describe('TabStore stream names', () => {
   const streamTitle = (store: TabStore) =>
     store.records(1).find((record) => record.category === 'stream')?.title;
 
+  it('takes the name back when another player may have asked for the stream as well', () => {
+    const { store } = createStore();
+    store.startPage(1, page(1));
+    const asked = (elementKey: string | null) =>
+      classified('https://cdn.site.test/hls/master.m3u8', {
+        method: 'resource-timing',
+        elementKey,
+        play: elementKey ? 1 : null,
+      });
+    const player = (elementKey: string, title: string) => ({
+      ...mediaSourcePlayer(elementKey, title),
+      playback: `player:top#${elementKey}-1`,
+    });
+    // The clip begins first. The lesson's player is made once its playlist is there.
+    store.ingest(1, [player('m1', 'Clip'), asked('m1')], 0);
+    expect(streamTitle(store)).toBe('Clip');
+    store.ingest(1, [player('m2', 'Lesson 1'), asked(null)], 0);
+    const [clip, stream, lesson] = store.records(1);
+    expect(stream).toMatchObject({ title: null, shownBy: { by: null } });
+    expect(stream?.shownBy?.players).toEqual([clip?.id, lesson?.id]);
+  });
+
   it('names an unnamed stream after the titled Media Source player on the page', () => {
     const { store } = createStore();
     store.startPage(1, page(1));
