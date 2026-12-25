@@ -684,6 +684,121 @@ describe('DetectionService pages that are left', () => {
   });
 });
 
+describe('DetectionService pages of which only the player may be read', () => {
+  const player = (lesson: number, tab: Record<string, unknown> = {}) => {
+    const url = `https://player.video.test/embed/${lesson}`;
+    const hello = frameHello({ pageUrl: url, frameUrl: url });
+    const sender = frameSender({
+      documentId: `doc-player-${lesson}`,
+      tab: { id: tabId, incognito: false, ...tab },
+    });
+    return { hello, sender, file: `https://cdn.test/lesson-${lesson}.mp4` };
+  };
+  const setupPlayers = () => {
+    const { store, detection } = setupChanging(['video.test']);
+    const open = (lesson: number, tab: Record<string, unknown> = {}) => {
+      const { hello, sender } = player(lesson, tab);
+      expect(detection.handleHello(hello, sender)).toEqual({ active: true });
+    };
+    const play = (lesson: number) => {
+      const { hello, sender, file } = player(lesson);
+      expect(detection.handleReport(reportOf(hello, file), sender)).toEqual({ active: true });
+    };
+    const scan = (lesson: number, players: number[]) =>
+      detection.beginScan(
+        { id: tabId, incognito: false, url: `https://school.test/lesson-${lesson}` } as never,
+        {
+          top: `doc-lesson-${lesson}`,
+          all: [`doc-lesson-${lesson}`, ...players.map((one) => `doc-player-${one}`)],
+        },
+      );
+    const media = () => ({
+      page: store.records(tabId).map(({ filename, pageUrl }) => [filename, pageUrl]),
+      earlier: store.earlier(tabId).map(({ filename, pageUrl }) => [filename, pageUrl]),
+    });
+    return { store, detection, open, play, scan, media };
+  };
+  const SITE = 'https://school.test/';
+
+  it('tells apart lessons that are loaded one after the other', () => {
+    const { detection, open, play, scan, media } = setupPlayers();
+    open(1);
+    play(1);
+    // The next page's player may speak before the browser has put the last one away.
+    open(2);
+    detection.handleLeft(player(1).sender);
+    play(2);
+    expect(media()).toEqual({
+      page: [['lesson-2.mp4', SITE]],
+      earlier: [['lesson-1.mp4', SITE]],
+    });
+    detection.handleLeft(player(2).sender);
+    expect(media().page).toEqual([]);
+    open(3);
+    play(3);
+    expect(media()).toEqual({
+      page: [['lesson-3.mp4', SITE]],
+      earlier: [
+        ['lesson-1.mp4', SITE],
+        ['lesson-2.mp4', SITE],
+      ],
+    });
+    // The user opens MediaGrab, which may read the address now.
+    scan(3, [3]);
+    expect(media()).toEqual({
+      page: [['lesson-3.mp4', `${SITE}lesson-3`]],
+      earlier: [
+        ['lesson-1.mp4', SITE],
+        ['lesson-2.mp4', SITE],
+      ],
+    });
+  });
+
+  it('goes by the frames that are there when the user scans the page', () => {
+    const { store, open, play, scan, media } = setupPlayers();
+    // The first player was stopped before it could tell that it leaves.
+    for (const lesson of [1, 2]) {
+      open(lesson);
+      play(lesson);
+    }
+    scan(2, [2]);
+    expect(media()).toEqual({
+      page: [['lesson-2.mp4', `${SITE}lesson-2`]],
+      earlier: [['lesson-1.mp4', SITE]],
+    });
+    expect(Object.keys(store.detectors(tabId))).toEqual(['doc-player-2']);
+  });
+
+  it('goes by the address of the tab where that may be read', () => {
+    const { open, play, media } = setupPlayers();
+    for (const lesson of [1, 2]) {
+      open(lesson, { url: `${SITE}lesson-${lesson}` });
+      play(lesson);
+    }
+    expect(media()).toEqual({
+      page: [['lesson-2.mp4', `${SITE}lesson-2`]],
+      earlier: [['lesson-1.mp4', `${SITE}lesson-1`]],
+    });
+  });
+
+  it('keeps the players of one page together', () => {
+    const { detection, open, play, scan, media } = setupPlayers();
+    for (const lesson of [1, 2, 3]) open(lesson);
+    for (const lesson of [1, 2, 3]) play(lesson);
+    // The page takes one of them away.
+    detection.handleLeft(player(2).sender);
+    expect(media().page.map(([name]) => name)).toEqual(['lesson-1.mp4', 'lesson-3.mp4']);
+    scan(9, [1, 3]);
+    expect(media()).toEqual({
+      page: [
+        ['lesson-1.mp4', `${SITE}lesson-9`],
+        ['lesson-3.mp4', `${SITE}lesson-9`],
+      ],
+      earlier: [['lesson-2.mp4', SITE]],
+    });
+  });
+});
+
 describe('DetectionService pages whose route changes', () => {
   const address = 'https://player.video.test/embed/1';
   const clip = 'https://cdn.test/lesson-1.mp4';

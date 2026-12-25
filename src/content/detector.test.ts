@@ -350,6 +350,16 @@ describe('players and their streams', () => {
   const LESSON_1 = 'https://stream.test/b7Kq02mZxW9sLessonOne.m3u8?token=';
   const LESSON_2 = 'https://stream.test/d4Lp91cYtV5rLessonTwo.m3u8?token=';
 
+  it('says so from inside a frame too: often only the player of a page may be read', async () => {
+    vi.spyOn(window, 'top', 'get').mockReturnValue({} as WindowProxy);
+    startDetector();
+    await settle();
+    expect(sent[0]).toMatchObject({ type: 'detector/hello', isTop: false });
+    sent = [];
+    window.dispatchEvent(new Event('pagehide'));
+    expect(types()).toEqual(['left']);
+  });
+
   it('says which player a playlist was loaded for', async () => {
     startDetector();
     await settle();

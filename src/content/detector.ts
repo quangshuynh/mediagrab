@@ -770,7 +770,6 @@ class Detector implements DetectorHandle {
     window.addEventListener('pageshow', onPageShow);
     this.cleanups.push(() => window.removeEventListener('pageshow', onPageShow));
 
-    if (!this.isTop) return;
     // Nobody is here any more to receive an answer, or to learn that there is none.
     const onPageHide = () => {
       const message: DetectorMessageInput = { type: 'detector/left' };

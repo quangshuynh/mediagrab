@@ -407,7 +407,8 @@ export class TabStore {
    *
    * The frames of an allowed player may have reported before the page around
    * them was known. When one of those frames is among the `liveDocuments` of
-   * the tab, this is the page they reported for: its records are kept.
+   * the tab, this is the page they reported for: what they found is kept. The
+   * other frames belonged to an earlier page.
    */
   startPage(
     tabId: number,
@@ -419,6 +420,8 @@ export class TabStore {
       existing?.documentId === null &&
       options.liveDocuments?.some((id) => existing.detectors[id] != null)
     ) {
+      const live = new Set(options.liveDocuments);
+      this.setAside(existing, (id) => !live.has(id));
       existing.documentId = page.documentId;
       for (const [id, record] of Object.entries(existing.records)) {
         existing.records[id] = { ...record, pageUrl: page.pageUrl, pageTitle: page.pageTitle };
@@ -474,7 +477,8 @@ export class TabStore {
   /**
    * The pages before the next one. Each page is there once, as it was last
    * seen: opening or reloading it again replaces what was kept of it. A player
-   * that stayed over several routes belongs to the one on which it began.
+   * that stayed over several routes belongs to the one on which it began. Of a
+   * page that is known by its frames alone, often only the site is known.
    */
   private earlierPages(left: TabState, next: PageStart | null = null): EarlierPage[] {
     if (left.incognito || next?.incognito || !this.options.keepEarlier()) return [];
@@ -492,7 +496,10 @@ export class TabStore {
           .map((record) => withLatest(record, stayed.get(record.id))),
       })),
       { pageUrl: left.pageUrl, meta: left.meta, records },
-    ].filter((page) => !next || pageAddress(page.pageUrl) !== pageAddress(next.pageUrl));
+    ].filter(
+      ({ pageUrl }) =>
+        next?.documentId == null || pageAddress(pageUrl) !== pageAddress(next.pageUrl),
+    );
     for (const page of pages) excess += page.records.length;
     for (const page of pages) {
       // The oldest make room.
@@ -505,13 +512,35 @@ export class TabStore {
   /** The document that a tab showed is gone. The next one may be out of MediaGrab's sight. */
   leavePage(tabId: number, documentId: string | null): void {
     const tab = this.tabs.get(tabId);
-    if (!tab || tab.left || documentId == null || tab.documentId !== documentId) return;
+    if (!tab || tab.left || documentId == null) return;
+    if (tab.documentId !== documentId) {
+      // A frame says nothing about the page around it, unless frames are all that is known of it.
+      if (tab.documentId != null || !tab.detectors[documentId]) return;
+      this.setAside(tab, (id) => id === documentId);
+      if (Object.keys(tab.detectors).length > 0) {
+        this.changed(tabId);
+        return;
+      }
+    }
     tab.earlier = this.earlierPages(tab);
     tab.records = {};
     tab.detectors = {};
     tab.note = null;
     tab.left = true;
     this.changed(tabId);
+  }
+
+  /** What these frames showed belongs to an earlier page. The others have stayed. */
+  private setAside(tab: TabState, hasGone: (documentId: string) => boolean): void {
+    const gone = Object.values(tab.records).filter(
+      ({ documentId }) => documentId != null && hasGone(documentId),
+    );
+    const records = Object.fromEntries(gone.map((record) => [record.id, record]));
+    tab.earlier = this.earlierPages({ ...tab, records });
+    for (const { id } of gone) delete tab.records[id];
+    for (const id of Object.keys(tab.detectors)) if (hasGone(id)) delete tab.detectors[id];
+    if (gone.some(loadsSegments)) this.forgetSegments(tab);
+    this.associate(tab);
   }
 
   /** The browser shows a page again that it had kept, with all that it has loaded. */
@@ -662,13 +691,17 @@ export class TabStore {
       this.updateEarlier(tab, id, (earlier) => withLatest(earlier, record));
       streamed ||= inherited === true && loadsSegments(record);
     }
-    if (streamed && !Object.values(tab.records).some(loadsSegments)) {
-      tab.segmentCount = 0;
-      tab.segmentsFrom = now + ROUTE_CHANGE_GRACE_MS;
-    }
+    if (streamed) this.forgetSegments(tab);
     this.associate(tab);
     this.updateSegmentedPlayback(tab, now);
     this.changed(tabId);
+  }
+
+  /** Once nothing on the page loads segments, those counted so far say nothing about it. */
+  private forgetSegments(tab: TabState): void {
+    if (Object.values(tab.records).some(loadsSegments)) return;
+    tab.segmentCount = 0;
+    tab.segmentsFrom = this.options.now() + ROUTE_CHANGE_GRACE_MS;
   }
 
   /** The documents of a tab whose detector was accepted, by document id. */

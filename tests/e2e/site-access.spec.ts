@@ -218,4 +218,49 @@ test.describe('an allowed player inside a page that is not allowed', () => {
       pageUrl: 'http://videos.test:4173/players/embedded.html',
     });
   });
+
+  test('tells apart the lessons that a course loads one after the other', async ({ mg }) => {
+    interface Entry {
+      tabId: number;
+      url: string;
+      pageUrl: string;
+      earlier: boolean;
+    }
+    const lessons = [
+      { player: '/players/frame-stream.html', media: `${CDN}/media/hls/fmp4/master.m3u8` },
+      { player: '/audio.html', media: `${CDN}/media/audio/tone.mp3` },
+    ];
+    const course = 'http://videos.test:4173/empty.html';
+    const page = await mg.context.newPage();
+    let found: Entry[] = [];
+    for (const [index, { player, media }] of lessons.entries()) {
+      await page.goto(`${course}?lesson=${index + 1}`);
+      await page.evaluate((src) => {
+        const frame = document.createElement('iframe');
+        frame.src = src;
+        document.body.append(frame);
+      }, `${CDN}${player}`);
+      const { records } = await until(
+        () => mg.send<{ records: Entry[] }>({ type: 'library/list' }),
+        (library) => library.records.some(({ url, earlier }) => url === media && !earlier),
+        { what: `the media of lesson ${index + 1}` },
+      );
+      found = records;
+    }
+    const [first, second] = lessons.map(({ media }) => found.find(({ url }) => url === media));
+    expect(first?.earlier).toBe(true);
+    expect(second?.earlier).toBe(false);
+
+    await mg.triggerAction(page);
+    const tabId = second?.tabId ?? 0;
+    const state = await until(
+      () => mg.tabState(tabId),
+      ({ pageUrl, records }) => pageUrl === `${course}?lesson=2` && records.length > 0,
+      { what: 'the scan of the second lesson' },
+    );
+    expect(state.records.map(({ url }) => url)).not.toContain(lessons[0]?.media);
+    expect(state.records.find(({ url }) => url === lessons[1]?.media)?.pageUrl).toBe(
+      `${course}?lesson=2`,
+    );
+  });
 });

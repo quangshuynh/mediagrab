@@ -144,7 +144,7 @@ export class DetectionService {
         },
       );
       if (message.meta) this.store.updatePage(tabId, { meta: message.meta });
-    } else if (!known || known.left || originOf(known.pageUrl) !== originOf(topPageUrl)) {
+    } else if (!known || known.left || this.isAnotherPage(known, topPageUrl)) {
       this.store.startPage(tabId, {
         documentId: null,
         pageUrl: topPageUrl,
@@ -157,6 +157,12 @@ export class DetectionService {
       automatic,
     });
     return { active: true };
+  }
+
+  /** Whether a frame is on another page than the known one. The page itself may be out of sight. */
+  private isAnotherPage({ documentId, pageUrl }: TabState, topPageUrl: string): boolean {
+    if (originOf(pageUrl) !== originOf(topPageUrl)) return true;
+    return documentId == null && pageAddress(pageUrl) !== pageAddress(topPageUrl);
   }
 
   /**
