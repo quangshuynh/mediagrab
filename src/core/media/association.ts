@@ -166,7 +166,11 @@ export function linkPlayers(records: readonly MediaRecord[]): Map<string, Player
 
 /** Finds the playlists that are probably qualities or tracks of another stream. */
 export function findParts(records: readonly MediaRecord[]): Map<string, StreamPart> {
-  const streams = records.flatMap((record) => {
+  const elements = new Set(
+    records.flatMap(({ player, playback }) => (player && playback ? [elementOf(playback)] : [])),
+  );
+  const inOrder = [...records].sort((a, b) => askedAt(a) - askedAt(b));
+  const streams = inOrder.flatMap((record) => {
     if (!record.stream) return [];
     const { analysis } = record.stream;
     const own = analysis ? playlistKey(record.url) : null;
@@ -179,6 +183,8 @@ export function findParts(records: readonly MediaRecord[]): Map<string, StreamPa
         path: playlistPath(record.url),
         /** The kind of its address. Without an identifier no other has the same. */
         kind: playlistShape(record.url) ?? record.url,
+        /** Its address without the numbers that may tell it from others. */
+        pattern: record.url.replace(/[?#].*$/, '').replace(/\d+/g, '#'),
         identifier,
         rendition: RENDITION_NAME.test(record.url.replace(/[?#].*$/, '')),
         master: playlists.length > 0,
@@ -210,23 +216,35 @@ export function findParts(records: readonly MediaRecord[]): Map<string, StreamPa
     if (stream.record.stream?.protocol !== 'hls') return false;
     // Addresses of one kind are those of two videos, or of two qualities.
     if (part.kind === stream.kind || !sameDocument(part.record, stream.record)) return false;
-    if (isRuledOut(part.record, stream.content)) return false;
-    if (stream.single) return tiedTogether(part, stream);
+    const areEquallyLong = equallyLong(part.record, stream.record);
+    if (isRuledOut(part.record, stream.content) || areEquallyLong === false) return false;
+    // It names no qualities. The other may be one when the player knows them from the page.
+    if (stream.single) return areEquallyLong === true && areLoadedTogether(part, stream);
     // One stream that has been read shows what the qualities of its service look like.
     const read = stream.master ? stream : masters.get(stream.kind);
     if (read) return read.qualities.has(part.kind) && (read.anonymous || shares(part, stream));
-    return (part.rendition && part.owner === stream.owner) || tiedTogether(part, stream);
+    if (part.rendition && part.owner === stream.owner) return !isOfAnother(part, stream);
+    return part.pattern !== stream.pattern && areLoadedTogether(part, stream);
   };
-  /** One player asked for both while it began to load, and their addresses go together. */
-  const tiedTogether = (part: Stream, stream: Stream): boolean => {
-    if (part.record.playback == null || part.record.playback !== stream.record.playback) {
-      return false;
-    }
+  /**
+   * One player asked for both while it began to load, and their addresses go
+   * together. The player alone says little: it also loads what is shown before
+   * a video, or the next one in advance.
+   */
+  const areLoadedTogether = (part: Stream, stream: Stream): boolean => {
+    const { playback } = part.record;
+    if (playback == null || playback !== stream.record.playback) return false;
     const [url, main] = [new URL(part.record.url), new URL(stream.record.url)];
     const folder = main.pathname.slice(0, main.pathname.lastIndexOf('/') + 1);
-    const together = url.host !== main.host || url.pathname.startsWith(folder);
-    return !stream.master && (together || shares(part, stream));
+    const inFolder = url.host === main.host && url.pathname.startsWith(folder);
+    return inFolder || shares(part, stream);
   };
+  /** Another player asked for it than the one that shows the stream still. */
+  const isOfAnother = ({ record }: Stream, { record: { playback } }: Stream): boolean =>
+    record.playback != null &&
+    playback != null &&
+    elementOf(record.playback) !== elementOf(playback) &&
+    elements.has(elementOf(playback));
 
   const parts = new Map<string, StreamPart>();
   for (const part of streams) {

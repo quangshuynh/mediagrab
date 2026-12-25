@@ -348,12 +348,77 @@ describe('findParts', () => {
     const first = { ...found('https://cdn.test/one/a.m3u8'), playback: 'm1-1' };
     const second = { ...found('https://cdn.test/one/b.m3u8'), playback: 'm1-1' };
     expect(parts([first, second])).toEqual({ [second.url]: first.url });
+    // Whatever MediaGrab learned of first.
+    const third = { ...found('https://cdn.test/one/c.m3u8'), playback: 'm1-1' };
+    expect(parts([third, second, first])).toEqual({
+      [second.url]: first.url,
+      [third.url]: first.url,
+    });
     // Another video that was loaded in advance is not in the same folder.
     const next = { ...found('https://cdn.test/two/a.m3u8'), playback: 'm1-1' };
     expect(parts([first, next])).toEqual({});
     // A stream with qualities of its own is another video, such as the next lesson.
     const other = analysed(second, 60, ['https://cdn.test/b/1.m3u8', 'https://cdn.test/b/2.m3u8']);
     expect(parts([first, other])).toEqual({});
+  });
+
+  it('keeps a stream apart from the one that its player loads before it', () => {
+    // What is shown before a lesson often comes from elsewhere, and may be all that can be read.
+    const lesson = { ...found('https://cdn.course.test/lessons/1/master.m3u8'), playback: 'm1-1' };
+    for (const url of [
+      'https://promo.other.test/spot/7/master.m3u8',
+      'https://promo.course.test/spot/7/master.m3u8',
+    ]) {
+      const spot = { ...found(url, { requestedAt: 0 }), playback: 'm1-1' };
+      expect(parts([spot, lesson])).toEqual({});
+      expect(parts([analysed(spot, 15), lesson])).toEqual({});
+    }
+    // An identifier that both addresses have ties them together, wherever they come from.
+    const named = (host: string) => `https://${host}/7Kq02mZxW9sLessonOne/main.m3u8`;
+    const main = { ...found(named('api.course.test')), playback: 'm1-1' };
+    const low = `${named('d111.delivery.test').replace('main', '360p')}`;
+    expect(parts([main, { ...found(low), playback: 'm1-1' }])).toEqual({ [low]: main.url });
+  });
+
+  it('keeps videos apart whose addresses differ in a number only', () => {
+    const lessons = [1, 2, 3].map((number) => ({
+      ...found(`https://cdn.test/hls/lesson-${number}.m3u8`),
+      playback: 'm1-1',
+    }));
+    expect(parts(lessons)).toEqual({});
+    const [first, second, third] = lessons as [MediaRecord, MediaRecord, MediaRecord];
+    const read = [analysed(first, 600), analysed(second, 845), analysed(third, 300)];
+    expect(parts(read)).toEqual({});
+    // Equally long, they are qualities of one video: its player knew them from the page.
+    expect(parts([analysed(first, 600), analysed(second, 600), third])).toEqual({
+      [second.url]: first.url,
+    });
+  });
+
+  it('goes by the length once it is known', () => {
+    const first = { ...found('https://cdn.test/one/main.m3u8'), playback: 'm1-1' };
+    const other = { ...found('https://cdn.test/one/trailer.m3u8'), playback: 'm1-1' };
+    expect(parts([first, other])).toEqual({ [other.url]: first.url });
+    // The first names no qualities. Whether the other is one shows when it has been read.
+    expect(parts([analysed(first, 600), other])).toEqual({});
+    expect(parts([analysed(first, 600), analysed(other, 30)])).toEqual({});
+    expect(parts([analysed(first, 600), analysed(other, 600.4)])).toEqual({
+      [other.url]: first.url,
+    });
+    // It also decides between two streams whose qualities have the same kind of address.
+    const lesson = analysed(found(LESSON), 600, [quality('a'), quality('b')]);
+    const clip = analysed(found(CLIP), 5, [quality('c'), quality('d')]);
+    const loose = analysed(found(quality('e')), 5);
+    expect(parts([lesson, clip, loose])).toEqual({ [loose.url]: CLIP });
+  });
+
+  it('leaves the playlist of one player out of the stream of another', () => {
+    const teaser = { ...found('https://cdn.test/teaser/master.m3u8'), playback: 'm1-1' };
+    const lesson = { ...found('https://cdn.test/lesson/chunklist_5.m3u8'), playback: 'm2-1' };
+    const [first, second] = [player('m1', 'Teaser'), player('m2', 'Lesson 1')];
+    expect(parts([first, second, teaser, lesson])).toEqual({});
+    // A new player in the place of the one before loads the same stream.
+    expect(parts([second, teaser, lesson])).toEqual({ [lesson.url]: teaser.url });
   });
 
   it('puts nothing under a stream of another kind, which cannot name it', () => {
