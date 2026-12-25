@@ -80,6 +80,8 @@ export interface TabState {
   /** The page was left, and nothing is known yet about the one that the tab shows now. */
   left?: boolean;
   segmentCount: number;
+  /** Until then, segments may be those of a player that has gone, so they are not counted. */
+  segmentsFrom?: number;
   scanned: boolean;
   incognito: boolean;
   updatedAt: number;
@@ -210,6 +212,13 @@ function isShownStill(tab: TabState, { documentId, key, stream, url }: Classifie
     (stream != null && lookUp(known, url) != null) ||
     (tab.earlier ?? []).some(({ records }) => records.some((record) => record.key === key))
   );
+}
+
+/** A stream, or a player that is fed by a script: they load segments. */
+function loadsSegments({ category, key, player }: MediaRecord): boolean {
+  return category === 'stream'
+    ? !key.startsWith(SEGMENTED_KEY_PREFIX)
+    : player?.mediaSource === true;
 }
 
 /** Whether both records name the same video of the same site. */
@@ -425,29 +434,37 @@ export class TabStore {
       this.changed(tabId);
       return existing;
     }
-    const routeCounter = sameDocument && existing ? existing.routeCounter + 1 : 0;
-    const baseKey = page.documentId ?? `nav-${++this.navigationCounter}-${this.options.now()}`;
+    /** The page before, when only its address has changed. */
+    const before = existing && sameDocument ? existing : null;
+    const now = this.options.now();
+    const routeCounter = before ? before.routeCounter + 1 : 0;
+    const baseKey = page.documentId ?? `nav-${++this.navigationCounter}-${now}`;
     const state: TabState = {
       tabId,
       documentId: page.documentId,
       pageKey: pageKeyOf(baseKey, routeCounter),
       pageUrl: page.pageUrl,
       pageTitle: page.pageTitle,
-      meta: existing && sameDocument ? existing.meta : null,
+      meta: before?.meta ?? null,
       records: {},
       segmentCount: 0,
       scanned: false,
       incognito: page.incognito,
-      updatedAt: this.options.now(),
+      updatedAt: now,
       routeCounter,
-      routeStartedAt: this.options.now(),
+      routeStartedAt: now,
       stats: null,
       // A route change keeps the document and its frames, and their detectors.
-      detectors: existing && sameDocument ? existing.detectors : {},
+      detectors: before?.detectors ?? {},
       diagnostics: emptyDiagnostics(),
-      previousRouteKeys: existing && sameDocument ? this.keysOfRoute(existing) : {},
+      previousRouteKeys: before ? this.keysOfRoute(before) : {},
       earlier: existing ? this.earlierPages(existing, page) : [],
     };
+    if (before) {
+      state.pieces = before.pieces;
+      const streamed = before.segmentCount > 0 || Object.values(before.records).some(loadsSegments);
+      state.segmentsFrom = streamed ? now + ROUTE_CHANGE_GRACE_MS : before.segmentsFrom;
+    }
     this.tabs.set(tabId, state);
     this.evictTabs(tabId);
     this.changed(tabId);
@@ -606,10 +623,10 @@ export class TabStore {
             now,
           });
     }
-    tab.segmentCount += segments;
     this.joinRedirected(tab);
     this.joinEmbeds(tab);
-    this.foldPieces(tab);
+    const pieces = this.foldPieces(tab);
+    if (now >= (tab.segmentsFrom ?? 0)) tab.segmentCount += segments + pieces;
     this.associate(tab);
     this.updateSegmentedPlayback(tab, now);
     this.linkThumbnails(tab);
@@ -634,6 +651,7 @@ export class TabStore {
     for (const { key, player, inherited } of items) {
       if (player?.kind === 'embed') frames.set(key, inherited === true && justChanged);
     }
+    let streamed = false;
     for (const record of Object.values(tab.records)) {
       const { id, player, inherited, frameUrl } = record;
       const goes = gone.has(id) && (inherited || player?.kind === 'element');
@@ -642,6 +660,11 @@ export class TabStore {
       if (!goes && (inFrame == null || !(inherited || inFrame))) continue;
       delete tab.records[id];
       this.updateEarlier(tab, id, (earlier) => withLatest(earlier, record));
+      streamed ||= inherited === true && loadsSegments(record);
+    }
+    if (streamed && !Object.values(tab.records).some(loadsSegments)) {
+      tab.segmentCount = 0;
+      tab.segmentsFrom = now + ROUTE_CHANGE_GRACE_MS;
     }
     this.associate(tab);
     this.updateSegmentedPlayback(tab, now);
@@ -865,9 +888,9 @@ export class TabStore {
    * videos. These play only when joined: where a script fetches them for a
    * player, or the browser for a stream it plays itself, they are counted, not
    * listed, also after the player has gone. A file that the page itself shows,
-   * and a single file, may be anything else and stays.
+   * and a single file, may be anything else and stays. Returns their number.
    */
-  private foldPieces(tab: TabState): void {
+  private foldPieces(tab: TabState): number {
     const records = Object.values(tab.records);
     const byScript =
       records.some((record) => record.stream) && records.some((r) => r.player?.mediaSource);
@@ -875,7 +898,8 @@ export class TabStore {
       (r) => r.stream && r.domSources.some((s) => PLAYED_SOURCES.has(s)),
     );
     const known = (tab.pieces ??= []);
-    if (!byScript && !byBrowser && known.length === 0) return;
+    if (!byScript && !byBrowser && known.length === 0) return 0;
+    let count = 0;
     const byName = new Map<string, MediaRecord[]>();
     for (const record of records) {
       if (record.methods.includes('dom') || !PIECE_FORMATS.has(record.container ?? '')) continue;
@@ -888,9 +912,10 @@ export class TabStore {
       if ((header || files.length >= MIN_PIECES) && !known.includes(name)) known.push(name);
       if (!known.includes(name)) continue;
       for (const file of files) delete tab.records[file.id];
-      tab.segmentCount += files.length;
+      count += files.length;
     }
     known.splice(0, known.length - MAX_PIECE_NAMES);
+    return count;
   }
 
   /**
@@ -1036,7 +1061,7 @@ export class TabStore {
     const syntheticKey = `${SEGMENTED_KEY_PREFIX}${tab.pageKey}`;
     const syntheticId = recordId(tab.tabId, syntheticKey);
     const hasStream = Object.values(tab.records).some(
-      (record) => record.category === 'stream' && !record.key.startsWith(SEGMENTED_KEY_PREFIX),
+      (record) => record.category === 'stream' && loadsSegments(record),
     );
     if (hasStream || tab.segmentCount === 0) {
       delete tab.records[syntheticId];

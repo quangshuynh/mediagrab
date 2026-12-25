@@ -1182,6 +1182,55 @@ describe('TabStore pages whose route changes', () => {
     expect(store.records(1)).toHaveLength(2);
   });
 
+  it('does not speak of segmented playback once the video has gone', () => {
+    const { store, clock, goOn } = start();
+    const segments = (count: number) => store.ingest(1, [], count, { fromNetwork: true });
+    segments(9);
+    goOn();
+    // Answers to what the player before asked for at last.
+    clock.now += 500;
+    segments(2);
+    goOn();
+    segments(1);
+    expect(store.records(1)).toEqual([]);
+
+    // A small player goes on with the lesson, until it is closed.
+    const before = { inherited: true };
+    const stays = [playing('m1', 'Lesson 1', before), loaded(ONE, 'm1', before)];
+    store.ingest(1, stays, 0);
+    clock.now += 60_000;
+    segments(30);
+    store.leave(1, stays);
+    clock.now += 500;
+    segments(2);
+    expect(store.records(1)).toEqual([]);
+
+    // What comes later is asked for by a player whose stream is not known.
+    clock.now += 6000;
+    segments(1);
+    expect(store.records(1)).toMatchObject([{ unsupported: { code: 'segmented-playback' } }]);
+    expect(store.get(1)?.segmentCount).toBe(1);
+  });
+
+  it('knows the pieces of a stream again on the next route', () => {
+    const { store, clock, goOn } = start();
+    const piece = (index: number) =>
+      classified(`https://cdn.site.test/lessons/seg-${index}.mp4`, {
+        method: 'network',
+        requestType: 'xmlhttprequest',
+        size: 300_000,
+      });
+    store.ingest(1, [piece(1), piece(2), piece(3)], 0, { fromNetwork: true });
+    expect(store.records(1).map((record) => record.url)).toEqual([
+      'blob:https://site1.test/Lesson 1',
+      ONE,
+    ]);
+    goOn();
+    clock.now += 500;
+    store.ingest(1, [piece(4)], 0, { fromNetwork: true });
+    expect(store.records(1)).toEqual([]);
+  });
+
   it('forgets the player of a frame when the page takes the frame away', () => {
     const { store, goOn } = start();
     goOn();
