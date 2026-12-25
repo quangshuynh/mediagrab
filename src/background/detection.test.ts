@@ -711,4 +711,29 @@ describe('DetectionService pages whose route changes', () => {
       'https://cdn.test/lesson-2.mp4',
     ]);
   });
+
+  it('keeps what each lesson played when one frame has served them all and then leaves', () => {
+    const { store, detection } = setupChanging(['school.test', 'video.test']);
+    const top = topSender({ documentId: 'doc-top' });
+    const file = (lesson: number) => `https://cdn.test/lesson-${lesson}.mp4`;
+    const visit = (path: string) => {
+      const url = `https://school.test/${path}`;
+      const hello = topHello({ pageUrl: url, frameUrl: url, navigation: path !== 'lesson-1' });
+      detection.handleHello(hello, top);
+      return hello;
+    };
+    visit('lesson-1');
+    detection.handleHello(frameHello(), frameSender());
+    detection.handleReport(reportOf(frameHello(), file(1)), frameSender());
+    for (const lesson of [2, 3]) {
+      visit(`lesson-${lesson}`);
+      detection.handleReport(reportOf(frameHello(), file(lesson)), frameSender());
+    }
+    const courses = { ...reportOf(visit('courses'), ''), items: [], gone: [embed] };
+    detection.handleReport(courses, top);
+    expect(store.records(tabId)).toEqual([]);
+    expect(store.earlier(tabId).map(({ url, pageUrl }) => [url, pageUrl])).toEqual(
+      [1, 2, 3].map((lesson) => [file(lesson), `https://school.test/lesson-${lesson}`]),
+    );
+  });
 });

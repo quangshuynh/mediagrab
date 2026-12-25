@@ -1203,6 +1203,114 @@ describe('TabStore pages whose route changes', () => {
     store.leave(1, [embed]);
     expect(store.records(1)).toEqual([]);
   });
+
+  describe('while a player in a frame stays', () => {
+    const address = 'https://player.video.test/embed/course';
+    const embed = (inherited: boolean) =>
+      classified(address, {
+        domSource: 'iframe',
+        inherited,
+        player: { started: null, encrypted: false, mediaSource: false, audio: false },
+      });
+    /** What its frame reports: it knows nothing of the page around it. */
+    const plays = (lesson: number) =>
+      classified(`https://cdn.video.test/lesson-${lesson}.mp4`, {
+        domSource: 'video',
+        elementKey: 'm1',
+        play: lesson,
+        frameUrl: address,
+        documentId: 'doc-frame',
+        inherited: false,
+      });
+    const open = () => {
+      const { store, clock } = createStore(undefined, undefined, { maxEarlierPerTab: 20 });
+      const go = (path: string) => {
+        clock.now += 60_000;
+        store.startPage(1, { ...page(1), pageUrl: `https://site1.test/${path}` }, { force: true });
+      };
+      store.startPage(1, { ...page(1), pageUrl: 'https://site1.test/lesson-1' });
+      store.acceptDetector(1, 'doc-frame', {
+        origin: 'https://player.video.test',
+        automatic: true,
+      });
+      store.ingest(1, [embed(false)], 0);
+      store.ingest(1, [plays(1)], 0);
+      return { store, clock, go };
+    };
+    /** The files of each page, that of the tab first. */
+    const files = (store: TabStore) =>
+      store
+        .pages(1)
+        .map(({ pageUrl, records }) => [
+          pageUrl.split('/').at(-1),
+          ...records.map((record) => record.filename),
+        ]);
+
+    it('keeps what each lesson showed when it leaves at last', () => {
+      const { store, go } = open();
+      for (const lesson of [2, 3]) {
+        go(`lesson-${lesson}`);
+        store.ingest(1, [embed(true)], 0);
+        store.ingest(1, [plays(lesson)], 0);
+      }
+      go('courses');
+      store.ingest(1, [embed(true)], 0);
+      store.leave(1, [embed(true)]);
+      expect(files(store)).toEqual([
+        ['courses'],
+        ['lesson-1', 'lesson-1.mp4'],
+        ['lesson-2', 'lesson-2.mp4'],
+        ['lesson-3', 'lesson-3.mp4'],
+      ]);
+    });
+
+    it('keeps what it began to play on this route, not what it only went on with', () => {
+      const { store, clock, go } = open();
+      go('lesson-2');
+      store.ingest(1, [embed(true)], 0);
+      store.ingest(1, [plays(1)], 0);
+      store.ingest(1, [plays(2)], 0);
+      expect(files(store)[0]).toEqual(['lesson-2', 'lesson-1.mp4', 'lesson-2.mp4']);
+      // The user reads the transcript instead.
+      clock.now += 30_000;
+      store.leave(1, [embed(true)]);
+      expect(files(store)).toEqual([
+        ['lesson-2', 'lesson-2.mp4'],
+        ['lesson-1', 'lesson-1.mp4'],
+      ]);
+    });
+
+    it('forgets what it loaded in its last moments', () => {
+      const { store, clock, go } = open();
+      go('lesson-2');
+      store.ingest(1, [plays(7)], 0);
+      clock.now += 2000;
+      store.leave(1, [embed(true)]);
+      expect(files(store)).toEqual([['lesson-2'], ['lesson-1', 'lesson-1.mp4']]);
+    });
+
+    it('leaves its video with the page on which it began, however many follow', () => {
+      const { store, clock, go } = open();
+      const signed = (expires: number) => ({
+        ...plays(1),
+        url: `https://cdn.video.test/lesson-1.mp4?expires=${expires}&signature=${expires}`,
+      });
+      store.ingest(1, [signed(1_000)], 0);
+      for (const path of ['courses', 'teachers', 'about']) {
+        go(path);
+        store.ingest(1, [embed(true)], 0);
+        store.ingest(1, [signed(clock.now)], 0);
+        expect(files(store)[0]).toEqual([path, 'lesson-1.mp4']);
+      }
+      const last = clock.now;
+      clock.now += 30_000;
+      store.leave(1, [embed(true)]);
+      expect(files(store)).toEqual([['about'], ['lesson-1', 'lesson-1.mp4']]);
+      // With the address that works longest.
+      expect(store.earlier(1)[0]?.url).toContain(`expires=${last}`);
+      expect(store.earlier(1)[0]?.pageUrl).toBe('https://site1.test/lesson-1');
+    });
+  });
 });
 
 describe('TabStore qualities of a stream', () => {

@@ -2,7 +2,13 @@ import type { GrabNote } from '../core/api';
 import { MAX_PIXEL_SIZE } from '../core/limits';
 import { worthKeeping } from '../core/media/assets';
 import { associate, playlistsOf } from '../core/media/association';
-import { canonicalKey, playlistKey, playlistKeys, playlistPath } from '../core/media/canonical';
+import {
+  canonicalKey,
+  freshestUrl,
+  playlistKey,
+  playlistKeys,
+  playlistPath,
+} from '../core/media/canonical';
 import { embedKey, playerKey, unsupported, type ClassifiedMedia } from '../core/media/classify';
 import {
   absorbRecord,
@@ -78,6 +84,8 @@ export interface TabState {
   incognito: boolean;
   updatedAt: number;
   routeCounter: number;
+  /** When the page was opened, or changed its address last without being loaded anew. */
+  routeStartedAt?: number;
   stats: ScanStats | null;
   /**
    * Media of the previous single-page-app route (canonical key -> expiry). Late network
@@ -188,6 +196,22 @@ function isOfPreviousRoute(tab: TabState, item: ClassifiedMedia, now: number): b
   return until != null && until > now;
 }
 
+/**
+ * Whether a frame that stayed when the page changed its route only goes on with
+ * what it showed before. The frame itself does not know that the route changed.
+ */
+function isShownStill(tab: TabState, { documentId, key, stream, url }: ClassifiedMedia): boolean {
+  if (documentId == null || documentId === tab.documentId) return false;
+  const detector = tab.detectors[documentId];
+  if (!detector || detector.route === tab.routeCounter) return false;
+  const known = tab.previousRouteKeys;
+  return (
+    known?.[key] != null ||
+    (stream != null && lookUp(known, url) != null) ||
+    (tab.earlier ?? []).some(({ records }) => records.some((record) => record.key === key))
+  );
+}
+
 /** Whether both records name the same video of the same site. */
 function isSameVideo(a: MediaRecord, b: MediaRecord): boolean {
   const video = a.player?.videoId;
@@ -231,6 +255,7 @@ const ROUTE_CHANGE_GRACE_MS = 5000;
 const EVICTION_ORDER: MediaCategory[] = ['image', 'subtitle', 'audio', 'video', 'stream'];
 
 const keyOf = (tabId: number) => `${KEY_PREFIX}${tabId}`;
+const idOf = ({ id }: MediaRecord) => id;
 
 const encoder = new TextEncoder();
 const bytesOf = (text: string) => encoder.encode(text).length;
@@ -246,6 +271,12 @@ const byWorth = (a: MediaRecord, b: MediaRecord) =>
   Number(b.partOf != null) - Number(a.partOf != null) ||
   Number(b.likelyAd) - Number(a.likelyAd) ||
   EVICTION_ORDER.indexOf(a.category) - EVICTION_ORDER.indexOf(b.category);
+
+/** A record of an earlier page, with the address under which it was seen last. */
+const withLatest = (record: MediaRecord, seen: MediaRecord | undefined): MediaRecord =>
+  seen
+    ? { ...record, url: freshestUrl(record.url, seen.url), lastSeenAt: seen.lastSeenAt }
+    : record;
 
 /** Reads stored state, or returns null when it is none. */
 function parseState(value: unknown): TabState | null {
@@ -409,6 +440,7 @@ export class TabStore {
       incognito: page.incognito,
       updatedAt: this.options.now(),
       routeCounter,
+      routeStartedAt: this.options.now(),
       stats: null,
       // A route change keeps the document and its frames, and their detectors.
       detectors: existing && sameDocument ? existing.detectors : {},
@@ -424,17 +456,23 @@ export class TabStore {
 
   /**
    * The pages before the next one. Each page is there once, as it was last
-   * seen: opening or reloading it again replaces what was kept of it.
+   * seen: opening or reloading it again replaces what was kept of it. A player
+   * that stayed over several routes belongs to the one on which it began.
    */
   private earlierPages(left: TabState, next: PageStart | null = null): EarlierPage[] {
     if (left.incognito || next?.incognito || !this.options.keepEarlier()) return [];
-    const records = worthKeeping(Object.values(left.records));
-    const seenAgain = new Set(records.map((record) => record.id));
+    const before = new Set((left.earlier ?? []).flatMap(({ records }) => records.map(idOf)));
+    const kept = worthKeeping(Object.values(left.records));
+    const records = kept.filter(({ id, inherited }) => !inherited || !before.has(id));
+    const seenAgain = new Set(records.map(idOf));
+    const stayed = new Map(kept.map((record) => [record.id, record]));
     let excess = -this.options.maxEarlierPerTab;
     const pages = [
       ...(left.earlier ?? []).map((page) => ({
         ...page,
-        records: page.records.filter((record) => !seenAgain.has(record.id)),
+        records: page.records
+          .filter((record) => !seenAgain.has(record.id))
+          .map((record) => withLatest(record, stayed.get(record.id))),
       })),
       { pageUrl: left.pageUrl, meta: left.meta, records },
     ].filter((page) => !next || pageAddress(page.pageUrl) !== pageAddress(next.pageUrl));
@@ -533,8 +571,9 @@ export class TabStore {
     const tab = this.tabs.get(tabId);
     if (!tab) return;
     const now = this.options.now();
-    for (const item of items) {
-      if (options.fromNetwork && isOfPreviousRoute(tab, item, now)) continue;
+    for (const found of items) {
+      if (options.fromNetwork && isOfPreviousRoute(tab, found, now)) continue;
+      const item = isShownStill(tab, found) ? { ...found, inherited: true } : found;
       if (item.category === 'stream' && isStreamPart(tab, item.url)) {
         noteRejected(tab, 'stream-part');
         continue;
@@ -587,20 +626,25 @@ export class TabStore {
   leave(tabId: number, items: ClassifiedMedia[]): void {
     const tab = this.tabs.get(tabId);
     if (!tab || items.length === 0) return;
-    const frames = new Set<string>();
-    for (const item of items) {
-      if (item.player?.kind === 'embed') frames.add(item.key);
-      const record = tab.records[recordId(tabId, item.key)];
-      if (record?.inherited || record?.player?.kind === 'element') delete tab.records[record.id];
+    const now = this.options.now();
+    const justChanged = now - (tab.routeStartedAt ?? 0) < ROUTE_CHANGE_GRACE_MS;
+    const gone = new Set(items.map((item) => recordId(tabId, item.key)));
+    /** Frames, and whether one is taken away with the route on which it came. */
+    const frames = new Map<string, boolean>();
+    for (const { key, player, inherited } of items) {
+      if (player?.kind === 'embed') frames.set(key, inherited === true && justChanged);
     }
-    // What a frame showed goes with it.
-    this.removeRecords(
-      tabId,
-      ({ frameUrl, inherited }) =>
-        inherited === true && frameUrl != null && frames.has(embedKey(frameUrl)),
-    );
+    for (const record of Object.values(tab.records)) {
+      const { id, player, inherited, frameUrl } = record;
+      const goes = gone.has(id) && (inherited || player?.kind === 'element');
+      // What a frame still showed goes with it, and what it loaded in its last moments.
+      const inFrame = frameUrl == null ? undefined : frames.get(embedKey(frameUrl));
+      if (!goes && (inFrame == null || !(inherited || inFrame))) continue;
+      delete tab.records[id];
+      this.updateEarlier(tab, id, (earlier) => withLatest(earlier, record));
+    }
     this.associate(tab);
-    this.updateSegmentedPlayback(tab, this.options.now());
+    this.updateSegmentedPlayback(tab, now);
     this.changed(tabId);
   }
 
