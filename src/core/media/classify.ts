@@ -508,8 +508,11 @@ function baseResult(candidate: MediaCandidate, url: string): ClassifiedMedia {
     filename: 'media',
     variants: [],
     likelyAd: candidate.adHint || isAdHost(url) || isAdHost(candidate.frameUrl),
+    // Pages also link a picture to itself, with other tracking parameters in the address.
     thumbnailOf:
-      candidate.thumbnailOf && classifyScheme(candidate.thumbnailOf) === 'http'
+      candidate.thumbnailOf &&
+      classifyScheme(candidate.thumbnailOf) === 'http' &&
+      canonicalKey(candidate.thumbnailOf) !== canonicalKey(url)
         ? candidate.thumbnailOf
         : null,
     subtitle: candidate.track

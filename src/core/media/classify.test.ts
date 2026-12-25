@@ -203,6 +203,19 @@ describe('classifyCandidate: direct files', () => {
     ).toBe('image');
   });
 
+  it('does not take a picture for a thumbnail of itself', () => {
+    // Wikimedia links a picture to its own file, each address with its own tracking parameters.
+    const file = 'https://x.test/a9/Example.jpg';
+    const target = (thumbnailOf: string) =>
+      media(
+        classifyCandidate(
+          candidate(`${file}?utm_content=thumbnail`, { domSource: 'img', thumbnailOf }),
+        ),
+      ).thumbnailOf;
+    expect(target(`${file}?utm_content=original`)).toBeNull();
+    expect(target('https://x.test/full/Example.jpg')).toBe('https://x.test/full/Example.jpg');
+  });
+
   it('records exact sizes but never invents them', () => {
     expect(media(classifyCandidate(candidate('https://x.test/a.mp4'))).size).toBeNull();
     expect(
