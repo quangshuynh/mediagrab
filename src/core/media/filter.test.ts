@@ -123,6 +123,29 @@ describe('filterRecords', () => {
     ).toEqual([ad, hidden, normal]);
   });
 
+  it('leaves out tracks that the page made for its scripts, not for viewers', () => {
+    const track = (kind: string | null, label: string | null, language: string | null = null) =>
+      record({ category: 'subtitle', subtitle: { kind, label, language } });
+    const pictures = [
+      track('metadata', 'thumbnails'),
+      track('metadata', 'Storyboard', 'en'),
+      track('thumbnails', null),
+      track('metadata', null),
+    ];
+    const text = [
+      track('subtitles', 'English', 'en'),
+      track('Captions', null),
+      track('chapters', 'Chapters', 'en'),
+      track(null, null),
+      // Some players show the lines of such a track themselves.
+      track('metadata', 'English'),
+      track('metadata', null, 'de'),
+      record({ category: 'subtitle', filename: 'talk.vtt' }),
+    ];
+    expect(filterRecords([...pictures, ...text], filter())).toEqual(text);
+    expect(countByCategory(pictures, filter()).subtitle).toBe(0);
+  });
+
   it('applies minimum image dimensions only when dimensions are known', () => {
     const tiny = record({ category: 'image', width: 16, height: 16 });
     const unknown = record({ category: 'image' });

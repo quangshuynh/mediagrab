@@ -1,7 +1,7 @@
 import type { Settings } from '../settings/settings';
 import { isUnavailable } from '../streaming/failure';
 import { assetOf, membersOf, type Asset, type AssetList } from './assets';
-import { isInterfaceSound, isPreviewClip } from './status';
+import { isInterfaceSound, isPreviewClip, isScriptTrack } from './status';
 import { MEDIA_CATEGORIES, type MediaCategory, type MediaRecord } from './types';
 
 export type CategoryFilter = 'all' | MediaCategory;
@@ -38,7 +38,7 @@ export const DEFAULT_FILTER: FilterOptions = {
 function isListed(record: MediaRecord, options: FilterOptions): boolean {
   if (record.hidden && !options.showHidden) return false;
   if (record.likelyAd && !options.showAds) return false;
-  if (record.thumbnailOf && !options.showThumbnails) return false;
+  if ((record.thumbnailOf || isScriptTrack(record)) && !options.showThumbnails) return false;
   if (record.category === 'image') {
     if (record.width != null && record.width < options.minImageWidth) return false;
     if (record.height != null && record.height < options.minImageHeight) return false;

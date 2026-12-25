@@ -2,6 +2,7 @@ import type { FrameAccess, HostAccess, TabStateResponse } from './api';
 import { expiryOf } from './media/expiry';
 import {
   isPreviewClip,
+  isScriptTrack,
   mostActionable,
   originOf,
   pageStatus,
@@ -159,7 +160,13 @@ export function statusContext(state: TabStateResponse) {
 }
 
 function isFiltered(record: MediaRecord): boolean {
-  return record.hidden || record.likelyAd || record.thumbnailOf != null || record.partOf != null;
+  return (
+    record.hidden ||
+    record.likelyAd ||
+    record.thumbnailOf != null ||
+    record.partOf != null ||
+    isScriptTrack(record)
+  );
 }
 
 export function summarizeDiagnostics(state: TabStateResponse): DiagnosticsSummary {

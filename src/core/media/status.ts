@@ -64,6 +64,22 @@ export function isInterfaceSound(record: MediaRecord): boolean {
   );
 }
 
+/** Kinds of tracks that are for viewers. Browsers take any other for data of the page's scripts. */
+const VIEWER_TRACKS = new Set(['subtitles', 'captions', 'descriptions', 'chapters']);
+/** What pages call the tracks that tell which picture to show above the seek bar. */
+const PICTURE_TRACK = /thumb|storyboard|sprite|preview/i;
+
+/**
+ * A track that the page made for its scripts: there is nothing in it to read.
+ * Some players show the lines of such a track themselves. Those have a language
+ * or a name that says so.
+ */
+export function isScriptTrack({ subtitle }: MediaRecord): boolean {
+  if (!subtitle?.kind || VIEWER_TRACKS.has(subtitle.kind.toLowerCase())) return false;
+  const { label, language } = subtitle;
+  return label ? PICTURE_TRACK.test(label) : !language;
+}
+
 /** Longer ones may be the video itself, on a page that mutes and repeats it. */
 const MAX_PREVIEW_SECONDS = 60;
 
