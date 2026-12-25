@@ -107,8 +107,10 @@ export interface TabState {
    * master's key). They are parts of that stream, so they are not listed again.
    */
   streamParts?: Record<string, string>;
-  /** Names of numbered files that are pieces of a stream (see `foldPieces`). */
+  /** Names of files that are pieces of a stream, without their numbers (see `foldPieces`). */
   pieces?: string[];
+  /** How the addresses of files begin that belong to a quality of a stream (see `placesOf`). */
+  piecePlaces?: string[];
   /** Players in frames (key) that are listed as the embedded player around them (record id). */
   embedded?: Record<string, string>;
   /** Files that servers sent requests on to (canonical key -> key of the address asked for). */
@@ -155,6 +157,7 @@ export interface StoredDiagnostics {
 const MAX_FRAME_ORIGINS = 50;
 const MAX_REDIRECTS = 100;
 const MAX_PIECE_NAMES = 100;
+const MAX_PIECE_PLACES = 200;
 /** Formats in which players fetch a stream piece by piece. */
 const PIECE_FORMATS = new Set(['mp4', 'm4v', 'm4a', 'webm', 'weba', 'aac', 'ac3', 'ec3']);
 /** This many files that differ only in their numbers are pieces, not videos. */
@@ -202,6 +205,30 @@ function playlistNamesOf(record: MediaRecord): string {
     knownPlaylistNames.set(analysis, names);
   }
   return names;
+}
+
+/** Names that every stream may give its playlists, so that each needs a folder of its own. */
+const COMMON_NAME = /\/(?:(?:prog[-_]?)?index|playlist|main|media|stream|video|audio)\.m3u8$/i;
+
+const withoutQuery = (url: string) => url.replace(/[?#].*$/, '');
+const upToLast = (mark: '/' | '.', address: string) =>
+  address.slice(0, address.lastIndexOf(mark) + 1);
+
+/**
+ * How the addresses begin of files that belong to a quality or sound track of a
+ * stream. Where each has one file, this is called like its playlist, or lies in
+ * the folder of a playlist with a common name.
+ */
+function placesOf(stream: MediaRecord): string[] {
+  const { video = [], audio = [] } = stream.stream?.analysis ?? {};
+  const own = upToLast('/', withoutQuery(stream.url));
+  return [...video, ...audio].flatMap(({ uri }) => {
+    const address = withoutQuery(uri);
+    const folder = upToLast('/', address);
+    const name = upToLast('.', address);
+    if (!/^https?:/i.test(address) || name.length <= folder.length) return [];
+    return COMMON_NAME.test(address) && folder !== own ? folder : name;
+  });
 }
 
 /** Looks a playlist up in keys such as those of `streamParts`. */
@@ -540,6 +567,7 @@ export class TabStore {
       const isThis = (known: EarlierPage) => isSamePage(known, page);
       state.own = before.earlier?.find(isThis)?.records.map(idOf);
       state.pieces = before.pieces;
+      state.piecePlaces = before.piecePlaces;
       const streamed = before.segmentCount > 0 || Object.values(before.records).some(loadsSegments);
       state.segmentsFrom = streamed ? now + ROUTE_CHANGE_GRACE_MS : before.segmentsFrom;
     }
@@ -1037,8 +1065,10 @@ export class TabStore {
    * Some streams come as numbered files with the names and types of whole
    * videos. These play only when joined: where a script fetches them for a
    * player, or the browser for a stream it plays itself, they are counted, not
-   * listed, also after the player has gone. A file that the page itself shows,
-   * and a single file, may be anything else and stays. Returns their number.
+   * listed, also after the player has gone. Others have one file for each
+   * quality, which its playlist tells (see `placesOf`). A file that the page
+   * itself shows, and any other single file, may be anything else and stays.
+   * Returns their number.
    */
   private foldPieces(tab: TabState): number {
     const records = Object.values(tab.records);
@@ -1048,12 +1078,19 @@ export class TabStore {
       (r) => r.stream && r.domSources.some((s) => LOADED_SOURCES.has(s)),
     );
     const known = (tab.pieces ??= []);
-    if (!byScript && !byBrowser && known.length === 0) return 0;
+    const places = tab.piecePlaces ?? [];
+    if (!byScript && !byBrowser && known.length === 0 && places.length === 0) return 0;
     let count = 0;
     const byName = new Map<string, MediaRecord[]>();
     for (const record of records) {
       if (record.methods.includes('dom') || !PIECE_FORMATS.has(record.container ?? '')) continue;
-      const name = record.url.replace(/[?#].*$/, '').replace(/\d+/g, '0');
+      const address = withoutQuery(record.url);
+      if (places.some((place) => address.startsWith(place))) {
+        delete tab.records[record.id];
+        count += 1;
+        continue;
+      }
+      const name = address.replace(/\d+/g, '0');
       if (!(record.scripted ? byScript : byBrowser) && !known.includes(name)) continue;
       byName.set(name, [...(byName.get(name) ?? []), record]);
     }
@@ -1080,6 +1117,9 @@ export class TabStore {
     const parts = (tab.streamParts ??= {});
     const own = playlistNames(master.url);
     for (const key of playlists) if (key !== own.key && key !== own.path) parts[key] = master.key;
+    const places = [...new Set([...(tab.piecePlaces ?? []), ...placesOf(master)])];
+    tab.piecePlaces = places.slice(-MAX_PIECE_PLACES);
+    tab.segmentCount += this.foldPieces(tab);
     const names = playlistNamesOf(master);
     for (const record of Object.values(tab.records)) {
       if (record.category !== 'stream' || record.id === master.id) continue;

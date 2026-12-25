@@ -1,0 +1,16 @@
+#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-TARGETDURATION:1
+#EXT-X-MEDIA-SEQUENCE:0
+#EXT-X-PLAYLIST-TYPE:VOD
+#EXT-X-MAP:URI="main.mp4?parts=media/hls/fmp4/stream_video/init_0.mp4,media/hls/fmp4/stream_video/seg000.m4s,media/hls/fmp4/stream_video/seg001.m4s,media/hls/fmp4/stream_video/seg002.m4s",BYTERANGE="846@0"
+#EXTINF:1.000000,
+#EXT-X-BYTERANGE:31819@846
+main.mp4?parts=media/hls/fmp4/stream_video/init_0.mp4,media/hls/fmp4/stream_video/seg000.m4s,media/hls/fmp4/stream_video/seg001.m4s,media/hls/fmp4/stream_video/seg002.m4s
+#EXTINF:1.000000,
+#EXT-X-BYTERANGE:45924@32665
+main.mp4?parts=media/hls/fmp4/stream_video/init_0.mp4,media/hls/fmp4/stream_video/seg000.m4s,media/hls/fmp4/stream_video/seg001.m4s,media/hls/fmp4/stream_video/seg002.m4s
+#EXTINF:1.000000,
+#EXT-X-BYTERANGE:48530@78589
+main.mp4?parts=media/hls/fmp4/stream_video/init_0.mp4,media/hls/fmp4/stream_video/seg000.m4s,media/hls/fmp4/stream_video/seg001.m4s,media/hls/fmp4/stream_video/seg002.m4s
+#EXT-X-ENDLIST

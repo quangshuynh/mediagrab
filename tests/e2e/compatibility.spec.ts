@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
+import type { MediaRecord } from '../../src/core/media/types';
 import { expect, fixtureFile, sha256, test, until } from './harness';
 
 /**
@@ -113,6 +114,46 @@ test.describe('streams played by the browser', () => {
     await mg.send({ type: 'stream/analyze', tabId, mediaId: master.id });
     await mg.waitForRecords(tabId, (items) => items.length === 1);
     await mg.download([master]);
+    const [job] = await mg.waitForJobs(
+      (jobs) => jobs[0]?.state === 'completed' || jobs[0]?.state === 'failed',
+      30_000,
+    );
+    expect(job).toMatchObject({ state: 'completed', error: null });
+    expect(job?.stream?.outputs.map((output) => output.role)).toEqual(['muxed']);
+  });
+
+  test('leaves out the file of each quality, which the browser loads in parts', async ({ mg }) => {
+    const page = await mg.openPage('/empty.html');
+    const tabId = await mg.tabId(page);
+    // Picture and sound are one file each, next to their playlists.
+    const plays = await page.evaluate(async () => {
+      const video = document.createElement('video');
+      if (video.canPlayType('application/vnd.apple.mpegurl') === '') return false;
+      video.muted = true;
+      video.src = '/manifests/hls-single/master.m3u8';
+      document.body.append(video);
+      await video.play();
+      await new Promise((done) => video.addEventListener('ended', done, { once: true }));
+      return true;
+    });
+    test.skip(!plays, 'This browser does not play HLS by itself.');
+    // Nothing says yet what these files are.
+    const files = (items: MediaRecord[]) =>
+      items.filter(({ url }) => url.includes('/main.mp4')).map(({ url }) => new URL(url).pathname);
+    const before = await mg.waitForRecords(tabId, (items) => files(items).length === 2);
+    expect(files(before).sort()).toEqual([
+      '/joined/single/picture/main.mp4',
+      '/joined/single/sound/main.mp4',
+    ]);
+
+    // The manifest says where the qualities are.
+    const popup = await mg.popupFor(page);
+    const list = popup.getByRole('list', { name: 'Detected media' });
+    await expect(list.getByRole('button', { name: 'Download', exact: true })).toBeVisible();
+    await expect(list.locator(':scope > li')).toHaveCount(1);
+    const [stream, ...others] = (await mg.tabState(tabId)).records;
+    expect(others).toEqual([]);
+    await mg.download(stream ? [stream] : []);
     const [job] = await mg.waitForJobs(
       (jobs) => jobs[0]?.state === 'completed' || jobs[0]?.state === 'failed',
       30_000,

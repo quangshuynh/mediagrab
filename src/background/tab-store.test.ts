@@ -6,6 +6,7 @@ import {
   type ClassifiedMedia,
   type ClassifyOptions,
 } from '../core/media/classify';
+import { recordId } from '../core/media/records';
 import type { MediaRecord, StreamAnalysis } from '../core/media/types';
 import { applyStreamAnalysis } from '../core/streaming/apply';
 import { MemoryPersistence, TabStore, type PageStart, type TabStoreOptions } from './tab-store';
@@ -1183,6 +1184,95 @@ describe('TabStore pieces of a stream', () => {
       0,
     );
     expect(store.records(1).map((record) => record.url)).toEqual(['https://cdn.test/index.m3u8']);
+  });
+
+  describe('that are parts of one file for each quality', () => {
+    // The browser asks for these files part by part, as it does for a video of the page.
+    const loaded = (name: string) =>
+      classified(`https://cdn.test/${name}`, {
+        method: 'network',
+        requestType: 'media',
+        partialResponse: true,
+        size: 27_000_000,
+      });
+    const stream = classified('https://cdn.test/film/master.m3u8', { domSource: 'video' });
+    const analyse = (store: TabStore, ...playlists: string[]) => {
+      const folder = 'https://cdn.test/film/';
+      const analysis = streamAnalysis(playlists.map((name) => new URL(name, folder).href));
+      store.updateRecord(1, recordId(1, stream.key), (record) =>
+        applyStreamAnalysis(record, analysis),
+      );
+    };
+    const files = (store: TabStore) => listed(store).filter((url) => !url.endsWith('.m3u8'));
+
+    it('leaves them out once the manifest has named the folders of the qualities', () => {
+      const { store } = createStore();
+      store.startPage(1, page(1));
+      store.ingest(1, [stream, loaded('film/v2/main.mp4')], 0);
+      expect(files(store)).toHaveLength(1);
+      analyse(store, 'v2/index.m3u8', 'v5/index.m3u8', 'a1/index.m3u8');
+      expect(files(store)).toEqual([]);
+      store.ingest(1, [loaded('film/a1/main.mp4')], 0);
+      expect(files(store)).toEqual([]);
+      expect(store.get(1)?.segmentCount).toBe(2);
+    });
+
+    it('keeps other videos in a folder that all qualities share', () => {
+      const { store } = createStore();
+      store.startPage(1, page(1));
+      store.ingest(1, [stream, loaded('media/film-720.mp4'), loaded('media/film-300.mp4')], 0);
+      analyse(store, '../media/film-720.m3u8', '../media/film-1080.m3u8');
+      store.ingest(1, [loaded('media/film-1080.mp4'), loaded('media/film-1080p.mp4')], 0);
+      // Only the names of the playlists say what belongs to them.
+      expect(files(store)).toEqual([
+        'https://cdn.test/media/film-300.mp4',
+        'https://cdn.test/media/film-1080p.mp4',
+      ]);
+    });
+
+    it('keeps other videos of the same quality in a folder for all of them', () => {
+      const { store } = createStore();
+      store.startPage(1, page(1));
+      store.ingest(1, [stream, loaded('720/film.mp4'), loaded('720/other.mp4')], 0);
+      analyse(store, '../720/film.m3u8', '../1080/film.m3u8');
+      expect(files(store)).toEqual(['https://cdn.test/720/other.mp4']);
+    });
+
+    it('hides no folder because of a playlist whose address has no ending', () => {
+      const { store } = createStore();
+      store.startPage(1, page(1));
+      store.ingest(1, [stream, loaded('film/interview.mp4'), loaded('media/trailer.mp4')], 0);
+      analyse(
+        store,
+        'low',
+        'high',
+        '../media/',
+        '../media/sound',
+        'data:audio/mpegurl;base64,I0U/',
+      );
+      expect(files(store)).toHaveLength(2);
+    });
+
+    it('knows the file of a playlist that is the stream itself', () => {
+      const { store } = createStore();
+      store.startPage(1, page(1));
+      store.ingest(1, [stream, loaded('film/master.mp4'), loaded('film/other.mp4')], 0);
+      analyse(store, 'master.m3u8');
+      expect(files(store)).toEqual(['https://cdn.test/film/other.mp4']);
+    });
+
+    it('keeps files next to the manifest, and those that the page shows itself', () => {
+      const { store } = createStore();
+      store.startPage(1, page(1));
+      const shown = classified('https://cdn.test/film/v2/trailer.mp4', { domSource: 'link' });
+      store.ingest(1, [stream, loaded('film/interview.mp4'), shown], 0);
+      analyse(store, 'low.m3u8', 'v2/index.m3u8');
+      store.ingest(1, [loaded('film/v2/trailer.mp4')], 0);
+      expect(files(store)).toEqual([
+        'https://cdn.test/film/interview.mp4',
+        'https://cdn.test/film/v2/trailer.mp4',
+      ]);
+    });
   });
 
   it('knows a header again when a later report does not say how small it is', () => {
