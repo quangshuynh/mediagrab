@@ -132,6 +132,35 @@ test.describe('automatic detection', () => {
     expect(records.find((record) => record.url.endsWith('/tone.flac'))?.category).toBe('audio');
   });
 
+  test('lists media that a page loads only in sight, each once, before and after', async ({
+    mg,
+  }) => {
+    const page = await mg.openPage('/lazy.html');
+    const popup = await mg.popupFor(page);
+    const entry = (name: string) =>
+      popup
+        .getByRole('list', { name: 'Detected media' })
+        .locator(':scope > li')
+        .filter({ hasText: name });
+    const named = ['A file for later', 'Two formats for later', 'Two pictures for later'];
+
+    // What the page names beforehand is known before it loads.
+    for (const name of named) await expect(entry(name)).toHaveCount(1);
+    await expect(entry('Two formats for later')).toContainText('Also as MOV');
+    await expect(entry('A stream for later')).toContainText('Playback has not started');
+    await expect(entry('for later')).toHaveCount(4);
+
+    await page.bringToFront();
+    for (const element of await page.locator('.lazy').all()) await element.scrollIntoViewIfNeeded();
+    for (const name of ['A file for later', 'Two formats for later']) {
+      await expect(entry(name)).toContainText('480×270');
+    }
+    await expect(entry('A stream for later')).toContainText('3 qualities');
+    await expect(entry('A frame for later')).toContainText('HLS');
+    for (const name of named) await expect(entry(name)).toHaveCount(1);
+    await expect(entry('for later')).toHaveCount(5);
+  });
+
   test('flags media inside advertisement containers and hides it by default', async ({ mg }) => {
     const page = await mg.openPage('/ads.html');
     const tabId = await mg.tabId(page);

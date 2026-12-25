@@ -145,6 +145,65 @@ describe('scanRoot', () => {
     ]);
   });
 
+  it('reports a lazy-loaded picture once, with all that its sources name for later', () => {
+    setBody(`
+      <picture>
+        <source type="image/avif" data-srcset="/quay.avif 1200w">
+        <img src="/blank.gif" data-src="/quay.jpg" alt="Quay">
+      </picture>
+      <picture>
+        <source type="image/webp" data-srcset="/pier.webp">
+        <img alt="Pier">
+      </picture>
+    `);
+    const found = scan().map(({ url, source, title, variants }) => ({
+      url,
+      source,
+      title,
+      candidates: variants.map((variant) => [variant.url, variant.mime]),
+    }));
+    expect(found).toEqual([
+      {
+        url: 'https://site.test/quay.jpg',
+        source: 'lazy',
+        title: 'Quay',
+        candidates: [['https://site.test/quay.avif', 'image/avif']],
+      },
+      {
+        url: 'https://site.test/pier.webp',
+        source: 'lazy',
+        title: 'Pier',
+        candidates: [['https://site.test/pier.webp', 'image/webp']],
+      },
+    ]);
+  });
+
+  it('reports a video whose sources are named for later as it will be once it loads', () => {
+    const player = (attribute: string) => `
+      <video controls title="Tour">
+        <source ${attribute}="/tour.webm" type="video/webm">
+        <source ${attribute}="/tour.mp4" type="video/mp4">
+      </video>`;
+    const found = () =>
+      scan().map(({ url, source, mime, title, player }) => [url, source, mime, title, player]);
+    setBody(player('src'));
+    const loaded = found();
+    expect(loaded).toHaveLength(2);
+    setBody(player('data-src'));
+    expect(found()).toEqual(loaded);
+  });
+
+  it('does not say that a video plays a source for later while it has something else', () => {
+    setBody('<video src="/now.mp4"><source data-src="/later.mp4"><img src="/old.jpg"></video>');
+    expect(scan().map(({ url, source }) => [url, source])).toEqual([
+      ['https://site.test/now.mp4', 'video'],
+      ['https://site.test/later.mp4', 'lazy'],
+      ['https://site.test/old.jpg', 'img'],
+    ]);
+    const video = document.querySelector('video') as HTMLVideoElement;
+    expect(playingOf(video, BASE).addresses).toEqual(['https://site.test/now.mp4']);
+  });
+
   it('waits for the real size of images that are declared as tracking pixels', () => {
     // Pages also declare square photos as 1x1, to reserve room for them.
     setBody(

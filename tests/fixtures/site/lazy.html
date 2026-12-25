@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Lazy-loaded media · MediaGrab</title><link rel="stylesheet" href="/assets/site.css">
+<style>.gap { height: 2400px }</style></head>
+<body>
+<header><h1>Lazy-loaded media</h1><p>Media that a page loads only once the reader scrolls to it.</p></header>
+<main>
+<section><h2>Above the fold</h2><img src="/media/images/thumb-160.jpg" width="160" alt="In sight from the start"></section>
+<div class="gap"></div>
+<section><h2>Pictures</h2><div class="grid">
+<img loading="lazy" src="/media/images/photo-1280.jpg" width="240" height="160" alt="Left to the browser">
+<img class="lazy" src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==" data-src="/media/images/photo-640.jpg" width="240" height="160" alt="Named beforehand">
+<picture class="lazy"><source type="image/avif" data-srcset="/media/images/pattern.avif 400w"><img data-src="/media/images/pattern.png" width="240" height="160" alt="Two pictures for later"></picture>
+</div></section>
+<section><h2>Videos</h2><div class="grid">
+<video class="lazy" controls width="280" height="160" data-src="/media/video/sample.mp4" title="A file for later"></video>
+<video class="lazy" controls width="280" height="160" title="Two formats for later"><source data-src="/media/video/sample.webm" type="video/webm"><source data-src="/media/video/sample.mov" type="video/quicktime"></video>
+</div></section>
+<section><h2>Players</h2><div class="grid">
+<video class="lazy" controls width="280" height="160" data-stream="/media/hls/course/master.m3u8" title="A stream for later"></video>
+<iframe class="lazy" title="A frame for later" width="360" height="220" allow="autoplay; fullscreen" data-later="/players/frame-stream.html"></iframe>
+</div></section>
+</main>
+<script src="/assets/mini-player.js"></script>
+<script>
+  // The frame and its stream live on the "CDN" origin: port + 1 on localhost.
+  const cdn = 'http://localhost:' + (Number(location.port) + 1);
+  const load = (element) => {
+    for (const part of [element, ...element.querySelectorAll('[data-src], [data-srcset]')]) {
+      if (part.dataset.srcset) part.srcset = part.dataset.srcset;
+      if (part.dataset.src) part.src = part.dataset.src;
+    }
+    if (element.dataset.later) element.src = cdn + element.dataset.later;
+    if (element.dataset.stream) MiniPlayer.playAdaptive(element, cdn + element.dataset.stream);
+    else if (element.localName === 'video') element.load();
+  };
+  const observer = new IntersectionObserver((entries) => {
+    for (const { isIntersecting, target } of entries) {
+      if (!isIntersecting) continue;
+      observer.unobserve(target);
+      load(target);
+    }
+  });
+  for (const element of document.querySelectorAll('.lazy')) observer.observe(element);
+</script>
+</body>
+</html>

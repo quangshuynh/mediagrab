@@ -282,21 +282,29 @@ function sourcesOf(
   const media = element as HTMLMediaElement;
   const sourceTypes = new Map<string, string | null>();
   const urls: string[] = [];
-  for (const source of Array.from(element.children)) {
-    if (source.localName !== 'source') continue;
-    const url = resolve(source.getAttribute('src'), base, true);
-    if (url) {
+  const addSources = (attribute: 'src' | 'data-src') => {
+    for (const source of sourceElementsIn(element)) {
+      const url = resolve(source.getAttribute(attribute), base, true);
+      if (!url) continue;
       sourceTypes.set(url, mimeOf(source.getAttribute('type')));
       urls.push(url);
     }
-  }
+  };
+  addSources('src');
   const current = resolve(
     media.currentSrc || element.getAttribute('src') || element.getAttribute('data-src'),
     base,
     true,
   );
   if (current && !urls.includes(current)) urls.unshift(current);
+  // Pages that load a video only once it is in sight name its files here until then.
+  if (urls.length === 0 && !media.srcObject) addSources('data-src');
   return { urls, sourceTypes };
+}
+
+/** The `<source>` elements that belong to a media element or a picture. */
+function sourceElementsIn(parent: Element): Element[] {
+  return Array.from(parent.children).filter((child) => child.localName === 'source');
 }
 
 const sourceObjects = new WeakMap<object, string>();
@@ -454,12 +462,13 @@ function scanImage(element: Element, base: string, ads: AdContainerCache): RawIt
   const image = element as HTMLImageElement;
   let url = resolve(image.currentSrc || element.getAttribute('src'), base);
   let source: RawItem['source'] = 'img';
-  const lazyCandidates = parseSrcset(element.getAttribute('data-srcset') ?? '', base);
+  const picture = element.parentElement?.localName === 'picture' ? element.parentElement : null;
+  const offers = [element, ...(picture ? sourceElementsIn(picture) : [])];
   const lazy =
     element.getAttribute('data-src') ??
     element.getAttribute('data-lazy-src') ??
     element.getAttribute('data-original') ??
-    lazyCandidates[0]?.url;
+    offers.flatMap((offer) => parseSrcset(offer.getAttribute('data-srcset') ?? '', base))[0]?.url;
   if (lazy && (!url || isPlaceholder(url))) {
     url = resolve(lazy, base);
     source = 'lazy';
@@ -473,20 +482,14 @@ function scanImage(element: Element, base: string, ads: AdContainerCache): RawIt
   // they have loaded, which may be after they were reported: it is always sent.
   if (source === 'img' && width == null && isDeclaredPixel(element)) return [];
 
-  // Until a lazy image is loaded, its srcset can only name the placeholder as well.
-  const srcset = element.getAttribute('srcset');
-  const useLazyCandidates = source === 'lazy' && lazyCandidates.length > 0;
-  const variants = srcset == null || useLazyCandidates ? lazyCandidates : parseSrcset(srcset, base);
-  const picture = element.parentElement?.localName === 'picture' ? element.parentElement : null;
-  if (picture) {
-    for (const sourceElement of Array.from(picture.children)) {
-      if (sourceElement.localName !== 'source') continue;
-      const mime = mimeOf(sourceElement.getAttribute('type'));
-      for (const candidate of parseSrcset(sourceElement.getAttribute('srcset') ?? '', base)) {
-        variants.push({ ...candidate, mime });
-      }
-    }
-  }
+  // Until a lazy image is loaded, a srcset can only name the placeholder as well.
+  const attributes = ['srcset', 'data-srcset'];
+  if (source === 'lazy') attributes.reverse();
+  const variants = offers.flatMap((offer) => {
+    const named = attributes.map((name) => offer.getAttribute(name)).find((value) => value != null);
+    const mime = mimeOf(offer.getAttribute('type'));
+    return parseSrcset(named ?? '', base).map((candidate) => ({ ...candidate, mime }));
+  });
 
   const link = element.closest('a[href]');
   const linkUrl = link ? resolve(link.getAttribute('href'), base) : null;
@@ -595,6 +598,9 @@ function scanEmbed(element: Element, base: string, ads: AdContainerCache): RawIt
 }
 
 function scanLazy(element: Element, base: string, ads: AdContainerCache): RawItem[] {
+  // What the sources of a picture offer is reported with its image.
+  const picture = element.localName === 'source' ? element.closest('picture') : null;
+  if (picture?.querySelector('img')) return [];
   const raw =
     element.getAttribute('data-src') ??
     element.getAttribute('data-lazy-src') ??
