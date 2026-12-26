@@ -33,6 +33,31 @@ function sidewaysScrolling(page: Page): Promise<string[]> {
   );
 }
 
+/**
+ * Waits for the next scroll that the browser reports, and gives what shows it ten pictures' time to
+ * answer. Then tells whether a menu was open when it was reported, and whether one still is.
+ */
+async function menuAfterScroll(view: Page, scroll: () => Promise<unknown>) {
+  await view.evaluate(() => {
+    const isOpen = () => document.querySelector('[role=menu]') != null;
+    const picture = () => new Promise((done) => requestAnimationFrame(done));
+    const reported = new Promise<boolean>((done) => {
+      const report = () => done(isOpen());
+      document.addEventListener('scroll', report, { capture: true, once: true });
+    });
+    Object.assign(window, {
+      menuAfterScroll: reported.then(async (openWhenReported) => {
+        for (let pictures = 0; pictures < 10; pictures++) await picture();
+        return { openWhenReported, openAfterwards: isOpen() };
+      }),
+    });
+  });
+  await scroll();
+  return view.evaluate(
+    () => (window as unknown as { menuAfterScroll: Promise<object> }).menuAfterScroll,
+  );
+}
+
 /** Answers requests to download from a page itself, and keeps what was asked. */
 async function answerDownloads(page: Page, answer: object): Promise<() => Promise<unknown[]>> {
   await page.evaluate((reply) => {
@@ -138,6 +163,43 @@ test.describe('small windows, long names and long lists', () => {
       }
     }
   });
+
+  test('a menu stays open when the list was scrolled just before the click', async ({ mg }) => {
+    const popup = await mg.popupFor(await mg.openPage('/crowded.html'));
+    const button = popup.getByRole('button', { name: 'More actions' }).nth(12);
+    await expect(button).toBeAttached();
+    // Browsers report a scroll with the next picture they draw. By then the menu is open.
+    const menu = await menuAfterScroll(popup, () =>
+      button.evaluate((element: HTMLElement) => {
+        element.scrollIntoView({ block: 'center' });
+        element.click();
+      }),
+    );
+    expect(menu).toEqual({ openWhenReported: true, openAfterwards: true });
+  });
+
+  for (const place of ['popup', 'library']) {
+    test(`a menu in the ${place} stays open when an entry is added above it`, async ({ mg }) => {
+      const page = await mg.openPage('/crowded.html');
+      await mg.waitForRecords(await mg.tabId(page), (items) => items.length > 260);
+      const view =
+        place === 'popup'
+          ? await mg.popupFor(page)
+          : await mg.extensionPage('manager.html#library', { width: 1000, height: 600 });
+      await view.getByRole('button', { name: 'More actions' }).nth(20).click();
+      await expect(view.getByRole('menu')).toBeVisible();
+      // Browsers then scroll the list, so that what is in view stays where it is.
+      const menu = await menuAfterScroll(view, () =>
+        page.evaluate(() => {
+          const video = document.createElement('video');
+          Object.assign(video, { title: 'Added later', src: '/media/video/sample.mp4?later' });
+          document.body.prepend(video);
+        }),
+      );
+      expect(menu).toEqual({ openWhenReported: true, openAfterwards: true });
+      await expect(view.getByText('Added later').first()).toBeAttached();
+    });
+  }
 
   test('a menu closes when its row moves away under it', async ({ mg }) => {
     const popup = await mg.popupFor(await mg.openPage('/crowded.html'));
