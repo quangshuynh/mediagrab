@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   isProviderId,
   officialDownloads,
+  officialPlatform,
   providerFromEmbedUrl,
   providerFromMediaUrl,
   providerFromPageUrl,
@@ -129,6 +130,69 @@ describe('providerFromEmbedUrl', () => {
     expect(providerFromEmbedUrl('https://notyoutube.com/watch?v=dQw4w9WgXcQ')).toBeNull();
     expect(providerFromEmbedUrl('https://youtube.com.evil.test/watch?v=dQw4w9WgXcQ')).toBeNull();
   });
+
+  it.each([
+    [
+      'https://www.dailymotion.com/embed/video/x8abc12?autoplay=1',
+      'https://www.dailymotion.com/video/x8abc12',
+    ],
+    [
+      'https://geo.dailymotion.com/player/xa1b2.html?video=x8abc12',
+      'https://www.dailymotion.com/video/x8abc12',
+    ],
+    ['https://dai.ly/x8abc12', 'https://www.dailymotion.com/video/x8abc12'],
+    [
+      'https://player.twitch.tv/?video=v106400740&parent=site.test',
+      'https://www.twitch.tv/videos/106400740',
+    ],
+    [
+      'https://player.twitch.tv/?channel=some_channel&parent=site.test',
+      'https://www.twitch.tv/some_channel',
+    ],
+    [
+      'https://clips.twitch.tv/embed?clip=SomeClip-a_1&parent=site.test',
+      'https://clips.twitch.tv/SomeClip-a_1',
+    ],
+    [
+      'https://www.facebook.com/plugins/video.php?href=https%3A%2F%2Fwww.facebook.com%2Fpage%2Fvideos%2F1234567890%2F&width=500',
+      'https://www.facebook.com/page/videos/1234567890/',
+    ],
+  ])('leads from the player %s to the page of its video', (url, page) => {
+    expect(providerFromEmbedUrl(url)?.watchUrl).toBe(page);
+  });
+
+  it.each([
+    'https://geo.dailymotion.com/player.html?video=../../evil',
+    'https://player.twitch.tv/?channel=a%2F..%2Fb&parent=site.test',
+    'https://www.facebook.com/plugins/video.php?href=https%3A%2F%2Fevil.test%2Fvideo',
+    'https://www.facebook.com/plugins/video.php?href=javascript%3Aalert(1)',
+    'https://www.tiktok.com/embed/v2/7101234567890123456',
+  ])('gives no page where the address of the player names none that is safe: %s', (url) => {
+    expect(providerFromEmbedUrl(url)).toMatchObject({ policy: 'official', watchUrl: null });
+  });
+});
+
+describe('officialPlatform', () => {
+  it.each([
+    ['https://www.youtube.com/feed/history', 'youtube'],
+    ['https://www.youtube-nocookie.com', 'youtube'],
+    ['https://geo.dailymotion.com', 'dailymotion'],
+    ['https://www.facebook.com/somepage', 'facebook'],
+    ['https://www.tiktok.com', 'tiktok'],
+    ['https://www.tiktok.com/@user/video/7101234567890123456', 'tiktok'],
+    ['https://player.twitch.tv', 'twitch'],
+    ['https://www.twitch.tv/videos/106400740', 'twitch'],
+  ])('knows every page of a platform, by its address or its site alone: %s', (url, id) => {
+    expect(officialPlatform(url)?.id).toBe(id);
+    expect(providerFromPageUrl(url)?.id).toBe(id);
+  });
+
+  it.each(['https://vimeo.com/76979871', 'https://notfacebook.com/', 'https://site.test/', 'null'])(
+    'leaves other sites alone: %s',
+    (url) => {
+      expect(officialPlatform(url)).toBeNull();
+    },
+  );
 });
 
 describe('providerFromMediaUrl', () => {

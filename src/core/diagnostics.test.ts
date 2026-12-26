@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { TabStateResponse } from './api';
-import { diagnosticsReport, summarizeDiagnostics } from './diagnostics';
+import { diagnosticsReport, howToSeeAll, summarizeDiagnostics } from './diagnostics';
 import { pageStatus, playerStatus } from './media/status';
-import type { MediaRecord, PlayerDetails } from './media/types';
+import type { MediaRecord, PlayerDetails, PlayerLink, StreamFailure } from './media/types';
 
 let sequence = 0;
 function record(overrides: Partial<MediaRecord> = {}): MediaRecord {
@@ -78,6 +78,29 @@ const stream = () =>
     stream: { protocol: 'hls', state: 'pending', error: null, analysis: null, observedSegments: 0 },
   });
 
+/** A stream whose manifest could not be read. */
+const failedStream = (failure: Partial<StreamFailure>) => {
+  const found = stream();
+  return record({
+    ...found,
+    stream: {
+      protocol: 'hls',
+      state: 'failed',
+      error: 'It did not work.',
+      analysis: null,
+      observedSegments: 0,
+      failure: {
+        reason: 'refused',
+        status: 403,
+        origin: 'https://stream.video.school.test',
+        access: true,
+        at: 1,
+        ...failure,
+      },
+    },
+  });
+};
+
 function state(
   records: MediaRecord[],
   overrides: Partial<TabStateResponse> = {},
@@ -88,13 +111,16 @@ function state(
     pageTitle: 'Private lesson title',
     restricted: false,
     excluded: false,
+    incognito: false,
     incognitoBlocked: false,
     hostAccess: 'none',
     autoDetect: false,
     scanned: true,
     records,
+    elsewhere: null,
     segmentCount: 0,
     meta: null,
+    note: null,
     stats: {
       scanMs: 4,
       elements: 120,
@@ -155,6 +181,31 @@ describe('playerStatus', () => {
     expect(playerStatus(element({}), withStream)).toBe('not-started');
   });
 
+  it('does not send a player to a stream that another one is known to show', () => {
+    const playing = (playback: string) =>
+      player(
+        { kind: 'element', started: true, mediaSource: true },
+        { url: 'blob:https://school.test/1', playback },
+      );
+    const [lesson, interview] = [playing('m1-1'), playing('m2-1')];
+    const link: PlayerLink = {
+      players: [lesson.id],
+      by: 'page',
+      content: 'm1-1',
+      named: false,
+      ad: false,
+    };
+    const found = { ...stream(), shownBy: link };
+    const context = { records: [lesson, interview, found], ...readable([]) };
+    expect(playerStatus(lesson, context)).toBe('stream');
+    expect(playerStatus(interview, context)).toBe('source-unavailable');
+    // The first one goes on to a video whose stream is not found.
+    expect(playerStatus({ ...lesson, playback: 'm1-2' }, context)).toBe('source-unavailable');
+    const either = { ...link, players: [lesson.id, interview.id], by: null, content: null };
+    const unknown = { records: [{ ...found, shownBy: either }], ...readable([]) };
+    expect(playerStatus(interview, unknown)).toBe('stream');
+  });
+
   it('says when an embedded player it can read has not started', () => {
     const waiting = player({ started: false });
     expect(playerStatus(waiting, { records: [waiting], canReadOrigin: () => true })).toBe(
@@ -176,6 +227,11 @@ describe('pageStatus', () => {
     ['nothing', [], 'no-media'],
     ['a direct video', [record()], 'media'],
     ['a stream with its player', [stream(), player({ kind: 'element', started: true })], 'stream'],
+    [
+      'a refused stream among playlists that are probably its qualities',
+      [failedStream({}), { ...stream(), partOf: { stream: null } }],
+      'stream-unavailable',
+    ],
     ['only images', [record({ category: 'image', container: 'jpg' })], 'media'],
     [
       'an unreadable embed and a YouTube player',
@@ -188,7 +244,7 @@ describe('pageStatus', () => {
     [
       'a YouTube player among the sounds of its interface',
       [
-        record({ category: 'audio', size: 6000, scripted: true }),
+        record({ category: 'audio', size: 6000, methods: ['network'] }),
         player({}, { url: 'https://www.youtube.com/embed/x', provider: 'youtube' }),
       ],
       'official-download',
@@ -198,12 +254,41 @@ describe('pageStatus', () => {
       [record({ capability: 'none', unsupported: { code: 'encrypted', message: '' } })],
       'protected',
     ],
+    [
+      'an encrypted stream in an embedded player that can be read',
+      [
+        record({
+          category: 'stream',
+          capability: 'none',
+          unsupported: { code: 'encrypted', message: '' },
+        }),
+        player({}, { url: 'https://embed.school.test/v/1' }),
+      ],
+      'protected',
+    ],
   ])('sums up %s', (_, records, expected) => {
     expect(pageStatus({ records, ...readable([]) })).toBe(expected);
   });
 });
 
 describe('summarizeDiagnostics', () => {
+  it('says that nothing was found when the list leaves out all there is', () => {
+    const icon = record({ category: 'image', container: 'png', width: 20, height: 20 });
+    const { diagnostics } = state([]);
+    const frame = { origin: 'https://learn.school.test', detector: false, access: false };
+    const page = state([icon], { diagnostics: { ...diagnostics, frames: [frame] } });
+    expect(summarizeDiagnostics(page).status).toBe('media');
+    const summary = summarizeDiagnostics(page, true);
+    expect(summary).toMatchObject({ status: 'no-media', statusLabel: 'No media detected' });
+    // An unknown player may be in a frame.
+    expect(summary.rescan).toContain('embedded frame');
+    const environment = { extensionVersion: '1.1.0', browser: [], now: new Date(0) };
+    expect(diagnosticsReport(page, environment, summary).page.status).toBe('no-media');
+    // What is known of a player is said all the same.
+    const waiting = player({ kind: 'element', started: false });
+    expect(summarizeDiagnostics(state([waiting]), true).status).toBe('not-started');
+  });
+
   it('counts what was found, filtered and rejected', () => {
     const summary = summarizeDiagnostics(
       state(
@@ -218,7 +303,7 @@ describe('summarizeDiagnostics', () => {
           segmentCount: 7,
           diagnostics: {
             frames: [{ origin: 'https://player.video.test', detector: false, access: false }],
-            rejected: { 'not-media': 3, 'official-platform': 2 },
+            rejected: { 'not-media': 3, 'official-platform': 2, 'piece-of-image': 1 },
             lastScanAt: 1_700_000_000_000,
             resourceBufferFull: false,
             startedLate: true,
@@ -237,11 +322,45 @@ describe('summarizeDiagnostics', () => {
       frames: [{ origin: 'https://player.video.test', readable: false }],
       playerStatuses: { stream: 1, 'permission-required': 1 },
     });
-    expect(summary.rejections.map((entry) => entry.reason)).toEqual([
-      'not-media',
-      'official-platform',
+    expect(summary.rejections.map(({ label, count }) => `${label}: ${count}`)).toEqual([
+      'Not a media type: 3',
+      'Platform media served only to its own player: 2',
+      'Piece of an image, loaded by a script: 1',
     ]);
     expect(summary.rescan).toMatch(/Allow access/);
+  });
+
+  it('says why media that is listed cannot be saved', () => {
+    const unchecked = stream();
+    if (unchecked.stream) unchecked.stream.deferred = true;
+    const summary = summarizeDiagnostics(
+      state([
+        record(),
+        stream(),
+        failedStream({}),
+        failedStream({}),
+        failedStream({ status: 401 }),
+        failedStream({ reason: 'expired', status: null }),
+        unchecked,
+        record({ capability: 'none', unsupported: { code: 'encrypted', message: '' } }),
+        // A player has a status of its own, and a part of a stream is no stream.
+        player({}),
+        { ...failedStream({}), partOf: { stream: null } },
+      ]),
+    );
+    expect(summary.unavailable).toEqual([
+      { reason: 'refused', status: 403, count: 2, label: 'Refused by the server' },
+      { reason: 'refused', status: 401, count: 1, label: 'Refused by the server' },
+      { reason: 'expired', status: null, count: 1, label: 'Address has expired' },
+      expect.objectContaining({ reason: 'unchecked', count: 1 }),
+      expect.objectContaining({ reason: 'encrypted', count: 1 }),
+    ]);
+    expect(summary.counts).toMatchObject({ manifests: 7, parts: 1, filtered: 1 });
+    expect(summary.recheck).toBe(true);
+    expect(summarizeDiagnostics(state([record(), stream()]))).toMatchObject({
+      unavailable: [],
+      recheck: false,
+    });
   });
 
   const frames = (origins: string[]) => ({
@@ -321,7 +440,51 @@ describe('summarizeDiagnostics', () => {
       }),
     );
     expect(summary.status).toBe('source-unavailable');
-    expect(summary.rescan).toMatch(/reload the page/);
+    expect(summary.rescan).toMatch(/more requests than the browser keeps.*reload the page/);
+  });
+
+  it('says how a stream is found that the page had loaded before MediaGrab was opened', () => {
+    const advice = (startedLate: boolean, access: Partial<TabStateResponse> = {}) => {
+      const page = state([player({ kind: 'element', started: true, mediaSource: true })], {
+        diagnostics: {
+          frames: [],
+          rejected: {},
+          lastScanAt: 1,
+          resourceBufferFull: false,
+          startedLate,
+          detectorFrames: 1,
+        },
+        ...access,
+      });
+      return [howToSeeAll(page), summarizeDiagnostics(page).rescan];
+    };
+    const [forPlayer, forPage] = advice(true);
+    expect(forPlayer).toBe('choose "Detect automatically here", then reload the page');
+    expect(forPage).toMatch(/after the page had loaded.*"Detect automatically here"/);
+    // The popup offers that button only where it would change something.
+    expect(advice(true, { hostAccess: 'site' })[0]).toMatch(/^turn on .* in Settings, then reload/);
+    expect(advice(true, { hostAccess: 'site', autoDetect: true })[0]).toBe('reload the page');
+    // It has seen all requests: a new scan would not find more.
+    expect(advice(false)).toEqual([null, null]);
+  });
+
+  it('tells a stream whose server needs access from a player in a frame that does', () => {
+    const waiting = summarizeDiagnostics(
+      state([failedStream({ reason: 'permission', status: null, access: false })]),
+    );
+    expect(waiting.status).toBe('permission-required');
+    expect(waiting.rescan).toMatch(/server of a stream/);
+    expect(waiting.rescan).not.toMatch(/embedded/);
+    const embedded = summarizeDiagnostics(state([player({}, { url: 'https://player.test/1' })]));
+    expect(embedded.rescan).toMatch(/embedded/);
+  });
+
+  it('says that a new address is needed once that of a stream has expired', () => {
+    const expired = summarizeDiagnostics(state([failedStream({ reason: 'expired' })]));
+    expect(expired.status).toBe('stream-unavailable');
+    expect(expired.rescan).toMatch(/expired/);
+    // Nothing that the user can do on the page changes the answer of a server that refuses.
+    expect(summarizeDiagnostics(state([failedStream({})])).rescan).toBeNull();
   });
 
   it('reports a page that was not scanned', () => {
@@ -362,5 +525,51 @@ describe('diagnosticsReport', () => {
       'https://player.video.test',
     ]);
     expect(report.items[0]).toMatchObject({ provider: 'skool', protocol: 'hls' });
+  });
+
+  it('tells apart what may stand behind a refusal, still without any address', () => {
+    const now = new Date(1_750_000_000_000);
+    const signed = (seconds: number) =>
+      `https://stream.video.school.test/SECRET-PATH/a.m3u8?expires=${now.getTime() / 1000 + seconds}&signature=SECRET-SIG`;
+    const lesson = failedStream({ origin: 'https://edge.school.test' });
+    const report = diagnosticsReport(
+      state([
+        {
+          ...lesson,
+          url: signed(-5),
+          shownBy: { players: [], by: 'page', content: 'SECRET-CONTENT', named: true, ad: false },
+        },
+        { ...stream(), url: signed(60), partOf: { stream: lesson.id } },
+        record({ preview: true, duration: 5 }),
+      ]),
+      { extensionVersion: '1.1.0', browser: ['Chromium 159'], now },
+    );
+    expect(report.items).toMatchObject([
+      {
+        timeLimit: 'passed',
+        preview: false,
+        stream: {
+          state: 'failed',
+          failure: {
+            reason: 'refused',
+            status: 403,
+            server: 'https://edge.school.test',
+            access: true,
+          },
+          part: false,
+          playerBy: 'page',
+        },
+      },
+      {
+        timeLimit: 'ahead',
+        stream: { state: 'pending', unchecked: false, failure: null, part: true, playerBy: null },
+      },
+      { timeLimit: null, preview: true, stream: null },
+    ]);
+    expect(report.unavailable).toEqual([{ reason: 'refused', status: 403, count: 1 }]);
+    const json = JSON.stringify(report);
+    expect(json).not.toContain('SECRET');
+    expect(json).not.toContain('It did not work.');
+    expect(json).not.toContain(lesson.id);
   });
 });

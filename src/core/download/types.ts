@@ -45,6 +45,10 @@ export interface StreamJobInfo {
   videoUri: string | null;
   audioUri: string | null;
   subtitleUri: string | null;
+  /** Ids of the chosen tracks, by which they are found when their addresses have changed. */
+  videoId: string | null;
+  audioId: string | null;
+  subtitleId: string | null;
   segmentsDone: number;
   segmentsTotal: number;
   phase: 'planning' | 'fetching' | 'converting' | 'saving' | 'done';
@@ -73,12 +77,16 @@ export interface DownloadJob {
   attempts: number;
   maxAttempts: number;
   error: string | null;
+  /** The server that MediaGrab needs access to before this download can go on. */
+  missingAccess: string | null;
   createdAt: number;
   startedAt: number | null;
   finishedAt: number | null;
   media: DownloadMediaInfo | null;
   stream: StreamJobInfo | null;
   incognito: boolean;
+  /** Started from the browser's menu: no page of MediaGrab was open to show what becomes of it. */
+  fromMenu?: boolean;
 }
 
 export type DownloadEvent =
@@ -88,6 +96,6 @@ export type DownloadEvent =
   | { type: 'pause' }
   | { type: 'resume' }
   | { type: 'complete'; finalPath?: string | null; totalBytes?: number | null }
-  | { type: 'fail'; error: string; retryable: boolean }
+  | { type: 'fail'; error: string; retryable: boolean; missingAccess?: string }
   | { type: 'cancel' }
   | { type: 'retry' };

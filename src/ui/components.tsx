@@ -2,6 +2,7 @@ import { LoaderCircle, X, type LucideIcon } from 'lucide-react';
 import {
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type ButtonHTMLAttributes,
@@ -305,7 +306,27 @@ export interface MenuItem {
   tone?: 'default' | 'danger';
 }
 
-/** Accessible dropdown menu (button + list): arrow keys move, Escape and Tab close it. */
+/** Between a menu and its button, and between a menu and the edge of the window. */
+const MENU_GAP = 4;
+const MENU_MARGIN = 8;
+
+/** Below the button, or else above it, or else where all of the menu is in the window. */
+function placeMenu(button: DOMRect, { width, height }: DOMRect): { top: number; left: number } {
+  const end = window.innerHeight - MENU_MARGIN;
+  const below = button.bottom + MENU_GAP;
+  const above = button.top - MENU_GAP - height;
+  const fits = below + height <= end ? below : above >= MENU_MARGIN ? above : end - height;
+  return {
+    top: Math.max(MENU_MARGIN, fits),
+    left: Math.max(MENU_MARGIN, button.right - width),
+  };
+}
+
+/**
+ * Accessible dropdown menu (button + list): arrow keys move, Escape and Tab
+ * close it. It is placed in the window rather than in its list, which would
+ * cut it off, and closes when the list moves away under it.
+ */
 export function Menu({
   label,
   icon,
@@ -316,28 +337,33 @@ export function Menu({
   items: MenuItem[];
 }) {
   const [open, setOpen] = useState(false);
-  const [above, setAbove] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLUListElement>(null);
   const menuId = useId();
 
-  useEffect(() => {
-    if (!open) return;
-    const onPointer = (event: MouseEvent) => {
-      if (!root.current?.contains(event.target as Node)) setOpen(false);
-    };
-    document.addEventListener('mousedown', onPointer);
-    list.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
-    return () => document.removeEventListener('mousedown', onPointer);
+  useLayoutEffect(() => {
+    const menu = list.current;
+    if (!open || !root.current || !menu) return;
+    const place = placeMenu(root.current.getBoundingClientRect(), menu.getBoundingClientRect());
+    menu.style.top = `${place.top}px`;
+    menu.style.left = `${place.left}px`;
   }, [open]);
 
-  const toggle = () => {
-    if (!open && root.current) {
-      const rect = root.current.getBoundingClientRect();
-      setAbove(window.innerHeight - rect.bottom < 280 && rect.top > 280);
-    }
-    setOpen((value) => !value);
-  };
+  useEffect(() => {
+    if (!open) return;
+    const closeOutside = (event: Event) => {
+      if (!(event.target instanceof Node && root.current?.contains(event.target))) setOpen(false);
+    };
+    document.addEventListener('mousedown', closeOutside);
+    document.addEventListener('scroll', closeOutside, { capture: true });
+    window.addEventListener('resize', closeOutside);
+    list.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
+    return () => {
+      document.removeEventListener('mousedown', closeOutside);
+      document.removeEventListener('scroll', closeOutside, { capture: true });
+      window.removeEventListener('resize', closeOutside);
+    };
+  }, [open]);
 
   /** Back to the menu's button, which a dialog opened from the menu returns to as well. */
   const close = () => {
@@ -371,17 +397,14 @@ export function Menu({
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={menuId}
-        onClick={toggle}
+        onClick={() => setOpen((value) => !value)}
       />
       {open ? (
         <ul
           id={menuId}
           ref={list}
           role="menu"
-          className={cx(
-            'absolute right-0 z-30 min-w-[200px] rounded-lg border border-line bg-surface p-1 shadow-lg',
-            above ? 'bottom-9' : 'top-9',
-          )}
+          className="fixed z-30 max-h-[calc(100vh-16px)] min-w-[200px] overflow-y-auto rounded-lg border border-line bg-surface p-1 shadow-lg"
         >
           {items.map((item) => (
             <li key={item.label} role="none">

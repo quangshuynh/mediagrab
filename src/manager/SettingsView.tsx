@@ -24,6 +24,7 @@ import {
   siteAccess,
   type SiteAccess,
 } from '../platform/permissions';
+import { COMMANDS, openShortcutSettings, readShortcuts, type Command } from '../platform/shortcuts';
 import { CATEGORY_META } from '../ui/categories';
 import { Button, buttonClass, cx, Notice, Select, Switch } from '../ui/components';
 import { request } from '../ui/hooks';
@@ -331,6 +332,7 @@ export function SettingsView({ settings, update }: { settings: Settings; update:
         </Section>
 
         <DownloadSection settings={settings} save={save} />
+        <QuickGrabSection settings={settings} save={save} />
         <SiteAccessSection />
         <PrivacySection settings={settings} save={save} />
 
@@ -610,6 +612,63 @@ function NotificationSwitch({
   );
 }
 
+const SHORTCUT_ROWS: Array<{ command: Command; label: string; description?: string }> = [
+  {
+    command: COMMANDS.scan,
+    label: 'Open MediaGrab and scan the page',
+    description: 'The browser calls it "Activate the extension".',
+  },
+  { command: COMMANDS.downloads, label: 'Open the download manager' },
+];
+
+function QuickGrabSection({
+  settings,
+  save,
+}: {
+  settings: Settings;
+  save: (patch: (current: Settings) => Settings) => void;
+}) {
+  const [shortcuts, setShortcuts] = useState<Record<Command, string> | null>(null);
+  useEffect(() => {
+    // Again whenever the user comes back: they are changed on a page of the browser.
+    const load = () => void readShortcuts().then(setShortcuts);
+    load();
+    window.addEventListener('focus', load);
+    return () => window.removeEventListener('focus', load);
+  }, []);
+  return (
+    <Section
+      id="quick-grab"
+      title="Quick Grab"
+      description="Save media without opening MediaGrab first."
+    >
+      <Switch
+        label={'Show "Save with MediaGrab" in the browser\'s menu'}
+        description="Right-click a video, a sound, a picture or a link to a media file to download it right away. Some players show a menu of their own instead: use the MediaGrab button there."
+        checked={settings.quickGrab.contextMenu}
+        onChange={(value) => save((s) => ({ ...s, quickGrab: { contextMenu: value } }))}
+      />
+      {SHORTCUT_ROWS.map(({ command, label, description }) => (
+        <Row key={command} label={label} description={description}>
+          {shortcuts?.[command] ? (
+            <kbd className="rounded border border-line-strong bg-raised px-1.5 py-0.5 font-sans text-[12px]">
+              {shortcuts[command]}
+            </kbd>
+          ) : (
+            <span className="text-[13px] text-muted">{shortcuts ? 'Not set' : ''}</span>
+          )}
+        </Row>
+      ))}
+      <Row
+        label="Keyboard shortcuts"
+        description="The browser manages them. It leaves one empty when something else already uses its keys."
+      >
+        <Button onClick={() => void openShortcutSettings()}>Change shortcuts</Button>
+      </Row>
+    </Section>
+  );
+}
+
 function SiteAccessSection() {
   const [access, setAccess] = useState<SiteAccess | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -808,7 +867,7 @@ function PrivacySection({
       </Row>
       <Row
         label="Forget detected media after"
-        description="Media of a tab you have not used for this long is forgotten. Closing or leaving a page always clears it."
+        description="Media that was last seen this long ago is forgotten. Closing its tab always clears it."
       >
         <Select
           label="Forget detected media after"
@@ -827,6 +886,14 @@ function PrivacySection({
           }
         />
       </Row>
+      <Switch
+        label="Keep media of earlier pages"
+        description="Media stays listed when its tab shows another page, until you close the tab. It is kept in memory only, and never for private windows. Turn this off to forget it as soon as you leave a page."
+        checked={privacy.keepEarlierMedia}
+        onChange={(value) =>
+          save((s) => ({ ...s, privacy: { ...s.privacy, keepEarlierMedia: value } }))
+        }
+      />
       <Switch
         label="Work in private windows"
         description="Also requires allowing MediaGrab in private windows on the browser's extension page. Downloads from private windows are not recorded anywhere, but the browser requests them with the cookies of your ordinary windows."

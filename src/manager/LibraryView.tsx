@@ -12,23 +12,35 @@ import {
 import { useMemo, useState } from 'react';
 import type { LibraryEntry } from '../core/api';
 import type { DownloadJob } from '../core/download/types';
+import { groupAssets, membersOf, type Asset } from '../core/media/assets';
 import {
+  filterAssets,
   filterOptionsFromSettings,
-  filterRecords,
-  sortRecords,
+  sortAssets,
   type CategoryFilter,
   type SortKey,
 } from '../core/media/filter';
+import { currentFirst } from '../core/media/scope';
 import { MEDIA_CATEGORIES, type MediaRecord } from '../core/media/types';
 import type { StreamSelection } from '../core/messages';
-import { siteDomain } from '../core/security/url';
+import { pageAddress, siteDomain } from '../core/security/url';
 import type { Settings } from '../core/settings/settings';
+import {
+  AssetExtras,
+  PageNote,
+  PlayerNote,
+  playerNote,
+  shownRecord,
+  UnassignedPlaylists,
+  useRowLimit,
+} from '../ui/assets';
 import { CATEGORY_META } from '../ui/categories';
 import { Button, cx, EmptyState, IconButton, Menu, Notice, Select, Sheet } from '../ui/components';
 import { request, useCopy } from '../ui/hooks';
 import {
   canPreview,
   copyableUrl,
+  describeStart,
   DetailsView,
   JobStatus,
   latestJobsByMedia,
@@ -38,12 +50,14 @@ import {
   openSourcePage,
   PreviewView,
   startDownloads,
-  StreamControls,
   UnsupportedReason,
 } from '../ui/media';
+import { StreamAccessNotice, StreamControls, useStreamChecks } from '../ui/streams';
 import { PageHeader } from './App';
 
-type GroupBy = 'site' | 'type' | 'none';
+type GroupBy = 'site' | 'page' | 'type' | 'none';
+type Pages = 'all' | 'open' | 'earlier';
+type Entry = Asset<LibraryEntry>;
 
 /** From this width on, details stand beside the list (Tailwind's "xl"); below, in a dialog. */
 const WIDE_WINDOW = '(min-width: 80rem)';
@@ -58,6 +72,22 @@ const SORTS: ReadonlyArray<{ value: SortKey; label: string }> = [
   { value: 'type', label: 'Type' },
 ];
 
+const isOnOpenPage = (record: LibraryEntry) => !record.earlier;
+
+/** What an entry is grouped under: a key, and a name when that is something else. */
+function groupOf(record: LibraryEntry, groupBy: GroupBy): [key: string, name?: string] {
+  switch (groupBy) {
+    case 'site':
+      return [siteDomain(record.pageUrl) ?? 'Other'];
+    case 'page':
+      return [pageAddress(record.pageUrl), record.pageTitle || record.pageUrl];
+    case 'type':
+      return [CATEGORY_META[record.category].plural];
+    case 'none':
+      return ['All detected media'];
+  }
+}
+
 export function LibraryView({
   records,
   jobs,
@@ -69,6 +99,7 @@ export function LibraryView({
 }) {
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<CategoryFilter>('all');
+  const [pages, setPages] = useState<Pages>('all');
   const [groupBy, setGroupBy] = useState<GroupBy>('site');
   const [sort, setSort] = useState<SortKey>('relevance');
   const [showHidden, setShowHidden] = useState(false);
@@ -79,33 +110,53 @@ export function LibraryView({
   const [opened, setOpened] = useState<MediaRecord | null>(null);
   const jobsByMedia = useMemo(() => latestJobsByMedia(jobs), [jobs]);
 
-  const visible = useMemo(() => {
+  const byId = useMemo(() => new Map(records.map((record) => [record.id, record])), [records]);
+  const list = useMemo(
+    () =>
+      groupAssets(
+        pages === 'all'
+          ? records
+          : records.filter((record) => record.earlier === (pages === 'earlier')),
+      ),
+    [records, pages],
+  );
+  const { visible, unassigned } = useMemo(() => {
     const options = filterOptionsFromSettings(settings, { query, category, showHidden, showAds });
-    return sortRecords(
-      filterRecords(records, options),
-      sort,
-      sort === 'name' || sort === 'type' ? 'asc' : 'desc',
-    );
-  }, [records, settings, query, category, showHidden, showAds, sort]);
+    const shown = filterAssets(list, options);
+    const direction = sort === 'name' || sort === 'type' ? 'asc' : 'desc';
+    const sorted = sortAssets(shown.assets, sort, direction);
+    return {
+      visible: sort === 'relevance' ? currentFirst(sorted, isOnOpenPage) : sorted,
+      unassigned: shown.unassigned,
+    };
+  }, [list, settings, query, category, showHidden, showAds, sort]);
 
   const groups = useMemo(() => {
-    const map = new Map<string, LibraryEntry[]>();
-    for (const record of visible) {
-      const key =
-        groupBy === 'site'
-          ? (siteDomain(record.pageUrl) ?? 'Other')
-          : groupBy === 'type'
-            ? CATEGORY_META[record.category].plural
-            : 'All detected media';
-      const group = map.get(key) ?? [];
-      group.push(record as LibraryEntry);
+    const map = new Map<string, { name: string; items: Entry[] }>();
+    for (const asset of visible) {
+      const [key, name = key] = groupOf(asset.primary, groupBy);
+      const group = map.get(key) ?? { name, items: [] };
+      group.items.push(asset);
       map.set(key, group);
     }
-    return [...map.entries()];
+    return [...map].map(([key, group]) => ({ key, ...group }));
   }, [visible, groupBy]);
 
-  const selectedRecords = visible.filter((record) => selected.has(record.id));
-  const focusedRecord = visible.find((record) => record.id === focused) ?? null;
+  const [rowLimit, moreRows] = useRowLimit(visible.length);
+  const drawn = useMemo(() => {
+    let room = rowLimit;
+    return groups.flatMap((group) => {
+      const rows = group.items.slice(0, Math.max(0, room));
+      room -= rows.length;
+      return rows.length > 0 ? [{ ...group, rows }] : [];
+    });
+  }, [groups, rowLimit]);
+
+  // A page that was left is not a reason to ask its servers for anything.
+  const checking = useStreamChecks(visible.map((asset) => asset.primary).filter(isOnOpenPage));
+  const selectedAssets = visible.filter((asset) => selected.has(asset.id));
+  const focusedAsset = visible.find((asset) => asset.id === focused);
+  const focusedRecord = focusedAsset ? shownRecord(focusedAsset) : null;
   const toggle = (id: string) =>
     setSelected((current) => {
       const next = new Set(current);
@@ -128,15 +179,23 @@ export function LibraryView({
       setMessage({ tone: 'danger', text: 'None of the selected items can be downloaded.' });
       return;
     }
+    const unread = downloadable.filter(
+      ({ stream }) => stream && stream.state !== 'ready' && stream.state !== 'unsupported',
+    ).length;
+    if (unread > 0) {
+      setMessage({
+        tone: 'info',
+        text: `Reading ${unread === 1 ? 'the stream' : `${unread} streams`} before downloading…`,
+      });
+    }
     try {
       const response = await startDownloads(
         downloadable.map((record) => ({ record, stream: options.stream })),
         options.saveAs ?? settings.downloads.saveAs,
       );
-      const skipped = items.length - downloadable.length + response.errors.length;
       setMessage({
         tone: response.errors.length > 0 ? 'danger' : 'info',
-        text: `Added ${response.jobs.length} ${response.jobs.length === 1 ? 'download' : 'downloads'} to the queue${skipped > 0 ? `; ${skipped} could not be downloaded` : ''}.`,
+        text: describeStart(response, items.length - downloadable.length),
       });
       setSelected(new Set());
     } catch (error) {
@@ -147,9 +206,9 @@ export function LibraryView({
     }
   };
 
-  const hide = (items: MediaRecord[], hidden: boolean) => {
+  const hide = (items: Entry[], hidden: boolean) => {
     const byTab = new Map<number, string[]>();
-    for (const record of items)
+    for (const record of items.flatMap(membersOf))
       byTab.set(record.tabId, [...(byTab.get(record.tabId) ?? []), record.id]);
     for (const [tabId, mediaIds] of byTab)
       void request({ type: 'media/set-hidden', tabId, mediaIds, hidden });
@@ -160,7 +219,11 @@ export function LibraryView({
     <div>
       <PageHeader
         title="Detected media"
-        description="Media found in your open tabs. Items disappear when their tab closes or navigates away."
+        description={
+          settings.privacy.keepEarlierMedia
+            ? 'Media found in your open tabs, and on the pages they showed before. It disappears when its tab closes.'
+            : 'Media found in your open tabs. Items disappear when their tab closes or shows another page.'
+        }
         actions={
           <Button icon={Trash2} onClick={() => void request({ type: 'records/clear-all' })}>
             Clear detected media
@@ -192,11 +255,22 @@ export function LibraryView({
           ]}
         />
         <Select
+          label="Pages"
+          value={pages}
+          onChange={setPages}
+          options={[
+            { value: 'all', label: 'All pages' },
+            { value: 'open', label: 'Open pages' },
+            { value: 'earlier', label: 'Earlier pages' },
+          ]}
+        />
+        <Select
           label="Group by"
           value={groupBy}
           onChange={setGroupBy}
           options={[
             { value: 'site', label: 'Group by website' },
+            { value: 'page', label: 'Group by page' },
             { value: 'type', label: 'Group by type' },
             { value: 'none', label: 'No grouping' },
           ]}
@@ -220,17 +294,17 @@ export function LibraryView({
         </label>
       </div>
 
-      {selectedRecords.length > 0 ? (
+      {selectedAssets.length > 0 ? (
         <div className="flex flex-wrap items-center gap-2 border-b border-line bg-raised px-6 py-2">
-          <span className="text-[13px] font-medium">{selectedRecords.length} selected</span>
+          <span className="text-[13px] font-medium">{selectedAssets.length} selected</span>
           <Button
             variant="primary"
             icon={Download}
-            onClick={() => void downloadRecords(selectedRecords)}
+            onClick={() => void downloadRecords(selectedAssets.map((asset) => asset.primary))}
           >
             Download selected
           </Button>
-          <Button icon={EyeOff} onClick={() => hide(selectedRecords, true)}>
+          <Button icon={EyeOff} onClick={() => hide(selectedAssets, true)}>
             Hide
           </Button>
           <Button variant="ghost" onClick={() => setSelected(new Set())}>
@@ -238,6 +312,8 @@ export function LibraryView({
           </Button>
         </div>
       ) : null}
+
+      <StreamAccessNotice records={[...visible.flatMap(membersOf), ...unassigned]} />
 
       {message ? (
         <div className="px-6 pt-4">
@@ -259,7 +335,7 @@ export function LibraryView({
         </div>
       ) : null}
 
-      {visible.length === 0 ? (
+      {visible.length === 0 && unassigned.length === 0 ? (
         <EmptyState
           icon={Search}
           title={records.length === 0 ? 'Nothing detected yet' : 'Nothing matches these filters'}
@@ -271,54 +347,65 @@ export function LibraryView({
       ) : (
         <div className="grid grid-cols-[minmax(0,1fr)] gap-6 px-6 py-5 xl:grid-cols-[minmax(0,1fr)_360px]">
           <div className="space-y-5">
-            {groups.map(([group, items]) => {
-              const allSelected = items.every((record) => selected.has(record.id));
+            {drawn.map(({ key, name, items, rows }) => {
+              const allSelected = items.every((asset) => selected.has(asset.id));
               return (
                 <section
-                  key={group}
-                  aria-label={group}
+                  key={key}
+                  aria-label={name}
                   className="overflow-hidden rounded-lg border border-line bg-surface"
                 >
                   <header className="flex items-center gap-3 border-b border-line bg-raised px-3 py-2">
                     <input
                       type="checkbox"
-                      aria-label={`Select all in ${group}`}
+                      aria-label={`Select all in ${name}`}
                       checked={allSelected}
                       onChange={() =>
                         setSelected((current) => {
                           const next = new Set(current);
-                          for (const record of items) {
-                            if (allSelected) next.delete(record.id);
-                            else next.add(record.id);
+                          for (const { id } of items) {
+                            if (allSelected) next.delete(id);
+                            else next.add(id);
                           }
                           return next;
                         })
                       }
                     />
-                    <h2 className="flex-1 font-semibold">{group}</h2>
+                    <h2 className="min-w-0 flex-1 truncate font-semibold" title={name}>
+                      {name}
+                    </h2>
                     <span className="text-[12px] text-muted tabular">{items.length}</span>
                   </header>
                   <ul className="divide-y divide-line">
-                    {items.map((record) => (
+                    {rows.map((asset) => (
                       <LibraryRow
-                        key={record.id}
-                        record={record}
-                        job={jobsByMedia.get(record.id) ?? null}
+                        key={asset.id}
+                        asset={asset}
+                        note={playerNote(asset, (id) => byId.get(id))}
+                        checking={checking.has(asset.id)}
+                        jobs={jobsByMedia}
                         settings={settings}
-                        selected={selected.has(record.id)}
-                        focused={focused === record.id}
-                        onToggle={() => toggle(record.id)}
-                        onFocus={() => setFocused(record.id)}
-                        onDetails={() => showDetails(record)}
-                        onDownload={(options) => void downloadRecords([record], options)}
-                        onHide={(hidden) => hide([record], hidden)}
-                        onPreview={() => setOpened(record)}
+                        selected={selected.has(asset.id)}
+                        focused={focused === asset.id}
+                        onToggle={() => toggle(asset.id)}
+                        onFocus={() => setFocused(asset.id)}
+                        onDetails={() => showDetails(shownRecord(asset))}
+                        onDownload={(record, options) => void downloadRecords([record], options)}
+                        onHide={(hidden) => hide([asset], hidden)}
+                        onPreview={() => setOpened(asset.primary)}
                       />
                     ))}
                   </ul>
                 </section>
               );
             })}
+            {moreRows}
+            <UnassignedPlaylists
+              records={unassigned}
+              settings={settings}
+              jobs={jobsByMedia}
+              onDownload={(record, options) => void downloadRecords([record], options)}
+            />
           </div>
           <aside className="hidden xl:block" aria-label="Selected item">
             <div className="sticky top-20 max-h-[calc(100vh-12rem)] overflow-y-auto rounded-lg border border-line bg-surface">
@@ -367,8 +454,10 @@ export function LibraryView({
 }
 
 function LibraryRow({
-  record,
-  job,
+  asset,
+  note,
+  checking,
+  jobs,
   settings,
   selected,
   focused,
@@ -379,19 +468,27 @@ function LibraryRow({
   onHide,
   onPreview,
 }: {
-  record: LibraryEntry;
-  job: DownloadJob | null;
+  asset: Entry;
+  /** Which player shows the stream. */
+  note: string | null;
+  checking: boolean;
+  jobs: ReadonlyMap<string, DownloadJob>;
   settings: Settings;
   selected: boolean;
   focused: boolean;
   onToggle: () => void;
   onFocus: () => void;
   onDetails: () => void;
-  onDownload: (options?: { saveAs?: boolean; stream?: StreamSelection }) => void;
+  onDownload: (
+    record: MediaRecord,
+    options?: { saveAs?: boolean; stream?: StreamSelection },
+  ) => void;
   onHide: (hidden: boolean) => void;
   onPreview: () => void;
 }) {
   const [copied, copy] = useCopy();
+  const record = shownRecord(asset);
+  const job = jobs.get(record.id);
   const meta = CATEGORY_META[record.category];
   const url = copyableUrl(record);
   return (
@@ -436,20 +533,21 @@ function LibraryRow({
         <div className="mt-0.5">
           <MediaFacts record={record} />
         </div>
-        <p className="mt-0.5 truncate text-[12px] text-faint" title={record.pageUrl}>
-          {record.pageTitle || record.pageUrl}
-        </p>
+        <PageNote record={record} mark={asset.primary.earlier ? 'Earlier page' : null} />
         {record.likelyAd ? <p className="text-[11px] text-warning">Likely advertisement</p> : null}
         {record.hidden ? <p className="text-[11px] text-muted">Hidden</p> : null}
         <UnsupportedReason record={record} />
+        {note ? <PlayerNote note={note} shown={asset.player != null} /> : null}
         {record.capability === 'stream' ? (
           <StreamControls
             record={record}
+            checking={checking}
             settings={settings}
-            onDownload={(stream) => onDownload({ stream })}
+            onDownload={(stream) => onDownload(record, { stream })}
           />
         ) : null}
         {job ? <JobStatus job={job} /> : null}
+        <AssetExtras asset={asset} settings={settings} jobs={jobs} onDownload={onDownload} />
         {copied ? <p className="text-[11px] text-success">Copied</p> : null}
       </div>
       <div
@@ -461,7 +559,7 @@ function LibraryRow({
             label={`Download ${mediaName(record)}`}
             icon={Download}
             tone="strong"
-            onClick={() => onDownload()}
+            onClick={() => onDownload(record)}
           />
         ) : null}
         <Menu
@@ -471,7 +569,7 @@ function LibraryRow({
             {
               label: 'Download as…',
               icon: Download,
-              onSelect: () => onDownload({ saveAs: true }),
+              onSelect: () => onDownload(record, { saveAs: true }),
               disabled: record.capability !== 'direct',
             },
             { label: 'Preview', icon: Eye, onSelect: onPreview, disabled: !canPreview(record) },

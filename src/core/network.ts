@@ -29,6 +29,8 @@ export interface ResponseLike {
   type: string;
   statusCode: number;
   responseHeaders?: Array<{ name: string; value?: string }>;
+  /** When the browser told of it (ms since the epoch). */
+  timeStamp?: number;
 }
 
 export function totalFromContentRange(header: string | null): number | null {
@@ -72,6 +74,7 @@ export function candidateFromResponse(response: ResponseLike): MediaCandidate | 
 
   return {
     ...emptyCandidate(response.url, 'network'),
+    requestedAt: response.timeStamp ?? null,
     mimeHint: contentType,
     mimeFromHeader: contentType != null,
     size,

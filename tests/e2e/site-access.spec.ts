@@ -191,6 +191,62 @@ test.describe('excluded sites', () => {
   });
 });
 
+test.describe('a stream whose pieces come from a server that MediaGrab may not read', () => {
+  test('is tried once more, and goes on by itself when the user allows it', async ({ mg }) => {
+    const run = `run-${Date.now()}-${test.info().workerIndex}`;
+    const folder = `${CDN}/site-only/${run}/media/hls/fmp4/`;
+    const page = await mg.openPage('/empty.html');
+    const tabId = await mg.tabId(page);
+    await mg.setInBrowser({ hostAccess: 'ON_CLICK' });
+    await page.bringToFront();
+    await page.addScriptTag({ url: '/assets/mini-player.js' });
+    await page.evaluate((url) => {
+      const video = document.createElement('video');
+      video.controls = true;
+      document.body.append(video);
+      const { MiniPlayer } = window as unknown as {
+        MiniPlayer: { playHls(video: HTMLVideoElement, url: string): Promise<void> };
+      };
+      void MiniPlayer.playHls(video, url);
+      // The server lets the player of the page read all of it.
+      return new Promise((playable) => video.addEventListener('canplay', playable));
+    }, `${folder}master.m3u8`);
+    await mg.triggerAction(page);
+    const popup = await openRecordingRequests(mg, `popup.html?tab=${tabId}`, POPUP_SIZE);
+    const stream = popup.getByRole('listitem').filter({ hasText: 'HLS' });
+    await stream.getByRole('button', { name: 'Download' }).click();
+
+    const allow = stream.getByRole('button', { name: 'Allow access' });
+    await expect(stream).toContainText('MediaGrab needs access to localhost to read this stream.');
+    await expect(stream.getByRole('button', { name: 'Retry' })).toHaveCount(0);
+    const pieces = async () => {
+      const response = await fetch(`${CDN}/__log`);
+      const log = (await response.json()) as Array<{ path: string; origin: string | null }>;
+      return log.filter(
+        ({ path, origin }) =>
+          path.startsWith(`/site-only/${run}/`) &&
+          !path.endsWith('.m3u8') &&
+          origin?.startsWith('chrome-extension://') === true,
+      );
+    };
+    // The first piece shows what is missing. The connection may just have broken, so it is asked
+    // for a second time. Nothing else is, also later on.
+    await popup.waitForTimeout(2500);
+    expect(await pieces()).toHaveLength(2);
+    expect((await mg.jobs()).map(({ state, attempts }) => [state, attempts])).toEqual([
+      ['failed', 2],
+    ]);
+    await allow.click();
+    await expectPendingRequest(popup, ['http://localhost/*']);
+
+    // A test cannot answer the browser's question, but it can allow it on the extensions page.
+    await mg.setInBrowser({ hostAccess: 'ON_ALL_SITES' });
+    const [job] = await mg.waitForJobs((jobs) => jobs.every(({ state }) => state === 'completed'));
+    expect(job?.finalPath).toMatch(/\.mp4$/);
+    await expect(allow).toHaveCount(0);
+  });
+});
+
 test.describe('an allowed player inside a page that is not allowed', () => {
   test('keeps the stream it found when the user opens MediaGrab on the page', async ({ mg }) => {
     const page = await mg.context.newPage();
@@ -217,5 +273,50 @@ test.describe('an allowed player inside a page that is not allowed', () => {
       category: 'stream',
       pageUrl: 'http://videos.test:4173/players/embedded.html',
     });
+  });
+
+  test('tells apart the lessons that a course loads one after the other', async ({ mg }) => {
+    interface Entry {
+      tabId: number;
+      url: string;
+      pageUrl: string;
+      earlier: boolean;
+    }
+    const lessons = [
+      { player: '/players/frame-stream.html', media: `${CDN}/media/hls/fmp4/master.m3u8` },
+      { player: '/audio.html', media: `${CDN}/media/audio/tone.mp3` },
+    ];
+    const course = 'http://videos.test:4173/empty.html';
+    const page = await mg.context.newPage();
+    let found: Entry[] = [];
+    for (const [index, { player, media }] of lessons.entries()) {
+      await page.goto(`${course}?lesson=${index + 1}`);
+      await page.evaluate((src) => {
+        const frame = document.createElement('iframe');
+        frame.src = src;
+        document.body.append(frame);
+      }, `${CDN}${player}`);
+      const { records } = await until(
+        () => mg.send<{ records: Entry[] }>({ type: 'library/list' }),
+        (library) => library.records.some(({ url, earlier }) => url === media && !earlier),
+        { what: `the media of lesson ${index + 1}` },
+      );
+      found = records;
+    }
+    const [first, second] = lessons.map(({ media }) => found.find(({ url }) => url === media));
+    expect(first?.earlier).toBe(true);
+    expect(second?.earlier).toBe(false);
+
+    await mg.triggerAction(page);
+    const tabId = second?.tabId ?? 0;
+    const state = await until(
+      () => mg.tabState(tabId),
+      ({ pageUrl, records }) => pageUrl === `${course}?lesson=2` && records.length > 0,
+      { what: 'the scan of the second lesson' },
+    );
+    expect(state.records.map(({ url }) => url)).not.toContain(lessons[0]?.media);
+    expect(state.records.find(({ url }) => url === lessons[1]?.media)?.pageUrl).toBe(
+      `${course}?lesson=2`,
+    );
   });
 });

@@ -28,9 +28,15 @@ test.describe('installation (shipped build)', () => {
   test('installs with no website access and only the downloads warning', async ({ mg }) => {
     const permissions = await mg.worker.evaluate(() => chrome.permissions.getAll());
     expect(permissions.origins).toEqual([]);
-    expect(permissions.permissions?.sort()).toEqual(
-      ['activeTab', 'downloads', 'offscreen', 'scripting', 'storage', 'webRequest'].sort(),
-    );
+    expect(permissions.permissions?.sort()).toEqual([
+      'activeTab',
+      'contextMenus',
+      'downloads',
+      'offscreen',
+      'scripting',
+      'storage',
+      'webRequest',
+    ]);
     const manifest = await mg.worker.evaluate(() => chrome.runtime.getManifest());
     const page = await mg.extensionPage('manager.html#settings');
     const warnings = await page.evaluate(

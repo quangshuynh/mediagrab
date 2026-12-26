@@ -135,9 +135,3 @@ export function useCopy(): [string | null, (key: string, text: string) => void] 
   }, []);
   return [copied, copy];
 }
-
-export function openManager(
-  view: 'library' | 'downloads' | 'history' | 'inventory' | 'settings',
-): void {
-  void ext.tabs.create({ url: ext.runtime.getURL(`/manager.html#${view}`) });
-}

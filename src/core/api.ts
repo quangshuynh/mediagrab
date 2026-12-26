@@ -1,5 +1,5 @@
 import type { DownloadJob } from './download/types';
-import type { MediaRecord, PageMeta } from './media/types';
+import type { MediaRecord, PageMeta, Rejections } from './media/types';
 import type { ScanStats } from './messages';
 
 /**
@@ -22,7 +22,7 @@ export interface FrameAccess {
 export interface PageDiagnostics {
   frames: FrameAccess[];
   /** Observations that were not listed, by reason. */
-  rejected: Record<string, number>;
+  rejected: Rejections;
   /** Last detector report for this page (ms since the epoch). */
   lastScanAt: number | null;
   /** The browser's resource timing buffer was full before detection started. */
@@ -33,6 +33,14 @@ export interface PageDiagnostics {
   detectorFrames: number;
 }
 
+/** What the user should know about something that was saved from the browser's menu. */
+export interface GrabNote {
+  tone: 'info' | 'problem';
+  message: string;
+  /** When it was written (ms since the epoch); tells one note from the next. */
+  at: number;
+}
+
 export interface TabStateResponse {
   tabId: number;
   pageUrl: string | null;
@@ -41,6 +49,8 @@ export interface TabStateResponse {
   restricted: boolean;
   /** Excluded by the user's site rules. */
   excluded: boolean;
+  /** The tab belongs to a private window. */
+  incognito: boolean;
   /** Private window while "Work in private windows" is off. */
   incognitoBlocked: boolean;
   hostAccess: HostAccess;
@@ -49,9 +59,13 @@ export interface TabStateResponse {
   /** The detector has reported for the current page. */
   scanned: boolean;
   records: MediaRecord[];
+  /** Where else there is something to save: on other pages of this site, or only on other sites. */
+  elsewhere: 'site' | 'other' | null;
   segmentCount: number;
   meta: PageMeta | null;
   stats: ScanStats | null;
+  /** Waits until a page of MediaGrab has shown it. */
+  note: GrabNote | null;
   diagnostics: PageDiagnostics;
 }
 
@@ -61,11 +75,17 @@ export type ScanResponse = { ok: true } | { ok: false; reason: ScanFailureReason
 
 export interface DownloadStartResponse {
   jobs: DownloadJob[];
+  /** Media that is being downloaded already, in the same quality: it is not added again. */
+  alreadyQueued: string[];
   errors: Array<{ mediaId: string; message: string }>;
 }
 
 export interface LibraryEntry extends MediaRecord {
   siteName: string | null;
+  /** Found on a page that its tab no longer shows. */
+  earlier: boolean;
+  /** Found in a private window. */
+  incognito: boolean;
 }
 
 export type UiPortMessage = {

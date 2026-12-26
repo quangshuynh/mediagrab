@@ -3,15 +3,13 @@ import type { DownloadJob } from '../core/download/types';
 import { stopDetectorMessage } from '../core/detector-protocol';
 import { isExtensionPageSender, parseDetectorMessage, parseUiRequest } from '../core/messages';
 import { OFFSCREEN_PATH, parseOffscreenEvent } from '../core/offscreen-protocol';
-import { applyStreamAnalysis, applyStreamFailure } from '../core/streaming/apply';
-import { isRestrictedPageUrl } from '../core/security/url';
 import {
   DEFAULT_SETTINGS,
-  isSiteExcluded,
   migrateSettings,
   SETTINGS_STORAGE_KEY,
   type Settings,
 } from '../core/settings/settings';
+import { oneAtATime } from '../core/util/serial';
 import {
   ext,
   extensionOrigin,
@@ -20,20 +18,37 @@ import {
   type Browser,
 } from '../platform/browser';
 import { addHistoryEntry, clearHistory, pruneHistory, putInventoryItem } from '../platform/db';
-import { GrantedAccess, hasNotificationsPermission } from '../platform/permissions';
+import {
+  GrantedAccess,
+  hasNotificationsPermission,
+  hasOriginAccess,
+} from '../platform/permissions';
+import { openManager, openPopup } from '../platform/pages';
+import { COMMANDS } from '../platform/shortcuts';
 import { loadSettings, SessionPersistence } from '../platform/storage';
+import { StreamAnalyzer } from './analysis';
 import { BadgeUpdater } from './badge';
 import { DetectionService, type StoppedDetectors } from './detection';
 import { DownloadManager } from './downloads';
-import { DetectorRegistration, injectDetector } from './injection';
+import { DetectorRegistration, injectDetector, scanRefusal } from './injection';
+import { clickedOn, updateMenu } from './menu';
 import { PortHub } from './ports';
-import { buildJobs, buildLibrary, buildTabState } from './requests';
+import { QuickGrab } from './quick-grab';
+import {
+  buildLibrary,
+  buildTabState,
+  latestAddress,
+  startDownloads,
+  type StartContext,
+} from './requests';
 import { StreamCoordinator } from './streams';
 import { TabStore } from './tab-store';
 
 const DAY_MS = 86_400_000;
 /** How often the running worker looks for media the user has not come back to. */
 const RETENTION_CHECK_MS = 60_000;
+/** The browser stores 10 MB for an extension while it runs. The download queue needs some of it. */
+const MAX_STORED_MEDIA_BYTES = 8 * 1024 * 1024;
 
 /**
  * Service worker setup. Every listener is registered synchronously during the
@@ -45,11 +60,21 @@ export function setupBackground(): void {
   const origin = extensionOrigin();
   const store = new TabStore(new SessionPersistence('tab:'), {
     maxRecordsPerTab: 400,
+    maxEarlierPerTab: 100,
     maxTabs: 40,
+    maxStoredBytes: MAX_STORED_MEDIA_BYTES,
+    keepEarlier: () => settings.privacy.keepEarlierMedia,
     now: Date.now,
     flushDelayMs: 250,
   });
   const streams = new StreamCoordinator();
+  const analyzer = new StreamAnalyzer({
+    store,
+    streams,
+    hasAccess: hasOriginAccess,
+    online: () => navigator.onLine,
+    now: Date.now,
+  });
   const downloads = new DownloadManager({
     settings: () => settings,
     streams,
@@ -57,7 +82,11 @@ export function setupBackground(): void {
     recordHistory: addHistoryEntry,
     recordInventory: putInventoryItem,
     notifyComplete,
+    onFailed: (job) => quickGrab.failed(job),
     privateWindowOpen: async () => (await ext.windows.getAll()).some((window) => window.incognito),
+    latestAddress: (job) => latestAddress(job, store),
+    hasAccess: hasOriginAccess,
+    online: () => navigator.onLine,
   });
   const access = new GrantedAccess();
   const registration = new DetectorRegistration(() => settings);
@@ -68,6 +97,22 @@ export function setupBackground(): void {
     extensionOrigin: origin,
   });
   const badge = new BadgeUpdater(store, () => settings);
+  const quickGrab = new QuickGrab({
+    store,
+    settings: () => settings,
+    badge,
+    now: Date.now,
+    scan: scanTab,
+    state: (tabId) => buildTabState(tabId, store, settings),
+    read: (tabId, mediaId) => analyzer.analyze(tabId, mediaId),
+    start: (item) =>
+      startDownloads([item], settings.downloads.saveAs, {
+        ...startContext(),
+        enqueue: (jobs) => downloads.enqueue(jobs.map((job) => ({ ...job, fromMenu: true }))),
+      }),
+    openPopup,
+  });
+  const menu = oneAtATime(() => updateMenu(settings.quickGrab.contextMenu));
 
   const forgetOldMedia = () => store.prune(settings.privacy.mediaRetentionMinutes * 60_000);
 
@@ -83,7 +128,7 @@ export function setupBackground(): void {
     await registration.sync().catch(logError('register the detector'));
     await applyHistoryRetention(settings).catch(logError('apply history retention'));
   })();
-  ready.catch(logError('start'));
+  ready.then(() => menu().catch(logError("add to the browser's menu"))).catch(logError('start'));
 
   const ports = new PortHub({
     store,
@@ -137,6 +182,7 @@ export function setupBackground(): void {
       const parsed = parseDetectorMessage(message);
       if (!parsed) return Promise.resolve({ active: false });
       return ready.then(async () => {
+        if (parsed.type === 'detector/left') return detection.handleLeft(sender);
         if (parsed.type === 'detector/report') return detection.handleReport(parsed, sender);
         const answer = detection.handleHello(parsed, sender);
         if (answer.active) return answer;
@@ -159,21 +205,16 @@ export function setupBackground(): void {
       case 'tab/state':
         return buildTabState(request.tabId, store, settings);
       case 'tab/scan':
+        if (request.recheck) analyzer.recheck(request.tabId);
         return scanTab(request.tabId);
+      case 'tab/note-seen':
+        store.setNote(request.tabId, null);
+        return { ok: true };
       case 'media/set-hidden':
         store.setHidden(request.tabId, request.mediaIds, request.hidden);
         return { ok: true };
-      case 'download/start': {
-        const result = buildJobs(request.items, request.saveAs, {
-          store,
-          settings,
-          now: Date.now(),
-          newId: () => crypto.randomUUID(),
-          language: navigator.language,
-        });
-        downloads.enqueue(result.jobs);
-        return result;
-      }
+      case 'download/start':
+        return startDownloads(request.items, request.saveAs, startContext());
       case 'download/action':
         await downloads.action(request.jobId, request.action);
         return { ok: true };
@@ -182,8 +223,11 @@ export function setupBackground(): void {
         return { ok: true };
       case 'downloads/list':
         return { jobs: downloads.list() };
-      case 'stream/analyze':
-        return analyzeStream(request.tabId, request.mediaId);
+      case 'stream/analyze': {
+        const { tabId, mediaId, automatic = false } = request;
+        const record = await analyzer.analyze(tabId, mediaId, { automatic });
+        return record ? { record } : { error: 'This stream is no longer available.' };
+      }
       case 'library/list':
         return { records: buildLibrary(store) };
       case 'records/clear-all':
@@ -196,6 +240,19 @@ export function setupBackground(): void {
     }
   }
 
+  function startContext(): StartContext {
+    return {
+      store,
+      settings,
+      now: Date.now,
+      newId: () => crypto.randomUUID(),
+      language: navigator.language,
+      read: (tabId, mediaId) => analyzer.analyze(tabId, mediaId),
+      jobs: () => downloads.list(),
+      enqueue: (jobs) => downloads.enqueue(jobs),
+    };
+  }
+
   async function scanTab(tabId: number): Promise<ScanResponse> {
     let tab: Browser.tabs.Tab | undefined;
     try {
@@ -203,48 +260,11 @@ export function setupBackground(): void {
     } catch {
       return { ok: false, reason: 'error', message: 'The tab no longer exists.' };
     }
-    if (tab.url && isRestrictedPageUrl(tab.url)) {
-      return {
-        ok: false,
-        reason: 'restricted',
-        message: 'Browser pages, extension stores and local files cannot be scanned.',
-      };
-    }
-    if (tab.url && isSiteExcluded(tab.url, settings)) {
-      return { ok: false, reason: 'excluded', message: 'This site is excluded in your settings.' };
-    }
-    if (tab.incognito && !settings.privacy.allowIncognito) {
-      return {
-        ok: false,
-        reason: 'incognito',
-        message: 'MediaGrab is turned off in private windows. You can change this in Settings.',
-      };
-    }
     const scanned = tab;
-    return injectDetector(tabId, (documents) => detection.beginScan(scanned, documents));
-  }
-
-  async function analyzeStream(tabId: number, mediaId: string): Promise<unknown> {
-    const record = store.get(tabId)?.records[mediaId];
-    if (!record?.stream) return { error: 'This stream is no longer available.' };
-    store.updateRecord(tabId, mediaId, (current) =>
-      current.stream
-        ? { ...current, stream: { ...current.stream, state: 'analyzing', error: null } }
-        : current,
+    return (
+      scanRefusal(tab, settings) ??
+      injectDetector(tabId, (documents) => detection.beginScan(scanned, documents))
     );
-    const result = await streams
-      .analyze(record.url, record.stream.protocol)
-      .catch((error: unknown) => ({
-        ok: false as const,
-        error: lastErrorMessage(error),
-        code: 'network',
-      }));
-    const updated = store.updateRecord(tabId, mediaId, (current) =>
-      result.ok
-        ? applyStreamAnalysis(current, result.analysis)
-        : applyStreamFailure(current, result.error),
-    );
-    return { record: updated };
   }
 
   async function notifyComplete(job: DownloadJob): Promise<void> {
@@ -260,6 +280,18 @@ export function setupBackground(): void {
     });
   }
 
+  ext.contextMenus.onClicked.addListener(
+    afterReady((info: Browser.contextMenus.OnClickData, tab?: Browser.tabs.Tab) => {
+      const clicked = clickedOn(info);
+      // Without a tab, the menu was opened in one of the browser's own panels.
+      return clicked && tab?.id != null ? quickGrab.save(tab.id, clicked) : undefined;
+    }),
+  );
+  ext.commands.onCommand.addListener(
+    afterReady((command: string) =>
+      command === COMMANDS.downloads ? openManager('downloads') : undefined,
+    ),
+  );
   ext.runtime.onConnect.addListener((port) => ports.connect(port));
   ext.tabs.onRemoved.addListener(afterReady((tabId: number) => store.removeTab(tabId)));
   ext.tabs.onReplaced.addListener(
@@ -283,8 +315,10 @@ export function setupBackground(): void {
       const change = changes[SETTINGS_STORAGE_KEY];
       if (area !== 'local' || !change) return;
       settings = migrateSettings(change.newValue);
+      void menu().catch(logError("change the browser's menu"));
       stopDetectors(detection.applyRules());
       forgetOldMedia();
+      if (!settings.privacy.keepEarlierMedia) store.forgetEarlier();
       void registration.sync().catch(logError('register the detector'));
       void applyHistoryRetention(settings).catch(logError('apply history retention'));
       for (const tabId of store.tabIds()) badge.schedule(tabId);
@@ -296,6 +330,8 @@ export function setupBackground(): void {
   async function siteAccessChanged(): Promise<void> {
     await access.refresh();
     stopDetectors(detection.applyRules());
+    await analyzer.accessChanged();
+    await downloads.accessChanged();
     ports.allTabsChanged();
     await registration.sync();
   }

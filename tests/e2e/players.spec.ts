@@ -161,7 +161,9 @@ test.describe('player guidance and diagnostics in the popup', () => {
 
     await page.getByRole('link', { name: '1. Welcome' }).click();
     await expect(status).toHaveText('Stream detected');
-    await expect(list.getByText(/listed separately/)).toBeVisible();
+    // The stream and the player that shows it are one entry.
+    await expect(list.getByRole('listitem')).toHaveCount(1);
+    await expect(list.locator('[data-player-status="stream"]')).toBeVisible();
   });
 
   test('shows diagnostics and exports them without page addresses, titles or tokens', async ({
@@ -274,8 +276,9 @@ test.describe('a player that starts later', () => {
   test('is no longer described as not started', async ({ mg }) => {
     const page = await mg.openPage('/players/several.html');
     const tabId = await mg.tabId(page);
+    // The stream may be named after the player as well.
     const reason = (items: MediaRecord[]) =>
-      items.find((item) => item.title === 'Replay')?.unsupported?.code;
+      items.find((item) => item.player && item.title === 'Replay')?.unsupported?.code;
     await mg.waitForRecords(tabId, (items) => reason(items) === 'player-not-started');
     const library = await mg.extensionPage('manager.html#library');
     const advice = library.getByText(/Start playback, then scan again/);

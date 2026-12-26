@@ -1,5 +1,6 @@
 import { unsupported } from '../media/classify';
-import type { MediaRecord, StreamAnalysis, UnsupportedInfo } from '../media/types';
+import type { MediaRecord, StreamAnalysis, StreamFailure, UnsupportedInfo } from '../media/types';
+import { describeFailure } from './failure';
 
 /** Folds a manifest analysis into the stream's media record. */
 export function applyStreamAnalysis(record: MediaRecord, analysis: StreamAnalysis): MediaRecord {
@@ -40,14 +41,21 @@ export function applyStreamAnalysis(record: MediaRecord, analysis: StreamAnalysi
       protocol: analysis.protocol,
       state: reason ? 'unsupported' : 'ready',
       error: null,
+      failure: null,
       analysis,
       observedSegments: record.stream?.observedSegments ?? 0,
     },
   };
 }
 
-/** Records that analysis failed (network error, invalid manifest); the user can retry. */
-export function applyStreamFailure(record: MediaRecord, error: string): MediaRecord {
+/** Records why the stream could not be read; `error` says what is wrong with an invalid answer. */
+export function applyStreamFailure(
+  record: MediaRecord,
+  failure: StreamFailure,
+  error: string,
+  earlier = false,
+): MediaRecord {
   if (!record.stream) return record;
-  return { ...record, stream: { ...record.stream, state: 'failed', error } };
+  const text = describeFailure(failure, error, earlier);
+  return { ...record, stream: { ...record.stream, state: 'failed', error: text, failure } };
 }

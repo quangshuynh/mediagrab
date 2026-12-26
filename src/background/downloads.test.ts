@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeBrowser } from 'wxt/testing/fake-browser';
 import { createJob } from '../core/download/state';
 import { DEFAULT_SETTINGS } from '../core/settings/settings';
+import type { FailedRequest } from '../core/streaming/failure';
 import { ext } from '../platform/browser';
 import { DownloadManager, START_TIMEOUT_MS, type DownloadDependencies } from './downloads';
 import type { StreamCoordinator } from './streams';
@@ -14,7 +15,11 @@ function createManager(overrides: Partial<DownloadDependencies> = {}) {
     recordHistory: () => Promise.resolve(),
     recordInventory: () => Promise.resolve(),
     notifyComplete: () => Promise.resolve(),
+    onFailed: () => undefined,
     privateWindowOpen: () => Promise.resolve(true),
+    latestAddress: (job) => job.url,
+    hasAccess: () => Promise.resolve(true),
+    online: () => true,
     ...overrides,
   });
 }
@@ -206,6 +211,19 @@ const states = (manager: DownloadManager) =>
 describe('DownloadManager queue', () => {
   beforeEach(() => fakeBrowser.reset());
 
+  it('uses the address under which a page shows the file now', async () => {
+    const browser = fakeDownloads();
+    const manager = createManager({
+      latestAddress: (job) => `${job.url}?signed=again`,
+    });
+    const [job] = numbered(1);
+    if (!job) throw new Error('one job');
+    manager.enqueue([job]);
+    await settle();
+    expect(browser.waiting.map((file) => file.url)).toEqual([`${job.url}?signed=again`]);
+    expect(manager.list()[0]?.url).toBe(`${job.url}?signed=again`);
+  });
+
   it('starts other downloads while one waits for a slow server', async () => {
     const browser = fakeDownloads();
     const manager = createManager();
@@ -328,10 +346,11 @@ describe('answers that are not the file', () => {
   async function downloaded(
     category: 'video' | 'audio' | 'subtitle' | 'image',
     answer: Partial<BrowserItem>,
+    width: number | null = null,
   ) {
     const browser = fakeDownloads();
     const manager = createManager();
-    manager.enqueue(numbered(1, { media: { category } as never, maxAttempts: 3 }));
+    manager.enqueue(numbered(1, { media: { category, width } as never, maxAttempts: 3 }));
     await settle();
     const id = browser.waiting[0]?.start() ?? 0;
     await settle();
@@ -375,10 +394,89 @@ describe('answers that are not the file', () => {
     expect(large.job?.state).toBe('completed');
     const captions = await downloaded('subtitle', { mime: 'text/html', totalBytes: 2000 });
     expect(captions.job?.state).toBe('completed');
-    const picture = await downloaded('image', { mime: 'text/html', totalBytes: 20_000 });
+    const picture = await downloaded('image', { mime: 'text/html', totalBytes: 20_000 }, 800);
     expect(picture.job?.state).toBe('completed');
     const unknown = await downloaded('audio', { mime: 'text/plain', totalBytes: 2000 });
     expect(unknown.job?.state).toBe('completed');
+  });
+
+  it('does not keep the page to which a link leads that ends like a picture', async () => {
+    // No page has shown the picture, so its size is not known.
+    const { browser, job } = await downloaded('image', { mime: 'text/html', totalBytes: 90_000 });
+    expect(job?.state).toBe('failed');
+    expect(browser.files.size).toBe(0);
+    const drawing = await downloaded('image', { mime: 'image/svg+xml', totalBytes: 900 });
+    expect(drawing.job?.state).toBe('completed');
+  });
+});
+
+describe('a download that fails', () => {
+  beforeEach(() => fakeBrowser.reset());
+
+  it('is reported once, when it is not tried again', async () => {
+    const browser = fakeDownloads();
+    const onFailed = vi.fn();
+    const manager = createManager({ onFailed });
+    manager.enqueue(numbered(1, { maxAttempts: 3 }));
+    await settle();
+    const interrupt = async (attempt: number, reason: string) => {
+      const id = browser.waiting[attempt]?.start() ?? 0;
+      await settle();
+      const error = { current: reason };
+      await manager.onBrowserDownloadChanged({ id, state: { current: 'interrupted' }, error });
+    };
+    await interrupt(0, 'NETWORK_FAILED');
+    expect(onFailed).not.toHaveBeenCalled();
+    await manager.action('job-1', 'cancel');
+    expect(onFailed).not.toHaveBeenCalled();
+    await manager.action('job-1', 'retry');
+    await settle();
+    await interrupt(1, 'SERVER_FORBIDDEN');
+    expect(onFailed).toHaveBeenCalledTimes(1);
+    expect(onFailed.mock.calls[0]?.[0]).toMatchObject({ id: 'job-1', state: 'failed' });
+  });
+});
+
+describe('a download whose connection breaks', () => {
+  beforeEach(() => fakeBrowser.reset());
+
+  /** Breaks after a while, and the user tries again. By then the page shows the `latest` address. */
+  async function broken(latest?: string) {
+    const browser = fakeDownloads();
+    const resume = vi.spyOn(ext.downloads, 'resume').mockImplementation(() => Promise.resolve());
+    let isLater = false;
+    const manager = createManager({
+      latestAddress: ({ url }) => (isLater && latest ? latest : url),
+    });
+    manager.enqueue(numbered(1, { url: 'https://cdn.test/1.mp4?signature=one' }));
+    await settle();
+    const id = browser.waiting[0]?.start() ?? 0;
+    await settle();
+    const item = browser.items.get(id);
+    if (!item) throw new Error('one download');
+    browser.items.set(id, { ...item, state: 'interrupted', canResume: true });
+    const error = { current: 'NETWORK_FAILED' };
+    await manager.onBrowserDownloadChanged({ id, state: { current: 'interrupted' }, error });
+    expect(states(manager)).toEqual({ 'job-1': 'failed' });
+    isLater = true;
+    await manager.action('job-1', 'retry');
+    await settle();
+    return { browser, resume, id };
+  }
+
+  it('goes on where it stopped', async () => {
+    const { browser, resume, id } = await broken();
+    expect(resume).toHaveBeenCalledWith(id);
+    expect(browser.waiting).toHaveLength(1);
+  });
+
+  it('starts anew when the page shows the file under another address by now', async () => {
+    const latest = 'https://cdn.test/1.mp4?signature=two';
+    const { browser, resume, id } = await broken(latest);
+    expect(browser.waiting.map(({ url }) => url)).toEqual([expect.anything(), latest]);
+    // The browser knows only the old address, and would ask for the rest of the file there.
+    expect(resume).not.toHaveBeenCalled();
+    expect(browser.items.has(id)).toBe(false);
   });
 });
 
@@ -481,14 +579,8 @@ describe('DownloadManager stream files', () => {
       release: vi.fn(() => Promise.resolve()),
       isActive: () => Promise.resolve(true),
     };
-    const manager = new DownloadManager({
-      settings: () => DEFAULT_SETTINGS,
+    const manager = createManager({
       streams: streams as unknown as StreamCoordinator,
-      now: () => Date.now(),
-      recordHistory: () => Promise.resolve(),
-      recordInventory: () => Promise.resolve(),
-      notifyComplete: () => Promise.resolve(),
-      privateWindowOpen: () => Promise.resolve(true),
       ...overrides,
     });
     const [job] = numbered(1, { kind: 'stream', maxAttempts: 3 });
@@ -499,6 +591,9 @@ describe('DownloadManager stream files', () => {
       videoUri: 'v',
       audioUri: 'a',
       subtitleUri: null,
+      videoId: 'v',
+      audioId: 'a',
+      subtitleId: null,
       segmentsDone: 0,
       segmentsTotal: 0,
       phase: 'planning',
@@ -529,6 +624,119 @@ describe('DownloadManager stream files', () => {
       },
     ],
   };
+
+  it('asks for the stream under the address that its page shows now', async () => {
+    const latest = 'https://video.test/lesson.m3u8?token=new';
+    const { streams } = streamManager({ latestAddress: () => latest });
+    await settle();
+    expect(streams.start).toHaveBeenCalledWith(
+      expect.objectContaining({
+        url: latest,
+        stream: expect.objectContaining({ manifestUrl: latest }) as unknown,
+      }),
+    );
+  });
+
+  describe('that cannot be read', () => {
+    const PIECES = 'https://pieces.test';
+    const failed = (request: FailedRequest | null, code = 'network') => ({
+      target: 'background' as const,
+      type: 'stream/failed' as const,
+      jobId: 'job-1',
+      error: 'Could not load a segment.',
+      code,
+      request,
+    });
+    const unanswered = failed({ url: `${PIECES}/1.ts?token=x`, status: null });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    /** MediaGrab may read the servers that `allow()` was called for. */
+    function setup(maxRetries = DEFAULT_SETTINGS.downloads.maxRetries) {
+      fakeDownloads();
+      const allowed = new Set<string>();
+      const { manager, streams } = streamManager({
+        hasAccess: (url) => Promise.resolve(allowed.has(new URL(url).origin)),
+        settings: () => ({
+          ...DEFAULT_SETTINGS,
+          downloads: { ...DEFAULT_SETTINGS.downloads, maxRetries },
+        }),
+      });
+      const allow = (origin: string) => {
+        allowed.add(origin);
+        return manager.accessChanged();
+      };
+      return { manager, streams, allow, job: () => manager.list()[0] };
+    }
+
+    it('asks for access to the server of its pieces, and goes on once it has it', async () => {
+      vi.useFakeTimers();
+      const { manager, streams, allow, job } = setup();
+      await vi.advanceTimersByTimeAsync(0);
+      // A connection that broke once looks just the same.
+      await manager.onStreamEvent(unanswered);
+      expect(job()).toMatchObject({ state: 'queued', missingAccess: null });
+      expect(job()?.error).toBe('Could not load a segment.');
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(streams.start).toHaveBeenCalledTimes(2);
+      await manager.onStreamEvent(unanswered);
+      expect(job()).toMatchObject({ state: 'failed', attempts: 2, missingAccess: PIECES });
+      expect(job()?.error).toBe('MediaGrab needs access to pieces.test to read this stream.');
+
+      await allow('https://another.test');
+      expect(job()?.state).toBe('failed');
+      await allow(PIECES);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(job()).toMatchObject({ state: 'downloading', missingAccess: null, error: null });
+      expect(streams.start).toHaveBeenCalledTimes(3);
+    });
+
+    it('asks for access at once when the user wants no further attempts', async () => {
+      const { manager, job } = setup(0);
+      await settle();
+      await manager.onStreamEvent(unanswered);
+      expect(job()).toMatchObject({ state: 'failed', attempts: 1, missingAccess: PIECES });
+    });
+
+    it('asks for access to a server that refuses who is not signed in', async () => {
+      const { manager, job } = setup();
+      await settle();
+      await manager.onStreamEvent(failed({ url: `${PIECES}/1.ts`, status: 403 }, 'invalid'));
+      expect(job()).toMatchObject({ state: 'failed', missingAccess: PIECES });
+      expect(job()?.error).toMatch(/refused the request \(HTTP 403\).*no access to this site/);
+    });
+
+    it('tries again by itself where access is not what is missing', async () => {
+      const { manager, allow, job } = setup();
+      await settle();
+      await manager.onStreamEvent(failed({ ...unanswered.request!, readable: true }));
+      expect(job()).toMatchObject({ state: 'queued', error: 'Could not load a segment.' });
+      await manager.action('job-1', 'cancel');
+      await manager.action('job-1', 'retry');
+      await allow(PIECES);
+      await settle();
+      await manager.onStreamEvent(unanswered);
+      expect(job()).toMatchObject({ state: 'queued', error: 'Could not load a segment.' });
+    });
+
+    it('leaves alone what the user has cancelled or started again meanwhile', async () => {
+      let answer: (access: boolean) => void = () => undefined;
+      fakeDownloads();
+      const { manager } = streamManager({
+        hasAccess: () => new Promise((resolve) => (answer = resolve)),
+      });
+      await settle();
+      const failing = manager.onStreamEvent(unanswered);
+      await manager.action('job-1', 'cancel');
+      await manager.action('job-1', 'retry');
+      await settle();
+      answer(false);
+      await failing;
+      expect(manager.list()[0]).toMatchObject({ state: 'downloading', error: null });
+    });
+  });
 
   it('completes when every file of the stream is saved', async () => {
     const browser = fakeDownloads();

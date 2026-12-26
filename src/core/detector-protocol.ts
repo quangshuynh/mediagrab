@@ -4,6 +4,17 @@
  * are defined and validated in messages.ts.
  */
 
+/** The answer to what a detector says. */
+export interface DetectorAnswer {
+  /** Whether it may watch its document. */
+  active: boolean;
+  /**
+   * For a frame that has stayed: when the page around it changed its address
+   * without a reload (ms since the epoch). It cannot know that by itself.
+   */
+  routeStartedAt?: number;
+}
+
 const STOP_DETECTOR = 'detector/stop';
 
 /** The detector may no longer watch its document. */

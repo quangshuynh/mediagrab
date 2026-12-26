@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // @vitest-environment-options {"url": "https://site.test/articles/page.html"}
 import { beforeEach, describe, expect, it } from 'vitest';
-import { contentShadowRootGetter, parseSrcset, scanRoot, shadowRootsIn } from './scan';
+import { contentShadowRootGetter, parseSrcset, playingOf, scanRoot, shadowRootsIn } from './scan';
 
 const BASE = 'https://site.test/articles/page.html';
 
@@ -70,6 +70,124 @@ describe('scanRoot', () => {
       ['https://site.test/articles/a.webm', 'video', 'video/webm'],
       ['https://site.test/articles/a.mp4', 'video', 'video/mp4'],
     ]);
+  });
+
+  describe('the size of the picture of several sources', () => {
+    const facts = () =>
+      scan().map(({ url, width, height, duration }) => [url.slice(18), width, height, duration]);
+    /** Lets the video load one of its sources: a minute in Full HD. */
+    const loadSource = (url: string) =>
+      Object.defineProperties(document.querySelector('video'), {
+        currentSrc: { value: url },
+        videoWidth: { value: 1920 },
+        videoHeight: { value: 1080 },
+        duration: { value: 60 },
+      });
+
+    it('is only that of the loaded one if they are qualities, in the same format', () => {
+      setBody(`<video>
+        <source src="/talk-large.mp4">
+        <source src="/talk-small.mp4" data-width="854" data-height="480">
+        <source src="/talk-tiny.mp4">
+      </video>`);
+      expect(facts()).toEqual([
+        ['talk-large.mp4', null, null, null],
+        ['talk-small.mp4', 854, 480, null],
+        ['talk-tiny.mp4', null, null, null],
+      ]);
+      loadSource('https://site.test/talk-large.mp4');
+      expect(facts()).toEqual([
+        ['talk-large.mp4', 1920, 1080, 60],
+        ['talk-small.mp4', 854, 480, 60],
+        ['talk-tiny.mp4', null, null, 60],
+      ]);
+    });
+
+    it('is that of the loaded one for all of them if each has a format of its own', () => {
+      setBody(`<video>
+        <source src="/talk?as=webm" type='video/webm; codecs="vp9"'>
+        <source src="/talk.mp4">
+      </video>`);
+      loadSource('https://site.test/talk?as=webm');
+      expect(facts()).toEqual([
+        ['talk?as=webm', 1920, 1080, 60],
+        ['talk.mp4', 1920, 1080, 60],
+      ]);
+    });
+
+    it('is not that of a stream for the file that stands in for it', () => {
+      setBody('<video><source src="/fallback.mp4"></video>');
+      loadSource('blob:https://site.test/1');
+      expect(facts().slice(1)).toEqual([['fallback.mp4', null, null, null]]);
+    });
+  });
+
+  describe('a player that plays something else than its sources', () => {
+    /** The last part of each address, where it was found, its title, and whether an element plays it. */
+    const found = () =>
+      scan().map(({ url, source, title, element }) => [
+        url.split('/').at(-1),
+        source,
+        title,
+        element != null,
+      ]);
+    const player = (src: string, inside: string) =>
+      setBody(`<video controls title="Lesson 2" src="${src}">${inside}</video>`);
+    const FILE = '<source src="/lesson-1.mp4" type="video/mp4">';
+    const STREAM = '<source src="/lesson-1.m3u8" type="application/x-mpegURL">';
+
+    it('is not said to play them once it was given another file', () => {
+      player('/lesson-2.mp4', FILE);
+      expect(found()).toEqual([
+        ['lesson-2.mp4', 'video', 'Lesson 2', true],
+        ['lesson-1.mp4', 'lazy', null, false],
+      ]);
+    });
+
+    it('still offers all of them when it was given one of them, from any time on', () => {
+      player('/lesson.webm#t=30', '<source src="/lesson.mp4"><source src="/lesson.webm">');
+      expect(found()).toEqual([
+        ['lesson.mp4', 'video', 'Lesson 2', true],
+        ['lesson.webm', 'video', 'Lesson 2', true],
+      ]);
+    });
+
+    it('plays the stream among them when a script feeds it, with the file for other browsers', () => {
+      player('blob:https://site.test/1', STREAM + FILE);
+      // The stream has the title of the player, for as long as it is known to be its own. Nothing
+      // ties the file to a player: it needs the title itself, to be saved under that name.
+      expect(found()).toEqual([
+        ['1', 'video', 'Lesson 2', true],
+        ['lesson-1.m3u8', 'source', null, true],
+        ['lesson-1.mp4', 'source', 'Lesson 2', true],
+      ]);
+    });
+
+    it('may play anything when only files are named there', () => {
+      player('blob:https://site.test/1', FILE);
+      expect(found()).toEqual([
+        ['1', 'video', 'Lesson 2', true],
+        ['lesson-1.mp4', 'lazy', null, false],
+      ]);
+    });
+
+    it('keeps addresses for later in several attributes, which may hold other things too', () => {
+      const later = (attributes: string) => {
+        setBody(`<video controls width="640" height="360"><source ${attributes}></video>`);
+        return found();
+      };
+      expect(later('data-lazy-src="/clip.mp4"')).toEqual([['clip.mp4', 'video', null, true]]);
+      expect(later('data-src="/clips/4711"')).toEqual([['4711', 'video', null, true]]);
+      expect(later('data-original="4711"')).toEqual([['page.html', 'video', null, true]]);
+    });
+
+    it('is known by the stream that it names for later', () => {
+      setBody('<video controls data-src="/lesson-1.m3u8" src="blob:https://site.test/1"></video>');
+      expect(found()).toEqual([
+        ['1', 'video', null, true],
+        ['lesson-1.m3u8', 'source', null, true],
+      ]);
+    });
   });
 
   it('reports audio elements as audio', () => {
@@ -145,6 +263,65 @@ describe('scanRoot', () => {
     ]);
   });
 
+  it('reports a lazy-loaded picture once, with all that its sources name for later', () => {
+    setBody(`
+      <picture>
+        <source type="image/avif" data-srcset="/quay.avif 1200w">
+        <img src="/blank.gif" data-src="/quay.jpg" alt="Quay">
+      </picture>
+      <picture>
+        <source type="image/webp" data-srcset="/pier.webp">
+        <img alt="Pier">
+      </picture>
+    `);
+    const found = scan().map(({ url, source, title, variants }) => ({
+      url,
+      source,
+      title,
+      candidates: variants.map((variant) => [variant.url, variant.mime]),
+    }));
+    expect(found).toEqual([
+      {
+        url: 'https://site.test/quay.jpg',
+        source: 'lazy',
+        title: 'Quay',
+        candidates: [['https://site.test/quay.avif', 'image/avif']],
+      },
+      {
+        url: 'https://site.test/pier.webp',
+        source: 'lazy',
+        title: 'Pier',
+        candidates: [['https://site.test/pier.webp', 'image/webp']],
+      },
+    ]);
+  });
+
+  it('reports a video whose sources are named for later as it will be once it loads', () => {
+    const player = (attribute: string) => `
+      <video controls title="Tour">
+        <source ${attribute}="/tour.webm" type="video/webm">
+        <source ${attribute}="/tour.mp4" type="video/mp4">
+      </video>`;
+    const found = () =>
+      scan().map(({ url, source, mime, title, player }) => [url, source, mime, title, player]);
+    setBody(player('src'));
+    const loaded = found();
+    expect(loaded).toHaveLength(2);
+    setBody(player('data-src'));
+    expect(found()).toEqual(loaded);
+  });
+
+  it('does not say that a video plays a source for later while it has something else', () => {
+    setBody('<video src="/now.mp4"><source data-src="/later.mp4"><img src="/old.jpg"></video>');
+    expect(scan().map(({ url, source }) => [url, source])).toEqual([
+      ['https://site.test/now.mp4', 'video'],
+      ['https://site.test/later.mp4', 'lazy'],
+      ['https://site.test/old.jpg', 'img'],
+    ]);
+    const video = document.querySelector('video') as HTMLVideoElement;
+    expect(playingOf(video, BASE).addresses).toEqual(['https://site.test/now.mp4']);
+  });
+
   it('waits for the real size of images that are declared as tracking pixels', () => {
     // Pages also declare square photos as 1x1, to reserve room for them.
     setBody(
@@ -167,6 +344,35 @@ describe('scanRoot', () => {
     expect(scan().find((item) => item.source === 'track')).toMatchObject({
       url: 'https://site.test/articles/en.vtt',
       track: { kind: 'subtitles', language: 'en', label: 'English' },
+    });
+  });
+
+  it('says which media element subtitles belong to', () => {
+    setBody(`
+      <video src="one.mp4"><track src="one.vtt"></video>
+      <video src="two.mp4"><track src="two.vtt"></video>`);
+    const elementOf = (name: string) => scan().find((item) => item.url.endsWith(name))?.element;
+    expect(elementOf('one.vtt')).toBe(elementOf('one.mp4'));
+    expect(elementOf('two.vtt')).toBe(elementOf('two.mp4'));
+    expect(elementOf('one.mp4')).not.toBe(elementOf('two.mp4'));
+  });
+
+  it('notices videos that play as previews do', () => {
+    setBody(`
+      <video src="cover.mp4" autoplay muted loop></video>
+      <a href="/lesson"><video src="teaser.mp4" muted></video></a>
+      <video src="lesson.mp4" controls muted loop></video>
+      <video src="loud.mp4" loop></video>
+      <video src="quiet.mp4" muted></video>
+      <img src="photo.jpg">`);
+    const previews = scan().map((item) => [item.url.split('/').at(-1), item.preview]);
+    expect(Object.fromEntries(previews)).toEqual({
+      'cover.mp4': true,
+      'teaser.mp4': true,
+      'lesson.mp4': false,
+      'loud.mp4': false,
+      'quiet.mp4': false,
+      'photo.jpg': null,
     });
   });
 
@@ -244,6 +450,12 @@ describe('scanRoot', () => {
     },
   );
 
+  it('leaves out the word "download" at the end of a link text', () => {
+    // As archive.org writes it for screen readers.
+    setBody('<a href="/files/1.mp3">1 Laying Plans <span class="sr-only">download</span></a>');
+    expect(scan()[0]?.title).toBe('1 Laying Plans');
+  });
+
   it('prefers a tooltip to a link text that says nothing about the file', () => {
     setBody('<a href="/files/talk.mp4" title="Opening talk">Download</a>');
     expect(scan()[0]?.title).toBe('Opening talk');
@@ -268,6 +480,15 @@ describe('scanRoot', () => {
   it('does not flag words that merely contain "ad"', () => {
     setBody('<div class="header-download badge"><video src="clip.mp4"></video></div>');
     expect(scan()[0]?.ad).toBe(false);
+  });
+
+  it('does not take a page without advertisements, or a player that may show some, for one', () => {
+    for (const word of ['no-ads', 'ad-free', 'ads-disabled', 'ad-created']) {
+      setBody(`<div class="player ${word}"><video src="clip.mp4"></video></div>`);
+      expect(scan()[0]?.ad, word).toBe(false);
+    }
+    setBody('<div class="player ad-created ad-showing"><video src="clip.mp4"></video></div>');
+    expect(scan()[0]?.ad).toBe(true);
   });
 
   it('reports Media Source playback (blob: URLs) so it can be explained', () => {
@@ -376,6 +597,30 @@ describe('players', () => {
     expect(scan().map((found) => found.url)).toEqual(['https://video.example.test/e/42']);
   });
 
+  it('gives no title to players that share an address when their frames have different ones', () => {
+    const titles = (...frames: Array<[src: string, title: string]>) => {
+      setBody(
+        frames
+          .map(
+            ([src, title]) =>
+              `<iframe src="${src}" title="${title}" allow="autoplay; encrypted-media"></iframe>`,
+          )
+          .join(''),
+      );
+      return scan().map(({ title }) => title);
+    };
+    const player = 'https://video.example.test/player.html';
+    expect(titles([`${player}#1`, 'Lesson 1'], [`${player}#2`, 'Lesson 2'])).toEqual([null, null]);
+    expect(titles([player, 'Lesson 1'], [`${player}?id=2`, 'Lesson 2'])).toEqual([
+      'Lesson 1',
+      'Lesson 2',
+    ]);
+    expect(titles([player, 'Video player'], [`${player}#2`, 'Video player'])).toEqual([
+      'Video player',
+      'Video player',
+    ]);
+  });
+
   it('reports a video element without a file as a player that has not started', () => {
     setBody('<video controls title="Lesson 2"></video><video></video><audio></audio>');
     const found = scan();
@@ -400,5 +645,70 @@ describe('players', () => {
     expect(scan()).toEqual([
       expect.objectContaining({ url: 'https://site.test/media/lesson.mp4', player: null }),
     ]);
+  });
+});
+
+describe('playingOf', () => {
+  const video = () => document.querySelector('video') as HTMLVideoElement;
+
+  it('collects the identifiers a page puts around a player, and nothing else', () => {
+    setBody('<course-player data-asset="b7Kq02mZxW9sLessonOne" title="A private title">');
+    const root = document.querySelector('course-player')!.attachShadow({ mode: 'open' });
+    root.innerHTML =
+      '<div class="frame"><video src="blob:https://site.test/1" poster="https://image.test/c3Rt81nYvU6pPosterImage/thumb.jpg?width=640"></video></div>';
+    const player = root.querySelector('video') as HTMLVideoElement;
+    const playing = playingOf(player, BASE);
+    expect(playing).toMatchObject({
+      addresses: ['blob:https://site.test/1'],
+      offered: [],
+      mediaSource: true,
+    });
+    expect(playing.identifiers.sort()).toEqual([
+      'b7Kq02mZxW9sLessonOne',
+      'c3Rt81nYvU6pPosterImage',
+    ]);
+  });
+
+  it('tells files from streams, and an element without either', () => {
+    setBody('<video><source src="a.webm"><source src="a.mp4"></video>');
+    expect(playingOf(video(), BASE)).toMatchObject({
+      addresses: ['https://site.test/articles/a.webm', 'https://site.test/articles/a.mp4'],
+      mediaSource: false,
+    });
+    setBody('<video controls></video>');
+    expect(playingOf(video(), BASE)).toMatchObject({ addresses: [], mediaSource: false });
+  });
+
+  it('recognises a source that is given as an object, and the next one', () => {
+    setBody('<video controls></video>');
+    const show = (source: object) => {
+      Object.defineProperty(video(), 'srcObject', { value: source, configurable: true });
+      return playingOf(video(), BASE);
+    };
+    const [one, two] = [{}, {}];
+    const first = show(one);
+    expect(first).toMatchObject({ mediaSource: true });
+    expect(show(one).addresses).toEqual(first.addresses);
+    expect(show(two).addresses).not.toEqual(first.addresses);
+  });
+
+  it('says what else the page names for an element', () => {
+    setBody(`<video src="/lesson-2.mp4" data-src="/later.mp4">
+      <source src="/lesson-1.m3u8"><source src="/live" type="application/x-mpegURL">
+      <source src="/lesson-1.mp4"></video>`);
+    expect(playingOf(video(), BASE)).toMatchObject({
+      addresses: ['https://site.test/lesson-2.mp4'],
+      offered: [
+        { url: 'https://site.test/lesson-1.m3u8', playlist: true },
+        { url: 'https://site.test/live', playlist: true },
+        { url: 'https://site.test/lesson-1.mp4', playlist: false },
+        { url: 'https://site.test/later.mp4', playlist: false },
+      ],
+      mediaSource: false,
+    });
+    // An object comes before all addresses.
+    Object.defineProperty(video(), 'srcObject', { value: {}, configurable: true });
+    const { addresses, offered, mediaSource } = playingOf(video(), BASE);
+    expect([addresses.length, offered.length, mediaSource]).toEqual([1, 4, true]);
   });
 });

@@ -183,6 +183,17 @@ describe('classifyCandidate: direct files', () => {
     ).toBe('audio');
   });
 
+  it('gives a sound no picture size, whatever the page says of its player', () => {
+    // archive.org describes its audio player as a video of 300 by 50 pixels.
+    const player = { domSource: 'meta', width: 300, height: 50, duration: 12 } as const;
+    const found = (url: string) => {
+      const { category, width, height } = media(classifyCandidate(candidate(url, player)));
+      return [category, width, height];
+    };
+    expect(found('https://x.test/chapter-1.mp3')).toEqual(['audio', null, null]);
+    expect(found('https://x.test/film.mp4')).toEqual(['video', 300, 50]);
+  });
+
   it('treats track sources as subtitles even without an extension', () => {
     const result = media(
       classifyCandidate(
@@ -203,11 +214,28 @@ describe('classifyCandidate: direct files', () => {
     ).toBe('image');
   });
 
+  it('does not take a picture for a thumbnail of itself', () => {
+    // Wikimedia links a picture to its own file, each address with its own tracking parameters.
+    const file = 'https://x.test/a9/Example.jpg';
+    const target = (thumbnailOf: string) =>
+      media(
+        classifyCandidate(
+          candidate(`${file}?utm_content=thumbnail`, { domSource: 'img', thumbnailOf }),
+        ),
+      ).thumbnailOf;
+    expect(target(`${file}?utm_content=original`)).toBeNull();
+    expect(target('https://x.test/full/Example.jpg')).toBe('https://x.test/full/Example.jpg');
+  });
+
   it('records exact sizes but never invents them', () => {
     expect(media(classifyCandidate(candidate('https://x.test/a.mp4'))).size).toBeNull();
     expect(
       media(classifyCandidate(candidate('https://x.test/a.mp4', { size: 1048576 }))).size,
     ).toBe(1048576);
+    // This is the size of the playlist, not of the video that it lists.
+    expect(
+      media(classifyCandidate(candidate('https://x.test/a.m3u8', { size: 1638 }))).size,
+    ).toBeNull();
   });
 
   it('marks infinite durations as live and does not store them as a duration', () => {
@@ -308,6 +336,9 @@ describe('classifyCandidate: unsupported media stays visible but not downloadabl
     );
     expect(huge.capability).toBe('none');
     expect(huge.unsupported?.code).toBe('data-url-too-large');
+    // Nothing can be done with the data, so it is not kept.
+    expect(huge.url).toBe('data:image/png,');
+    expect(huge.key).not.toBe(small.key);
   });
 });
 
@@ -391,20 +422,32 @@ describe('classifyCandidate: streams and segments', () => {
     'https://cdn.x.test/v/720p-init.mp4?token=t',
     'https://cdn.x.test/v/audio_init-2.m4a',
     'https://cdn.x.test/v/init-stream1.mp4',
-  ])('treats the initialisation segment %s fetched by a player script as a segment', (url) => {
+    // As FFmpeg names the pieces of a DASH stream, also with the name of the film behind it.
+    'https://cdn.x.test/v/init-stream0.webm',
+    'https://cdn.x.test/v/chunk-stream0-00001.webm',
+    'https://cdn.x.test/v/init-0.film.3x1080p.vp9.fmp4.mp4',
+    'https://cdn.x.test/v/chunk-1-00012.film.3x1080p.vp9.fmp4.mp4',
+  ])('treats the piece %s of a stream as one, whoever fetches it', (url) => {
     for (const method of ['network', 'resource-timing'] as const) {
-      expect(
-        classifyCandidate(candidate(url, { method, requestType: 'xmlhttprequest' })).kind,
-      ).toBe('segment');
+      // Browsers play some streams themselves.
+      for (const requestType of ['xmlhttprequest', 'media']) {
+        expect(classifyCandidate(candidate(url, { method, requestType })).kind).toBe('segment');
+      }
     }
   });
 
-  it('keeps files named like segments when a media element loads them', () => {
+  it('keeps files named like segments when the page shows them', () => {
     const url = 'https://cdn.x.test/v/init.mp4';
     expect(classifyCandidate(candidate(url, { domSource: 'video' })).kind).toBe('media');
-    expect(
-      classifyCandidate(candidate(url, { method: 'resource-timing', requestType: 'media' })).kind,
-    ).toBe('media');
+  });
+
+  it('keeps films whose names only remind of a segment', () => {
+    for (const name of ['chunk-1.mp4', 'chunk-2-2024.mp4', 'a-chunk-0-00001.mp4', 'init-1a.mp4']) {
+      const found = classifyCandidate(
+        candidate(`https://cdn.x.test/v/${name}`, { method: 'network', requestType: 'media' }),
+      );
+      expect(found.kind, name).toBe('media');
+    }
   });
 
   it('keeps whole files fetched by scripts, unless the response was partial', () => {
@@ -428,6 +471,26 @@ describe('classifyCandidate: streams and segments', () => {
         }),
       ).kind,
     ).toBe('media');
+  });
+
+  it('leaves out pictures of which a script loads only a piece, to measure the connection', () => {
+    const piece = (mimeHint: string, requestType: string, partialResponse = true) =>
+      classifyCandidate(
+        candidate('https://cdn.x.test/deliveries/6992/file.jpg?bust=1', {
+          method: 'network',
+          mimeHint,
+          mimeFromHeader: true,
+          requestType,
+          partialResponse,
+          size: 100_000_000,
+        }),
+      ).kind;
+    expect(piece('image/png', 'xmlhttprequest')).toBe('ignore');
+    // A picture of the page whose rest was already in the browser's cache.
+    expect(piece('image/png', 'image')).toBe('media');
+    expect(piece('image/png', 'xmlhttprequest', false)).toBe('media');
+    // Maps are read in pieces from files that no browser shows.
+    expect(piece('image/tiff', 'xmlhttprequest')).toBe('media');
   });
 });
 
@@ -600,6 +663,36 @@ describe('classifyCandidate: players', () => {
     expect(player(watch, 'YouTube').title).toBe('YouTube video');
   });
 
+  it('goes on listing the video of a page while an advertisement runs in its player', () => {
+    const playing = (documentUrl: string) =>
+      media(
+        classifyCandidate(
+          candidate('blob:https://video.test/5c1e', {
+            domSource: 'video',
+            elementKey: 'm1',
+            adHint: true,
+            width: 1280,
+            height: 720,
+            duration: 15,
+            player: { started: true, encrypted: false, mediaSource: true, audio: false },
+          }),
+          { documentUrl, documentTitle: 'Me at the zoo - YouTube' },
+        ),
+      );
+    // The page names its video. The size and the length are those of the advertisement.
+    expect(playing('https://www.youtube.com/watch?v=jNQXAC9IVRw')).toMatchObject({
+      title: 'Me at the zoo',
+      likelyAd: false,
+      width: null,
+      height: null,
+      duration: null,
+    });
+    // On other pages such a player may well be the one of an advertisement.
+    for (const page of ['https://www.youtube.com/', 'https://news.test/article']) {
+      expect(playing(page)).toMatchObject({ likelyAd: true, duration: 15 });
+    }
+  });
+
   it('ignores player reports without an element or with unusable addresses', () => {
     expect(
       classifyCandidate(
@@ -636,5 +729,52 @@ describe('classifyCandidate: providers and official-only media', () => {
         }),
       ),
     ).toEqual({ kind: 'ignore', reason: 'official-platform' });
+  });
+
+  it.each([
+    'https://player.twitch.tv/?video=106400740&parent=site.test',
+    'https://www.twitch.tv/videos/106400740',
+    'https://www.tiktok.com',
+    'https://www.facebook.com/plugins/video.php?href=x',
+  ])('offers nothing that the player of such a platform loads: %s', (documentUrl) => {
+    for (const url of ['https://d2x.cloudfront.test/index-dvr.m3u8', 'https://d2x.test/a.mp4']) {
+      for (const method of ['network', 'resource-timing'] as const) {
+        expect(
+          classifyCandidate(candidate(url, { method, requestType: 'media' }), { documentUrl }),
+        ).toEqual({ kind: 'ignore', reason: 'official-platform' });
+      }
+    }
+  });
+
+  it('names the player that shows such a file, without its address', () => {
+    const documentUrl = 'https://clips.twitch.tv/embed?clip=SomeClip&parent=site.test';
+    const clip = candidate('https://d2x.cloudfront.test/clip.mp4?token=fixture-token-1', {
+      domSource: 'video',
+      elementKey: 'm1',
+      play: 1,
+      width: 1280,
+      height: 720,
+      duration: 30,
+    });
+    const result = media(classifyCandidate(clip, { documentUrl }));
+    expect(result).toMatchObject({
+      category: 'video',
+      capability: 'none',
+      unsupported: { code: 'official-download' },
+      provider: 'twitch',
+      width: 1280,
+      duration: 30,
+      player: { kind: 'element', started: true, watchUrl: 'https://clips.twitch.tv/SomeClip' },
+    });
+    expect(JSON.stringify(result)).not.toContain('cloudfront');
+  });
+
+  it('still lists the pictures and links on their pages', () => {
+    const documentUrl = 'https://www.facebook.com/somepage';
+    const picture = candidate('https://cdn.test/photo.jpg', { domSource: 'img' });
+    const link = candidate('https://files.test/talk.mp4', { domSource: 'link' });
+    for (const found of [picture, link]) {
+      expect(media(classifyCandidate(found, { documentUrl })).capability).toBe('direct');
+    }
   });
 });

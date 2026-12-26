@@ -29,6 +29,11 @@ const text = (max: number) =>
     .nullable();
 const dimension = z.number().finite().nonnegative().max(1_000_000).nullable();
 
+/** Identifies a media element within its document. */
+const elementKey = z.string().regex(/^[a-z0-9-]{1,40}$/);
+/** Counts what that element has played: 1 for the first, 2 for the next. */
+const playCount = z.number().int().positive().max(1_000_000);
+
 export const RawItemSchema = z.object({
   url: urlString,
   source: z.enum([...DOM_SOURCES, 'resource']),
@@ -52,12 +57,20 @@ export const RawItemSchema = z.object({
     .max(32),
   ad: z.boolean(),
   thumbnailOf: urlString.nullable(),
-  /** Identifies the media element within its document. */
-  element: z
-    .string()
-    .regex(/^[a-z0-9-]{1,40}$/)
-    .nullable()
-    .default(null),
+  element: elementKey.nullable().default(null),
+  play: playCount.nullable().default(null),
+  /** Playlists: what had all of its video by then, and so did not ask for this one. */
+  notFor: z
+    .array(z.object({ element: elementKey, play: playCount }))
+    .max(100)
+    .default([]),
+  /**
+   * Whether a media element plays without sound and controls, over and over or
+   * on a link. Null for anything else.
+   */
+  preview: z.boolean().nullable().default(null),
+  /** Was on the page before its current route began, and may be about to leave it. */
+  inherited: z.boolean().default(false),
   /** Present when the item is a player (embedded frame or element without a visible file). */
   player: z
     .object({
@@ -75,6 +88,10 @@ export const RawItemSchema = z.object({
   initiator: z.enum(['media', 'script']).nullable().default(null),
   /** Resource timing entries: the response was partial content (HTTP 206). */
   partial: z.boolean().default(false),
+  /** Playlists: when the page asked for it on this route (ms since the epoch). */
+  at: z.number().finite().nonnegative().nullable().default(null),
+  /** Playlists: when what was loaded with it last asked for it, if that was not the first time. */
+  againAt: z.number().finite().nonnegative().nullable().default(null),
 });
 export type RawItem = z.infer<typeof RawItemSchema>;
 export type RawItemInput = z.input<typeof RawItemSchema>;
@@ -105,6 +122,8 @@ const DetectorMessageSchema = z.discriminatedUnion('type', [
     type: z.literal('detector/hello'),
     ...pageFields,
     navigation: z.boolean(),
+    /** After such a change: when it began (ms since the epoch), with the click that led to it. */
+    routeStartedAt: z.number().nonnegative().nullable().default(null),
     /** Injected on demand by the popup rather than by automatic registration. */
     manual: z.boolean().default(false),
     /** Null while the page is still loading (its metadata is not parsed yet) and in frames. */
@@ -117,9 +136,15 @@ const DetectorMessageSchema = z.discriminatedUnion('type', [
       .array(RawItemSchema)
       .max(5000)
       .transform((items) => items.slice(0, MAX_REPORT_ITEMS)),
-    /** Scan cost measured by the detector, shown as diagnostics. */
+    /** What was reported before and is no longer on the page. */
+    gone: z
+      .array(RawItemSchema)
+      .max(5000)
+      .transform((items) => items.slice(0, MAX_REPORT_ITEMS))
+      .default([]),
     /** Origins of the frames embedded in this document (diagnostics). */
     frameOrigins: z.array(z.string().max(300)).max(50).default([]),
+    /** Scan cost measured by the detector, shown as diagnostics. */
     stats: z
       .object({
         scanMs: z.number().finite().nonnegative().max(600_000),
@@ -137,6 +162,8 @@ const DetectorMessageSchema = z.discriminatedUnion('type', [
       .nullable()
       .default(null),
   }),
+  /** The top document is no longer shown. */
+  z.object({ type: z.literal('detector/left') }),
 ]);
 export type DetectorMessage = z.infer<typeof DetectorMessageSchema>;
 export type ScanStats = NonNullable<Extract<DetectorMessage, { type: 'detector/report' }>['stats']>;
@@ -147,7 +174,12 @@ export function parseDetectorMessage(value: unknown): DetectorMessage | null {
   return result.success ? result.data : null;
 }
 
-export function rawItemToCandidate(item: RawItem, frameUrl: string | null): MediaCandidate {
+/** An observation of the document `documentId`, which `frameUrl` names unless it is the top one. */
+export function rawItemToCandidate(
+  item: RawItem,
+  frameUrl: string | null,
+  documentId: string | null = null,
+): MediaCandidate {
   return {
     ...emptyCandidate(item.url, item.source === 'resource' ? 'resource-timing' : 'dom'),
     domSource: item.source === 'resource' ? null : item.source,
@@ -162,7 +194,14 @@ export function rawItemToCandidate(item: RawItem, frameUrl: string | null): Medi
     variants: item.variants,
     adHint: item.ad,
     thumbnailOf: item.thumbnailOf,
+    documentId,
+    requestedAt: item.at,
+    requestedAgainAt: item.againAt,
     elementKey: item.element,
+    play: item.play,
+    notFor: item.notFor,
+    preview: item.preview,
+    inherited: item.inherited,
     player: item.player,
     requestType: item.initiator === 'script' ? 'xmlhttprequest' : item.initiator,
     partialResponse: item.partial,
@@ -192,7 +231,13 @@ export type DownloadAction = (typeof DOWNLOAD_ACTIONS)[number];
 
 const UiRequestSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('tab/state'), tabId }),
-  z.object({ type: z.literal('tab/scan'), tabId }),
+  z.object({
+    type: z.literal('tab/scan'),
+    tabId,
+    /** The user asked for it: streams that could not be read are to be read again. */
+    recheck: z.boolean().optional(),
+  }),
+  z.object({ type: z.literal('tab/note-seen'), tabId }),
   z.object({
     type: z.literal('media/set-hidden'),
     tabId,
@@ -207,7 +252,13 @@ const UiRequestSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('download/action'), jobId: id, action: z.enum(DOWNLOAD_ACTIONS) }),
   z.object({ type: z.literal('download/clear-finished') }),
   z.object({ type: z.literal('downloads/list') }),
-  z.object({ type: z.literal('stream/analyze'), tabId, mediaId: id }),
+  z.object({
+    type: z.literal('stream/analyze'),
+    tabId,
+    mediaId: id,
+    /** A list shows the stream: nobody has asked for it in particular. */
+    automatic: z.boolean().optional(),
+  }),
   z.object({ type: z.literal('library/list') }),
   z.object({ type: z.literal('records/clear-all') }),
   z.object({ type: z.literal('permissions/sync') }),

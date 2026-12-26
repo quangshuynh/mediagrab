@@ -15,13 +15,18 @@
  *                                        off after C bytes
  *   /forbidden/<path>                    always 403
  *   /redirect/<path>                     302 to /<path>
- *   /served/<any>?file=<path>[&type=T][&disposition=N]
+ *   /served/<any>?file=<path>[&type=T][&disposition=N][&wait=MS]
  *                                        a fixture file behind an arbitrary address, with Content-Type T
- *                                        and an attachment Content-Disposition named N
+ *                                        and an attachment Content-Disposition named N, sent after MS
+ *   /signed/<asset>.m3u8?token=T         a video service with signed addresses (see createSignedDelivery)
+ *   /site-only/<run>/<path>              playlists that any site may read, with pieces that only websites
+ *                                        may read, not extensions without access. Tests find their own
+ *                                        requests in the log by the name of the run
  *   /__log, /__reset                     request log for assertions, state reset
  *
  * Usage: node tests/server/serve.mjs [--port 4173] [--cdn-port 4174]
  */
+import { createHash } from 'node:crypto';
 import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { dirname, extname, join, normalize, resolve, sep } from 'node:path';
@@ -98,9 +103,135 @@ function wait(ms) {
   return new Promise((done) => setTimeout(done, ms < MAX_WAIT_MS ? ms : MAX_WAIT_MS));
 }
 
+/** Plain data written like the opaque parts of signed addresses. Nothing here is secret. */
+function encodeClaims(claims) {
+  return Buffer.from(JSON.stringify(claims)).toString('base64url');
+}
+
+function decodeClaims(text) {
+  try {
+    const claims = JSON.parse(Buffer.from(text, 'base64url').toString('utf8'));
+    return claims && typeof claims === 'object' ? claims : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Delivers streams the way video services with signed addresses do:
+ *
+ *   /signed/<asset>.m3u8?token=<header>.<claims>.<signature>
+ *       The master playlist. Each answer names its renditions by new addresses, which all end in
+ *       rendition.m3u8 (on another host, when the request went to stream.<domain>).
+ *   /signed/<asset>/variant.m3u8?token=…
+ *       The same, for a service that names its streams the way others name one quality.
+ *   /signed/<ticket>/rendition.m3u8?cdn=&expires=&skid=&signature=
+ *   /signed/<ticket>/<segment>?skid=&signature=
+ *
+ * A token's claims are written by the page: `exp` (seconds since 1970), `parts`, for a service
+ * whose rendition addresses work only that many seconds, `page`, for a service that answers only
+ * requests of its own site's pages, which it knows by their Referer header, `wait`, for one that
+ * takes that many milliseconds for each playlist, and `run`, by which a test finds its own
+ * requests in the log. What the service refuses gets status 403, whatever the reason, as with
+ * real services.
+ */
+function createSignedDelivery() {
+  let answers = 0;
+
+  function refused(request, claims) {
+    if (!claims || typeof claims.exp !== 'number' || claims.exp * 1000 <= Date.now()) return true;
+    return claims.page === true && !request.headers.referer;
+  }
+
+  function renditionAddress(request, claims, playlist) {
+    const host = request.headers.host ?? '';
+    const region = answers % 2 === 0 ? 'east' : 'west';
+    const deliveredBy = host.replace(/^stream\./, `manifest-${region}.`);
+    const exp = claims.parts
+      ? Math.min(claims.exp, Math.floor(Date.now() / 1000) + claims.parts)
+      : claims.exp;
+    const ticket = encodeClaims({
+      playlist,
+      exp,
+      page: claims.page === true,
+      wait: claims.wait,
+      run: claims.run,
+      answer: answers,
+    });
+    const query = new URLSearchParams({
+      cdn: region,
+      expires: String(exp),
+      skid: 'default',
+      signature: hash(`${ticket}:${playlist}`),
+    });
+    return `http://${deliveredBy}/signed/${ticket}/rendition.m3u8?${query.toString()}`;
+  }
+
+  /** Replaces every address in a playlist. */
+  function rewrite(text, address) {
+    return text
+      .split(/\r?\n/)
+      .map((line) =>
+        line === '' || line.startsWith('#')
+          ? line.replace(/URI="([^"]+)"/, (_, uri) => `URI="${address(uri)}"`)
+          : address(line),
+      )
+      .join('\n');
+  }
+
+  function send(response, text) {
+    response.writeHead(200, {
+      'Content-Type': MIME['.m3u8'],
+      'Content-Length': String(Buffer.byteLength(text)),
+      'Access-Control-Allow-Origin': '*',
+      'Cache-Control': 'no-store',
+    });
+    response.end(text);
+  }
+
+  return function deliver(request, response, url, sendFile) {
+    const [, , first = '', file] = url.pathname.split('/');
+    const master = file == null || file === 'variant.m3u8';
+    const claims = master
+      ? decodeClaims((url.searchParams.get('token') ?? '').split('.')[1] ?? '')
+      : decodeClaims(first);
+    if (refused(request, claims)) {
+      response.writeHead(403, {
+        'Content-Type': 'text/plain',
+        'Access-Control-Allow-Origin': '*',
+      });
+      response.end('Forbidden');
+      return;
+    }
+    const folder = first.startsWith('fixturePreview') ? 'preview' : 'course';
+    const playlist = master ? `/media/hls/${folder}/master.m3u8` : String(claims.playlist);
+    const path = master || file === 'rendition.m3u8' ? playlist : `${dirname(playlist)}/${file}`;
+    const absolute = safePath(path);
+    if (!absolute || !existsSync(absolute) || !statSync(absolute).isFile()) {
+      response.writeHead(404, { 'Content-Type': 'text/plain' }).end('Not found');
+      return;
+    }
+    if (!absolute.endsWith('.m3u8')) {
+      sendFile(request, response, absolute);
+      return;
+    }
+    answers += 1;
+    const text = readFileSync(absolute, 'utf8');
+    const answer = master
+      ? rewrite(text, (uri) => renditionAddress(request, claims, `${dirname(playlist)}/${uri}`))
+      : rewrite(text, (uri) => `${uri}?skid=default&signature=${hash(`${first}/${uri}`)}`);
+    setTimeout(() => send(response, answer), Math.min(Number(claims.wait) || 0, 30_000));
+  };
+}
+
+function hash(text) {
+  return createHash('sha256').update(text).digest('hex').slice(0, 32);
+}
+
 export function createFixtureServer({ name = 'site' } = {}) {
   const log = [];
   const flakyServed = new Set();
+  const deliverSigned = createSignedDelivery();
 
   async function sendGenerated(request, response, url) {
     const size = Math.max(
@@ -186,7 +317,13 @@ export function createFixtureServer({ name = 'site' } = {}) {
     request,
     response,
     absolute,
-    { cutAfterFraction = null, resumable = true, contentType = null, disposition = null } = {},
+    {
+      cutAfterFraction = null,
+      resumable = true,
+      contentType = null,
+      disposition = null,
+      allowedOrigin = '*',
+    } = {},
   ) {
     const stats = statSync(absolute);
     const size = stats.size;
@@ -211,7 +348,7 @@ export function createFixtureServer({ name = 'site' } = {}) {
             'Last-Modified': stats.mtime.toUTCString(),
           }
         : { 'Accept-Ranges': 'none' }),
-      'Access-Control-Allow-Origin': '*',
+      ...(allowedOrigin ? { 'Access-Control-Allow-Origin': allowedOrigin } : {}),
       'Cache-Control': 'no-cache',
       ...(range ? { 'Content-Range': `bytes ${start}-${end}/${size}` } : {}),
     });
@@ -232,14 +369,22 @@ export function createFixtureServer({ name = 'site' } = {}) {
 
   const server = createServer((request, response) => {
     const url = new URL(request.url ?? '/', 'http://fixture.invalid');
-    log.push({
+    const entry = {
       server: name,
       method: request.method,
+      host: request.headers.host ?? null,
       path: url.pathname + url.search,
       range: request.headers.range ?? null,
       hasCookie: Boolean(request.headers.cookie),
+      referer: request.headers.referer ?? null,
+      origin: request.headers.origin ?? null,
+      status: null,
       at: Date.now(),
+    };
+    response.once('close', () => {
+      entry.status = response.statusCode;
     });
+    log.push(entry);
     if (log.length > 5000) log.splice(0, log.length - 5000);
 
     if (url.pathname === '/__log') {
@@ -270,6 +415,10 @@ export function createFixtureServer({ name = 'site' } = {}) {
       response.end('Forbidden');
       return;
     }
+    if (url.pathname.startsWith('/signed/')) {
+      deliverSigned(request, response, url, sendFile);
+      return;
+    }
     if (url.pathname.startsWith('/redirect/')) {
       response.writeHead(302, { Location: url.pathname.slice('/redirect'.length) + url.search });
       response.end();
@@ -284,16 +433,24 @@ export function createFixtureServer({ name = 'site' } = {}) {
         response.end('Not found');
         return;
       }
-      sendFile(request, response, absolute, {
-        contentType: url.searchParams.get('type'),
-        disposition: url.searchParams.get('disposition'),
-      });
+      void wait(Number(url.searchParams.get('wait') ?? 0)).then(() =>
+        sendFile(request, response, absolute, {
+          contentType: url.searchParams.get('type'),
+          disposition: url.searchParams.get('disposition'),
+        }),
+      );
       return;
     }
 
     let pathname = url.pathname;
     let cutAfterFraction = null;
     let resumable = true;
+    let allowedOrigin = '*';
+    if (pathname.startsWith('/site-only/')) {
+      pathname = pathname.replace(/^\/site-only\/[^/]*/, '');
+      const { origin } = request.headers;
+      if (!pathname.endsWith('.m3u8')) allowedOrigin = origin?.startsWith('http') ? origin : null;
+    }
     if (pathname.startsWith('/flaky/')) {
       pathname = pathname.slice('/flaky'.length);
       const key = `${pathname}?${url.searchParams.get('key') ?? ''}`;
@@ -316,7 +473,7 @@ export function createFixtureServer({ name = 'site' } = {}) {
       response.end('Not found');
       return;
     }
-    sendFile(request, response, absolute, { cutAfterFraction, resumable });
+    sendFile(request, response, absolute, { cutAfterFraction, resumable, allowedOrigin });
   });
   return { server, log };
 }

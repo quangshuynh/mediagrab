@@ -1,4 +1,5 @@
 import type { StreamAnalysis, StreamProtocol } from './media/types';
+import type { FailedAnalysis } from './streaming/failure';
 import { z } from './zod';
 
 /**
@@ -22,6 +23,10 @@ export type OffscreenRequest =
       videoUri: string | null;
       audioUri: string | null;
       subtitleUri: string | null;
+      /** Ids of the chosen tracks, by which they are found when their addresses have changed. */
+      videoId: string | null;
+      audioId: string | null;
+      subtitleId: string | null;
       bitrate: number | null;
     }
   /** Stops the job if it is still working and deletes its files. */
@@ -29,7 +34,7 @@ export type OffscreenRequest =
   | { target: 'offscreen'; type: 'status' };
 
 export type AnalyzeResult =
-  { ok: true; analysis: StreamAnalysis } | { ok: false; error: string; code: string };
+  { ok: true; analysis: StreamAnalysis } | ({ ok: false } & FailedAnalysis);
 
 export interface OffscreenStatus {
   activeJobs: string[];
@@ -71,6 +76,15 @@ export const OffscreenEventSchema = z.discriminatedUnion('type', [
     jobId: id,
     error: z.string().max(1000),
     code: z.string().max(40),
+    /** The request that failed, when one did. */
+    request: z
+      .object({
+        url: z.string(),
+        status: z.number().int().nullable(),
+        timedOut: z.boolean().optional(),
+        readable: z.boolean().optional(),
+      })
+      .nullable(),
   }),
 ]);
 export type OffscreenEvent = z.infer<typeof OffscreenEventSchema>;

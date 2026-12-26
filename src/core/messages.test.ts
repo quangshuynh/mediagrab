@@ -32,9 +32,15 @@ const item: RawItem = {
   ad: false,
   thumbnailOf: null,
   element: null,
+  play: null,
+  notFor: [],
+  preview: null,
+  inherited: false,
   player: null,
   initiator: null,
   partial: false,
+  at: null,
+  againAt: null,
 };
 
 describe('parseDetectorMessage', () => {

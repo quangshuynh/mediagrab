@@ -19,6 +19,7 @@ export function startOffscreen(): void {
             ok: false,
             error: error instanceof Error ? error.message : 'Analysis failed.',
             code: error instanceof StreamError ? error.code : 'invalid',
+            request: error instanceof StreamError ? error.request : null,
           }))
           .then(sendResponse);
         return true;

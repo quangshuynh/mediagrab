@@ -1,3 +1,4 @@
+import { isExpired } from '../core/media/expiry';
 import { StreamError } from '../core/streaming/hls';
 import type { SegmentRef } from '../core/streaming/plan';
 
@@ -6,19 +7,23 @@ const SEGMENT_ATTEMPTS = 3;
 /** A server may be as slow as it is, but not silent for longer than this. */
 export const IDLE_TIMEOUT_MS = 30_000;
 
-function httpError(status: number, what: string): StreamError {
+function httpError(status: number, what: string, url: string): StreamError {
   const retryable = status >= 500 || status === 408 || status === 429;
-  const hint =
-    status === 401 || status === 403
-      ? ' The server refused access; the stream may require signing in or may be restricted.'
-      : '';
+  let hint = '';
+  if (!retryable && isExpired(url, Date.now())) {
+    hint = ' The address has expired. Reload the page, then retry the download.';
+  } else if (status === 401 || status === 403) {
+    hint = ' The server refused access; the stream may require signing in or may be restricted.';
+  }
   return new StreamError(
     `HTTP ${status} while loading ${what}.${hint}`,
     retryable ? 'network' : 'invalid',
+    { url, status },
   );
 }
 
-function networkError(error: unknown, what: string): StreamError {
+/** `isReadable`: MediaGrab has read such things from this server before. */
+function networkError(error: unknown, what: string, url: string, isReadable: boolean): StreamError {
   if (error instanceof StreamError) return error;
   if (error instanceof DOMException && error.name === 'AbortError') {
     return new StreamError('Cancelled.', 'invalid');
@@ -26,6 +31,7 @@ function networkError(error: unknown, what: string): StreamError {
   return new StreamError(
     `Could not load ${what}. The server may block requests from extensions, or MediaGrab may need access to this site.`,
     'network',
+    { url, status: null, readable: isReadable },
   );
 }
 
@@ -34,12 +40,20 @@ function networkError(error: unknown, what: string): StreamError {
  * own player may. Many video CDNs let any site read their files, but only
  * without cookies (Access-Control-Allow-Origin: *), which the browser enforces
  * when MediaGrab has no access to the CDN's site. Such a request fails before
- * reaching the server; it is repeated without cookies, and later requests to
- * that origin go without them straight away. This sends less, never more,
- * than the first attempt. Where cookies worked before, a failure is taken for
- * what it is: a broken connection.
+ * reaching the server; it is repeated without cookies, and once that worked,
+ * later requests to that origin go without them straight away. This sends less,
+ * never more, than the first attempt. Where cookies worked before, a failure is
+ * taken for what it is: a broken connection.
  */
 const credentialsByOrigin = new Map<string, RequestCredentials>();
+
+/**
+ * Servers that have sent pieces of streams. The browser reports a server that
+ * MediaGrab may not read just like one that is out of reach: these can only be
+ * out of reach. Playlists do not count: a server may let everyone read those,
+ * but not the pieces.
+ */
+const readable = new Set<string>();
 
 function originKey(url: string): string {
   try {
@@ -65,7 +79,7 @@ export async function request(url: string, init: RequestInit = {}): Promise<Resp
     }
     const response = await fetch(url, { ...init, credentials: 'omit' });
     if (known === 'include' && !response.ok) throw error;
-    credentialsByOrigin.set(origin, known ?? 'omit');
+    if (response.ok) credentialsByOrigin.set(origin, known ?? 'omit');
     return response;
   }
 }
@@ -77,6 +91,7 @@ class Connection {
 
   constructor(
     private readonly what: string,
+    private readonly url: string,
     signal?: AbortSignal,
   ) {
     this.signal = signal
@@ -84,10 +99,10 @@ class Connection {
       : this.controller.signal;
   }
 
-  async open(url: string, range: string | null = null): Promise<Response> {
+  async open(range: string | null = null): Promise<Response> {
     const headers = range ? { headers: { Range: range } } : {};
-    const response = await this.answer(request(url, { signal: this.signal, ...headers }));
-    if (!response.ok) throw httpError(response.status, this.what);
+    const response = await this.answer(request(this.url, { signal: this.signal, ...headers }));
+    if (!response.ok) throw httpError(response.status, this.what, this.url);
     return response;
   }
 
@@ -98,7 +113,11 @@ class Connection {
       for (;;) {
         const { done, value } = await this.answer(reader.read()).catch((error: unknown) => {
           if (error instanceof StreamError) throw error;
-          throw new StreamError(`The connection broke while loading ${this.what}.`, 'network');
+          throw new StreamError(`The connection broke while loading ${this.what}.`, 'network', {
+            url: this.url,
+            status: null,
+            readable: true,
+          });
         });
         if (done) return;
         yield value;
@@ -122,7 +141,13 @@ class Connection {
     try {
       return await next;
     } catch (error) {
-      if (silent) throw new StreamError(`Timed out while loading ${this.what}.`, 'network');
+      if (silent) {
+        throw new StreamError(`Timed out while loading ${this.what}.`, 'network', {
+          url: this.url,
+          status: null,
+          timedOut: true,
+        });
+      }
       throw error;
     } finally {
       clearTimeout(timer);
@@ -151,13 +176,15 @@ export async function fetchManifest(
   url: string,
   signal?: AbortSignal,
 ): Promise<{ text: string; url: string }> {
-  const connection = new Connection('the manifest', signal);
+  const connection = new Connection('the manifest', url, signal);
   try {
-    const response = await connection.open(url);
+    const response = await connection.open();
     const text = await readText(connection.read(response), 'The manifest is too large.');
     return { text, url: response.url || url };
   } catch (error) {
-    throw networkError(error, 'the manifest');
+    // Where cookies are taken, access may have ended with the tab. What needs none stays readable.
+    const isOpen = credentialsByOrigin.get(originKey(url)) === 'omit';
+    throw networkError(error, 'the manifest', url, isOpen);
   } finally {
     connection.close();
   }
@@ -190,7 +217,8 @@ function bodyStart(response: Response, from: number): number {
  * Fetches a segment, or its byte range, piece by piece, so that it can be as
  * large as a whole film. When the connection breaks or falls silent, it goes
  * on where it stopped; it gives up only if several attempts in a row bring no
- * data. `onSize` receives the size of a whole file if the server states it.
+ * data, or if the server has never answered: it may be one that MediaGrab may
+ * not read. `onSize` receives the size of a whole file if the server states it.
  */
 export async function* segmentChunks(
   ref: SegmentRef,
@@ -207,12 +235,12 @@ export async function* segmentChunks(
   while (received < wanted) {
     const before = received;
     const from = first + received;
-    const connection = new Connection('a segment', signal);
+    const connection = new Connection('a segment', ref.url, signal);
     try {
       const response = await connection.open(
-        ref.url,
         from > 0 || ref.byteRange ? `bytes=${from}-${last}` : null,
       );
+      readable.add(originKey(ref.url));
       const current = response.headers.get('last-modified') ?? response.headers.get('etag');
       if (received > 0 && version && current && current !== version) {
         throw new StreamError('The file changed on the server during the download.', 'network');
@@ -237,9 +265,12 @@ export async function* segmentChunks(
     } catch (error) {
       if (signal.aborted) throw new StreamError('Cancelled.');
       if (received === size) return; // It broke after the last byte.
-      const failure = networkError(error, 'a segment');
+      const isReadable = readable.has(originKey(ref.url));
+      const failure = networkError(error, 'a segment', ref.url, isReadable);
       failures = received > before ? 1 : failures + 1;
-      if (failure.code !== 'network' || failures >= SEGMENT_ATTEMPTS) throw failure;
+      const { status = null } = failure.request ?? {};
+      const mayAnswer = status != null || isReadable;
+      if (failure.code !== 'network' || !mayAnswer || failures >= SEGMENT_ATTEMPTS) throw failure;
       await wait(500 * 2 ** (failures - 1), signal);
     } finally {
       connection.close();

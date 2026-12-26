@@ -6,6 +6,7 @@ Status of each interval's requirements. ✅ done, 🟡 partial (see note),
 - [Interval 1.0: first release](#interval-10-first-release)
 - [Interval 1.1: real-world compatibility and release hardening](#interval-11-real-world-compatibility-and-release-hardening)
 - [Interval 1.2: release qualification](#interval-12-release-qualification)
+- [Interval 1.3: live sites, detection accuracy and Quick Grab](#interval-13-live-sites-detection-accuracy-and-quick-grab)
 
 Interval numbers are not version numbers: see [roadmap.md](roadmap.md).
 
@@ -103,7 +104,7 @@ Interval numbers are not version numbers: see [roadmap.md](roadmap.md).
 - ✅ Unit tests for core logic, background services, the detector and UI components
 - ✅ End-to-end tests in real Chromium with local, legally usable fixtures
 - ✅ Downloaded files verified byte for byte; assembled streams verified as playable media
-- 🟡 The browser's own permission prompts can only be answered by a person (see [testing.md](testing.md#manual-checks-before-a-release)); Brave runs the automated suite since Interval 1.1, Google Chrome since Interval 1.2
+- 🟡 The browser's own permission prompts are not part of the automated tests (see [testing.md](testing.md#what-is-not-automated)); they were answered in three browsers in Interval 1.3. Brave runs the automated suite since Interval 1.1, Google Chrome since Interval 1.2
 
 ### Repository
 
@@ -219,7 +220,7 @@ tests did not look:
 - ✅ Repository, PR #9, CI, CodeQL, releases and open pull requests reviewed; H.264 parser fix present, its tests sharpened
 - ✅ Three ways of detection: after a click, on chosen sites, on all websites; the last stays off until it is turned on
 - ✅ Access taken away and exclusions take effect at once; access and settings survive restarts and updates; private windows off by default; nothing but "Manage your downloads" at installation
-- 🟡 The browser's own permission prompt, answered by a person: on the list of [manual checks](testing.md#manual-checks-before-a-release)
+- 🟡 The browser's own permission prompt, answered by a person: on the list of [manual checks](testing.md#manual-checks-before-a-release) (done in Interval 1.3)
 - ✅ Detection on public pages, and downloads from them, checked separately ([compatibility.md](compatibility.md#detection-on-public-pages))
 - ✅ YouTube watch pages, Shorts and embedded videos on the live site: right title, length and links, and no download offered
 - 🟡 Skool on the live website: not verified, because no classroom was available; [checklist and form for sharing results](testing.md#skool-checklist)
@@ -232,4 +233,68 @@ tests did not look:
 - 🟡 Microsoft Edge: the automated suite passes in the _Release candidate_ workflow; no website was tried in Edge, which is not installed on the computer used for development
 - ✅ Release candidate and release workflows repaired and shared; both run every check before anything is published
 - ✅ README, installation, update, compatibility, limitations, troubleshooting, testing, architecture, privacy, security, performance, roadmap and changelog
-- ⏭️ Publishing version 1.0.1 (needs the maintainer's approval)
+- ⏭️ Version 1.0.1 was not published by itself; its fixes are part of 1.1.0
+
+## Interval 1.3: live sites, detection accuracy and Quick Grab
+
+Goal: find out why a real Skool classroom was listed as 93 entries, many of which
+could not be read, show one entry for each video, and save media from the browser's
+own menu. Branch `feat/interval-1.3-compatibility-quick-grab`.
+
+### What was found
+
+No classroom was available, so the report was reproduced on a
+[synthetic course page](testing.md#the-course-page) that signs its addresses the
+way such services do. Versions 1.0.0 and 1.0.1 behaved alike on it: 27 entries for
+one lesson with a short preview clip.
+
+- **Why one lesson was many entries.** A stream was known by its whole address,
+  and the page gets a newly signed address for every request. The qualities have
+  addresses of their own, which nothing tied to the stream.
+- **Why the server refused.** On the synthetic page there are two reasons, which
+  looked the same in the popup: the address has expired, or the service answers
+  only requests that come from its own pages. Which of them applies on Skool is
+  not known; the messages and the diagnostics report now tell them apart. Neither
+  is worked around.
+- **Why MediaGrab asked for access again and again.** It offered _Allow access_
+  after every failure, also when it had access and the server had refused, and for
+  one server at a time.
+- **What the video of 720×900 and five seconds may be.** A clip that plays by itself
+  without sound gave its name and size to the entry of the lesson. Such clips are
+  now marked _Preview_, and a stream is tied to the player that shows it.
+- **Why the next lesson showed the one before.** Streams that a page asks for just
+  before it changes its address were counted to the lesson before, and late
+  answers to the lesson after. In version 1.0.1, lessons that one embedded player
+  shows one after the other added up: each left five entries, all under the title of
+  the lesson that was open.
+- **What other websites showed.** 31 public pages, ten embedded players and the 16
+  samples of ReactPlayer's demo were opened with the new version, and most of them with
+  the one before, for comparison. Among other things, YouTube's interface sounds stood
+  above its video, Wikimedia's page takes its player apart before MediaGrab had read it,
+  and videos of Twitch, Facebook and TikTok had a download button although the
+  documentation said that they are left to the platforms' own tools.
+- **What a stopped background script left behind.** Streams stayed on "Reading the
+  stream manifest" for ever, helper documents stayed open, and many tabs with
+  hundreds of pictures filled the browser's session storage, so that media was
+  lost.
+
+### Checklist
+
+- ✅ Reported symptoms reproduced with 1.0.0, 1.0.1 and the new version, with causes found by measuring instead of assumed
+- ✅ Streams known by their video, not by their signature; qualities, sound and subtitles beneath them; players tied to streams by evidence only, and uncertain cases said
+- ✅ Refusals, expired addresses, missing access, invalid manifests, encryption, live streams and network errors told apart, each with what can be done
+- ✅ One question for the servers of a page's streams; no repeated requests to servers that refuse; _Scan and check again_
+- ✅ Changing lessons without reloading: the right title and stream, no leftovers, also with late answers, early requests and routes behind a `#`
+- ✅ Popup with _This page_, _This site_ and _All pages_; library with open and earlier pages; search, filters, sorting and batch selection kept
+- ✅ Lists of thousands of entries stay responsive ([performance.md](performance.md#long-lists-and-many-tabs))
+- ✅ Quick Grab: _Save with MediaGrab_, two keyboard shortcuts, signs on the icon, a section in Settings; no new warning at installation
+- ✅ Addresses that expired while a download waited are asked for once more; nothing is fetched twice at the same time
+- ✅ Service-worker restarts, closed and left pages, storage limits and helper documents reviewed, each with a test
+- ✅ YouTube, Vimeo, Loom, Wistia, Twitch, Facebook, TikTok and Dailymotion, files, streams, frames, shadow DOM, single-page applications and lazy loading checked on public pages ([compatibility.md](compatibility.md#detection-on-public-pages))
+- ✅ The browser's own menu, shortcuts and permission prompt operated in Chromium, Google Chrome and Brave ([compatibility.md](compatibility.md#menu-shortcuts-and-permission-prompt))
+- 🟡 Skool on the live website: not verified, because no classroom was available; [checklist and form for sharing results](testing.md#skool-checklist)
+- 🟡 Microsoft Edge: only the automated tests, which pass in the _Release candidate_ workflow; it is not installed on the computer used for development
+- 🟡 Downloads from public pages were not repeated with this version; they are on the list of [manual checks](testing.md#manual-checks-before-a-release)
+- ✅ Release candidate built, verified, installed in clean profiles, and 1.0.0 updated to it
+- ✅ Documentation and screenshots
+- ⏭️ Publishing version 1.1.0 (needs the maintainer's approval)

@@ -17,6 +17,7 @@ export type DetectionMethod = 'dom' | 'network' | 'resource-timing';
 export const DOM_SOURCES = [
   'video',
   'audio',
+  /** Named for a media element, in which a script plays it. */
   'source',
   'img',
   'picture',
@@ -29,6 +30,10 @@ export const DOM_SOURCES = [
   'iframe',
 ] as const;
 export type DomSource = (typeof DOM_SOURCES)[number];
+/** Media elements that load what they were found with themselves. */
+export const LOADED_SOURCES: ReadonlySet<DomSource> = new Set(['video', 'audio']);
+/** The same, and those in which a script plays it. */
+export const PLAYED_SOURCES: ReadonlySet<DomSource> = new Set([...LOADED_SOURCES, 'source']);
 
 export type StreamProtocol = 'hls' | 'dash';
 
@@ -50,6 +55,24 @@ export type UnsupportedCode =
   | 'embedded-player'
   /** A player that has not loaded any media yet. */
   | 'player-not-started';
+
+/** Why something that a page names or loads is not listed at all. */
+export type RejectionReason =
+  | 'not-media'
+  | 'ambiguous-extension'
+  | 'unknown-format'
+  | 'scheme'
+  | 'blob'
+  | 'data-mime'
+  | 'official-platform'
+  | 'player-without-element'
+  | 'not-a-player'
+  | 'stream-part'
+  | 'tracking-pixel'
+  | 'piece-of-image';
+
+/** How often each reason applied. */
+export type Rejections = Partial<Record<RejectionReason, number>>;
 
 export interface UnsupportedInfo {
   code: UnsupportedCode;
@@ -108,10 +131,45 @@ export interface StreamAnalysis {
   previews?: string[];
 }
 
+/** Why a stream could not be read. */
+export const STREAM_FAILURE_REASONS = [
+  /** MediaGrab has no access to the server, so the browser withholds the answer. */
+  'permission',
+  /** The server answered that it does not give this out. */
+  'refused',
+  /** The address says that it worked only until a time that has passed. */
+  'expired',
+  'not-found',
+  'rate-limited',
+  'server-error',
+  'timeout',
+  'network',
+  /** The answer is no manifest, or a broken one. */
+  'invalid',
+  /** MediaGrab's own reader of streams did not work. Nothing is known about the stream. */
+  'internal',
+] as const;
+export type StreamFailureReason = (typeof STREAM_FAILURE_REASONS)[number];
+
+export interface StreamFailure {
+  reason: StreamFailureReason;
+  /** HTTP status of the answer; null when there was none. */
+  status: number | null;
+  /** Origin of the request that failed: the manifest's, or that of a playlist it names. */
+  origin: string | null;
+  /** Whether MediaGrab had access to that origin. */
+  access: boolean;
+  at: number;
+}
+
 export interface StreamInfo {
   protocol: StreamProtocol;
   state: StreamAnalysisState;
   error: string | null;
+  /** Set while the state is "failed". */
+  failure?: StreamFailure | null;
+  /** Not checked by itself, because the server refused other streams of the page. */
+  deferred?: boolean;
   analysis: StreamAnalysis | null;
   /** Segment requests attributed to this stream by the network observer. */
   observedSegments: number;
@@ -136,6 +194,35 @@ export interface PlayerDetails {
   mediaSource: boolean;
   /** The title comes from the page (a label or attribute), not a generic name. */
   titleFromPage: boolean;
+  /** Of an embedded player: its own frame calls the video so, not the page around it. */
+  titleFromFrame?: boolean;
+  /** When it went on to this video from another one (ms since the epoch). */
+  wentOnAt?: number;
+  /** When its title last gave way to another one from the same source (ms since the epoch). */
+  renamedAt?: number;
+}
+
+/** The player that shows a stream, as far as the page lets MediaGrab tell. */
+export interface PlayerLink {
+  /** Ids of player records: the one that shows the stream, or all that may. */
+  players: string[];
+  /**
+   * How MediaGrab knows: the page ties the two together, they are equally long,
+   * or there is no other player and no other stream. Null while it does not know.
+   */
+  by: 'page' | 'length' | 'only' | null;
+  /** What the player showed then. With something else it has gone on to the next video. */
+  content: string | null;
+  /** The stream took its title from the player. */
+  named: boolean;
+  /** It counts as an advertisement only because its player does. */
+  ad: boolean;
+}
+
+/** A playlist that is probably a quality or track of another stream. */
+export interface StreamPart {
+  /** Id of that stream; null when it may belong to several. */
+  stream: string | null;
 }
 
 /** Page-level metadata that a page exposes explicitly (never inferred). */
@@ -197,4 +284,30 @@ export interface MediaRecord {
   player: PlayerDetails | null;
   /** Only scripts of the page asked for this file, as a streaming player does for its pieces. */
   scripted?: boolean;
+  /** The document that showed or requested it, when known. */
+  documentId?: string | null;
+  /** When the page first asked for it (ms since the epoch). MediaGrab may learn of it later. */
+  requestedAt?: number | null;
+  /** When it asked for it for what it shows now, if that was later: pages may come back to it. */
+  requestedAgainAt?: number | null;
+  /**
+   * What a media element of the page plays: the player, its stream or files and
+   * its subtitles share this until the element goes on to something else.
+   */
+  playback?: string | null;
+  /** The same of other elements that play this file, and of what the element played before. */
+  playedAlso?: string[];
+  /** Playlists: what did not ask for it (see `playback`), as it had all of its video by then. */
+  notFor?: string[];
+  /** It plays without sound and controls, over and over or on a link, as previews do. */
+  preview?: boolean;
+  /** Streams: the player that shows it, or the players that may. */
+  shownBy?: PlayerLink | null;
+  /** Streams: this is probably not a video of its own. */
+  partOf?: StreamPart | null;
+  /**
+   * It was on the page before the route changed, and may be about to leave it.
+   * Null while only requests tell of it, which do not say so.
+   */
+  inherited?: boolean | null;
 }

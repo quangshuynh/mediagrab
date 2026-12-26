@@ -16,7 +16,6 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -82,9 +81,10 @@ export function fixtureFile(path: string): Buffer {
 
 export function listFiles(directory: string): string[] {
   if (!existsSync(directory)) return [];
-  return readdirSync(directory).flatMap((name) => {
-    const path = join(directory, name);
-    return statSync(path).isDirectory() ? listFiles(path) : [path];
+  // The kinds come with the names: a file that the browser deletes meanwhile is no error.
+  return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
+    const path = join(directory, entry.name);
+    return entry.isDirectory() ? listFiles(path) : [path];
   });
 }
 
@@ -502,7 +502,7 @@ export class ExtensionSession {
 
   /** Changes what the user can set for the extension on the browser's own extensions page. */
   async setInBrowser(change: {
-    hostAccess?: 'ON_CLICK';
+    hostAccess?: 'ON_CLICK' | 'ON_ALL_SITES';
     incognitoAccess?: boolean;
   }): Promise<void> {
     const page = await this.extensionsPage();
@@ -514,6 +514,20 @@ export class ExtensionSession {
       [this.extensionId, change] as const,
     );
     await page.close();
+  }
+
+  /** MediaGrab's items in the browser's menu. Extensions cannot list them, but change those that exist. */
+  menuItems(): Promise<string[]> {
+    return this.worker.evaluate(async () => {
+      const found: string[] = [];
+      for (const id of ['save-media', 'save-link']) {
+        await chrome.contextMenus.update(id, {}).then(
+          () => found.push(id),
+          () => undefined,
+        );
+      }
+      return found;
+    });
   }
 
   /** Clicks the reload arrow on the extension's card, which starts a new worker. */
@@ -602,19 +616,18 @@ export class ExtensionSession {
   async stopServiceWorker(): Promise<void> {
     const page = await this.context.newPage();
     const session = await this.context.newCDPSession(page);
-    const status = new Map<string, string>();
+    // Open pages of MediaGrab start it again at once: what counts is that it was stopped.
+    const seen: string[] = [];
     session.on('ServiceWorker.workerVersionUpdated', ({ versions }) => {
       for (const version of versions) {
-        if (version.scriptURL.startsWith(this.extensionUrl(''))) {
-          status.set(version.versionId, version.runningStatus);
-        }
+        if (version.scriptURL.startsWith(this.extensionUrl(''))) seen.push(version.runningStatus);
       }
     });
     await session.send('ServiceWorker.enable');
     await session.send('ServiceWorker.stopAllWorkers');
     await until(
-      () => Promise.resolve([...status.values()]),
-      (states) => states.length > 0 && states.every((state) => state === 'stopped'),
+      () => Promise.resolve(seen),
+      (states) => states.includes('stopped'),
       { what: 'the service worker to stop', timeout: 10_000, interval: 50 },
     );
     await session.detach();
@@ -673,7 +686,7 @@ export class DevToolsTarget {
   }
 
   text(): Promise<string> {
-    return this.evaluate<string>('document.body.innerText');
+    return this.evaluate<string>('document.body?.innerText ?? ""');
   }
 
   async screenshot(path: string): Promise<void> {

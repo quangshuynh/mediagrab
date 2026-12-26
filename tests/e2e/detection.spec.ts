@@ -132,6 +132,70 @@ test.describe('automatic detection', () => {
     expect(records.find((record) => record.url.endsWith('/tone.flac'))?.category).toBe('audio');
   });
 
+  test('does not keep components in memory that the page has dropped', async ({ mg }) => {
+    const page = await mg.openPage('/empty.html');
+    await expect.poll(async () => (await mg.tabState(await mg.tabId(page))).scanned).toBe(true);
+    const cdp = await mg.context.newCDPSession(page);
+    const shadowRoots = async (): Promise<number> => {
+      await cdp.send('HeapProfiler.collectGarbage');
+      const { result } = await cdp.send('Runtime.evaluate', { expression: 'ShadowRoot.prototype' });
+      const { objects } = await cdp.send('Runtime.queryObjects', {
+        prototypeObjectId: result.objectId ?? '',
+      });
+      const found = { objectId: objects.objectId ?? '' };
+      const { result: count } = await cdp.send('Runtime.callFunctionOn', {
+        ...found,
+        functionDeclaration: 'function () { return this.length; }',
+        returnByValue: true,
+      });
+      // Until then the answer keeps them in memory itself.
+      await cdp.send('Runtime.releaseObject', found);
+      return Number(count.value);
+    };
+    await page.evaluate(() => {
+      for (let index = 0; index < 50; index += 1) {
+        const card = document.createElement('div');
+        const root = card.attachShadow({ mode: 'open' });
+        if (index === 0) root.innerHTML = '<video src="/media/video/sample.mp4"></video>';
+        document.body.append(card);
+      }
+    });
+    // MediaGrab has looked into them.
+    await mg.waitForRecords(await mg.tabId(page), ([record]) => record?.domSources[0] === 'video');
+    expect(await shadowRoots()).toBe(50);
+    await page.evaluate(() => document.body.replaceChildren());
+    await expect.poll(shadowRoots).toBe(0);
+  });
+
+  test('lists media that a page loads only in sight, each once, before and after', async ({
+    mg,
+  }) => {
+    const page = await mg.openPage('/lazy.html');
+    const popup = await mg.popupFor(page);
+    const entry = (name: string) =>
+      popup
+        .getByRole('list', { name: 'Detected media' })
+        .locator(':scope > li')
+        .filter({ hasText: name });
+    const named = ['A file for later', 'Two formats for later', 'Two pictures for later'];
+
+    // What the page names beforehand is known before it loads.
+    for (const name of named) await expect(entry(name)).toHaveCount(1);
+    await expect(entry('Two formats for later')).toContainText('Also as MOV');
+    await expect(entry('A stream for later')).toContainText('Playback has not started');
+    await expect(entry('for later')).toHaveCount(4);
+
+    await page.bringToFront();
+    for (const element of await page.locator('.lazy').all()) await element.scrollIntoViewIfNeeded();
+    for (const name of ['A file for later', 'Two formats for later']) {
+      await expect(entry(name)).toContainText('480×270');
+    }
+    await expect(entry('A stream for later')).toContainText('3 qualities');
+    await expect(entry('A frame for later')).toContainText('HLS');
+    for (const name of named) await expect(entry(name)).toHaveCount(1);
+    await expect(entry('for later')).toHaveCount(5);
+  });
+
   test('flags media inside advertisement containers and hides it by default', async ({ mg }) => {
     const page = await mg.openPage('/ads.html');
     const tabId = await mg.tabId(page);
@@ -172,12 +236,29 @@ test.describe('automatic detection', () => {
     expect(state.records).toEqual([]);
   });
 
-  test('shows the number of downloadable items on the toolbar badge', async ({ mg }) => {
+  test('says so too when the settings leave out all that a page has', async ({ mg }) => {
+    await mg.updateSettings({ detection: { minImageWidth: 200 } });
+    const page = await mg.openPage('/empty.html');
+    await page.evaluate(() => {
+      const picture = new Image();
+      picture.src = '/media/images/thumb-160.jpg';
+      document.body.append(picture);
+    });
+    await mg.waitForRecords(await mg.tabId(page), (records) =>
+      records.some((record) => record.width === 160),
+    );
+    const popup = await mg.popupFor(page);
+    await expect(popup.getByRole('heading', { name: 'No media found on this page' })).toBeVisible();
+    await expect(popup.locator('span[data-page-status]')).toHaveText('No media detected');
+  });
+
+  test('shows the number of downloadable entries on the toolbar badge', async ({ mg }) => {
     const page = await mg.openPage('/audio.html');
     const tabId = await mg.tabId(page);
     await mg.waitForRecords(tabId, (items) => items.length >= 7);
     await expect
       .poll(() => mg.worker.evaluate((id) => chrome.action.getBadgeText({ tabId: id }), tabId))
-      .toBe('7');
+      // Two of the seven files are the same sound in two formats.
+      .toBe('6');
   });
 });

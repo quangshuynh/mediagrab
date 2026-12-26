@@ -33,7 +33,7 @@ body:
     attributes:
       label: MediaGrab version
       description: Shown on the browser's extensions page.
-      placeholder: 1.0.1
+      placeholder: 1.1.0
     validations:
       required: true
   - type: dropdown

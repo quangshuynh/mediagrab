@@ -1,14 +1,13 @@
-import { Ban, Check, FolderOpen, Info, RotateCcw, ShieldAlert } from 'lucide-react';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Ban, Check, FolderOpen, RotateCcw, ShieldAlert } from 'lucide-react';
+import { useState, type ReactNode } from 'react';
 import type { DownloadStartResponse } from '../core/api';
 import { isTerminal } from '../core/download/state';
 import type { DownloadJob } from '../core/download/types';
 import { PROVIDERS } from '../core/media/providers';
-import { selectAudioRendition, selectVideoRendition } from '../core/media/quality';
+import { isPreviewClip } from '../core/media/status';
 import type { MediaRecord } from '../core/media/types';
 import type { StreamSelection } from '../core/messages';
-import { classifyScheme, safeExternalUrl, siteDomain } from '../core/security/url';
-import type { Settings } from '../core/settings/settings';
+import { classifyScheme, safeExternalUrl } from '../core/security/url';
 import {
   formatBitrate,
   formatBytes,
@@ -18,13 +17,13 @@ import {
   formatSpeed,
 } from '../core/util/format';
 import { ext } from '../platform/browser';
-import { requestOriginAccess } from '../platform/permissions';
+import { deliveryAccessPatterns, requestPatterns } from '../platform/permissions';
 import { CATEGORY_META } from './categories';
-import { Button, cx, ProgressBar, Select, Spinner } from './components';
+import { Button, cx, ProgressBar } from './components';
 import { request } from './hooks';
 
 export function mediaName(record: MediaRecord): string {
-  return record.title ?? record.filename;
+  return record.title ?? (isPreviewClip(record) ? 'Preview clip' : record.filename);
 }
 
 export function formatLabel(record: MediaRecord): string {
@@ -36,6 +35,23 @@ export function formatLabel(record: MediaRecord): string {
   if (record.stream) return record.stream.protocol === 'hls' ? 'HLS' : 'DASH';
   if (record.unsupported?.code === 'blob-url') return 'Media Source';
   return record.container?.toUpperCase() ?? 'Unknown format';
+}
+
+/** Thumbnails are at most 80 pixels wide, of which a sharp screen shows twice as many. */
+const THUMBNAIL_WIDTH = 160;
+/** A picture larger than this is not loaded only to show it at the size of a stamp. */
+const MAX_THUMBNAIL_BYTES = 10 * 1024 * 1024;
+
+/** The cover of a video, or a picture itself in the smallest size that will do. */
+export function thumbnailOf(record: MediaRecord): string | null {
+  if (record.thumbnailUrl) return record.thumbnailUrl;
+  if (record.category !== 'image' || classifyScheme(record.url) === 'blob') return null;
+  // Sizes are named by their width ("320w") or by the screens they are for ("2x").
+  const [smallest] = record.variants
+    .filter(({ width, label }) => (width == null ? label.endsWith('x') : width >= THUMBNAIL_WIDTH))
+    .sort((a, b) => Number.parseFloat(a.label) - Number.parseFloat(b.label));
+  if (smallest) return smallest.url;
+  return (record.size ?? 0) <= MAX_THUMBNAIL_BYTES ? record.url : null;
 }
 
 /** Small thumbnail: the image itself, a poster, or the category icon. */
@@ -50,9 +66,7 @@ export function MediaThumb({
 }) {
   const [failed, setFailed] = useState(false);
   const meta = CATEGORY_META[record.category];
-  const source =
-    record.thumbnailUrl ??
-    (record.category === 'image' && classifyScheme(record.url) !== 'blob' ? record.url : null);
+  const source = thumbnailOf(record);
   const dimensions = size === 'sm' ? 'h-9 w-12' : 'h-14 w-20';
   if (!loadImages || !source || failed) {
     return (
@@ -80,6 +94,8 @@ export function MediaThumb({
   );
 }
 
+const PREVIEW_REASON = 'A short clip that the page plays by itself, without sound or controls.';
+
 /** Known metadata only; nothing is shown for values MediaGrab does not know. */
 export function MediaFacts({ record }: { record: MediaRecord }) {
   const facts: string[] = [];
@@ -101,6 +117,11 @@ export function MediaFacts({ record }: { record: MediaRecord }) {
       <span className="rounded bg-sunken px-1.5 py-px text-[11px] font-medium tracking-wide text-ink">
         {formatLabel(record)}
       </span>
+      {isPreviewClip(record) ? (
+        <span title={PREVIEW_REASON} data-preview>
+          Preview
+        </span>
+      ) : null}
       {facts.map((fact) => (
         <span key={fact}>{fact}</span>
       ))}
@@ -234,6 +255,7 @@ export function DetailsView({ record, actions }: { record: MediaRecord; actions?
         ['Detected by', methodLabel(record)],
         ['Detected at', new Date(record.detectedAt).toLocaleString()],
         ['Likely advertisement', record.likelyAd ? 'Yes' : 'No'],
+        ['Likely preview', isPreviewClip(record) ? `Yes. ${PREVIEW_REASON}` : 'No'],
         [
           'Media URL',
           <span className="break-all">
@@ -325,6 +347,7 @@ export function JobStatus({ job, compact = false }: { job: DownloadJob; compact?
       </div>
     );
   }
+  if (job.missingAccess) return <MissingAccess job={job} server={job.missingAccess} />;
   if (job.state === 'failed' || job.state === 'cancelled') {
     return (
       <div className="mt-1 flex items-center gap-2 text-[12px]">
@@ -384,6 +407,24 @@ export function JobStatus({ job, compact = false }: { job: DownloadJob; compact?
   );
 }
 
+/** The browser asks the user, for which it closes the popup. The background does the rest. */
+function MissingAccess({ job, server }: { job: DownloadJob; server: string }) {
+  const patterns = deliveryAccessPatterns([{ url: server, pageUrl: job.media?.pageUrl ?? '' }]);
+  return (
+    <div className="mt-1 flex items-center gap-2 text-[12px]">
+      <span className="min-w-0 flex-1 text-danger">
+        {job.error} Once you allow access, the download starts again.
+      </span>
+      <Button
+        className="h-7 shrink-0 px-2.5 text-[12px]"
+        onClick={() => void requestPatterns(patterns).catch(() => false)}
+      >
+        Allow access
+      </Button>
+    </div>
+  );
+}
+
 export async function startDownloads(
   items: Array<{
     record: MediaRecord;
@@ -404,6 +445,25 @@ export async function startDownloads(
   });
 }
 
+/** What became of a request for several downloads; `skipped` items were not asked for at all. */
+export function describeStart(
+  { jobs, alreadyQueued, errors }: DownloadStartResponse,
+  skipped = 0,
+): string {
+  const { length: already } = alreadyQueued;
+  const failed = errors.length + skipped;
+  const added = [
+    ...(jobs.length > 0 || already === 0
+      ? [`Added ${jobs.length} ${jobs.length === 1 ? 'download' : 'downloads'} to the queue.`]
+      : []),
+    ...(already > 0 ? [`${already} ${already === 1 ? 'is' : 'are'} in the queue already.`] : []),
+  ].join(' ');
+  if (failed === 0) return added;
+  const [reason, ...others] = new Set(errors.map((error) => error.message));
+  const why = !reason ? '' : others.length > 0 ? ` The first problem: ${reason}` : ` ${reason}`;
+  return `${added} ${failed} could not be downloaded.${why}`;
+}
+
 /** The address to copy: the media file, or for a player the video's public page. */
 export function copyableUrl(record: MediaRecord): string | null {
   if (record.player) {
@@ -418,165 +478,6 @@ export function copyableUrl(record: MediaRecord): string | null {
 export function openSourcePage(record: MediaRecord): void {
   const url = safeExternalUrl(record.pageUrl);
   if (url) void ext.tabs.create({ url });
-}
-
-/**
- * Track selection for an analysed stream. Defaults follow the user's quality
- * and audio preferences; separate audio is chosen automatically when the
- * selected video has none.
- */
-export function StreamControls({
-  record,
-  settings,
-  onDownload,
-}: {
-  record: MediaRecord;
-  settings: Settings;
-  onDownload: (selection: StreamSelection) => void;
-}) {
-  const stream = record.stream;
-  const analysis = stream?.analysis ?? null;
-  const requested = useRef(false);
-  const [videoId, setVideoId] = useState<string | null>(null);
-  const [audioId, setAudioId] = useState<string | null>(null);
-  const [subtitleId, setSubtitleId] = useState<string>('none');
-
-  useEffect(() => {
-    if (!stream || stream.state !== 'pending' || requested.current) return;
-    requested.current = true;
-    void request({ type: 'stream/analyze', tabId: record.tabId, mediaId: record.id }).catch(
-      () => undefined,
-    );
-  }, [record.id, record.tabId, stream]);
-
-  if (!stream) return null;
-  if (stream.state === 'pending' || stream.state === 'analyzing') {
-    return (
-      <p className="mt-1 flex items-center gap-2 text-[12px] text-muted">
-        <Spinner className="size-3.5" />
-        Reading the stream manifest
-      </p>
-    );
-  }
-  if (stream.state === 'failed') {
-    const host = siteDomain(record.url);
-    return (
-      <div className="mt-1 text-[12px]">
-        <p className="text-danger">{stream.error ?? 'The manifest could not be read.'}</p>
-        <div className="mt-1 flex gap-3">
-          <button
-            type="button"
-            className="text-muted hover:text-ink"
-            onClick={() =>
-              void request({ type: 'stream/analyze', tabId: record.tabId, mediaId: record.id })
-            }
-          >
-            Try again
-          </button>
-          {host ? (
-            <button
-              type="button"
-              className="text-muted hover:text-ink"
-              onClick={() =>
-                void requestOriginAccess([record.url]).then((granted) => {
-                  if (granted)
-                    void request({
-                      type: 'stream/analyze',
-                      tabId: record.tabId,
-                      mediaId: record.id,
-                    });
-                })
-              }
-            >
-              Allow access to {host}
-            </button>
-          ) : null}
-        </div>
-      </div>
-    );
-  }
-  if (stream.state !== 'ready' || !analysis) return null;
-
-  const { preferredVideoQuality, preferredAudioFormat } = settings.downloads;
-  const video =
-    analysis.video.find((rendition) => rendition.id === videoId) ??
-    selectVideoRendition(analysis.video, preferredVideoQuality);
-  const needsAudio = !video || !video.hasMuxedAudio;
-  const audio =
-    analysis.audio.find((rendition) => rendition.id === audioId) ??
-    (needsAudio
-      ? selectAudioRendition(
-          analysis.audio,
-          preferredAudioFormat,
-          navigator.language,
-          video?.audioGroupId,
-        )
-      : null);
-  const separateTracks = Boolean(video && audio && !video.hasMuxedAudio);
-
-  return (
-    <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-      {analysis.video.length > 0 ? (
-        <Select
-          label="Video quality"
-          value={video?.id ?? ''}
-          onChange={(value) => setVideoId(value)}
-          options={analysis.video.map((rendition) => ({
-            value: rendition.id,
-            label: `${rendition.label}${rendition.estimatedSize ? `  ≈ ${formatBytes(rendition.estimatedSize)}` : ''}`,
-          }))}
-          className="h-7 max-w-[170px] text-[12px]"
-        />
-      ) : null}
-      {analysis.audio.length > 0 && needsAudio ? (
-        <Select
-          label="Audio track"
-          value={audio?.id ?? ''}
-          onChange={(value) => setAudioId(value)}
-          options={analysis.audio.map((rendition) => ({
-            value: rendition.id,
-            label: rendition.label,
-          }))}
-          className="h-7 max-w-[130px] text-[12px]"
-        />
-      ) : null}
-      {analysis.subtitles.length > 0 ? (
-        <Select
-          label="Subtitles"
-          value={subtitleId}
-          onChange={setSubtitleId}
-          options={[
-            { value: 'none', label: 'No subtitles' },
-            ...analysis.subtitles.map((rendition) => ({
-              value: rendition.id,
-              label: rendition.label,
-            })),
-          ]}
-          className="h-7 max-w-[130px] text-[12px]"
-        />
-      ) : null}
-      <Button
-        variant="primary"
-        className="h-7 px-2.5 text-[12px]"
-        onClick={() =>
-          onDownload({
-            videoId: video?.id ?? null,
-            audioId: audio?.id ?? null,
-            subtitleId: subtitleId === 'none' ? null : subtitleId,
-          })
-        }
-      >
-        Download
-      </Button>
-      {separateTracks ? (
-        <p className="flex w-full items-start gap-1.5 text-[11px] leading-snug text-muted">
-          <Info className="mt-px size-3.5 shrink-0" aria-hidden />
-          Video and audio are separate tracks in this stream. MediaGrab joins them into one MP4 file
-          when their formats allow it, and otherwise saves two files.
-        </p>
-      ) : null}
-    </div>
-  );
 }
 
 export function isActiveJob(job: DownloadJob): boolean {

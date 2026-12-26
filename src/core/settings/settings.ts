@@ -49,11 +49,17 @@ export interface Settings {
     preferredAudioFormat: AudioFormatPreference;
     notifyOnComplete: boolean;
   };
+  quickGrab: {
+    /** "Save with MediaGrab" in the browser's menu. */
+    contextMenu: boolean;
+  };
   privacy: {
     /** 0 keeps no download history. */
     historyRetentionDays: number;
     /** Detected media of an idle tab is forgotten after this many minutes. */
     mediaRetentionMinutes: number;
+    /** Media of the pages that a tab showed before stays available until the tab closes. */
+    keepEarlierMedia: boolean;
     allowIncognito: boolean;
     loadThumbnails: boolean;
   };
@@ -91,9 +97,13 @@ export const DEFAULT_SETTINGS: Settings = {
     preferredAudioFormat: 'original',
     notifyOnComplete: false,
   },
+  quickGrab: {
+    contextMenu: true,
+  },
   privacy: {
     historyRetentionDays: 90,
     mediaRetentionMinutes: 120,
+    keepEarlierMedia: true,
     allowIncognito: false,
     loadThumbnails: true,
   },
@@ -219,10 +229,12 @@ const SettingsSchema = z.object({
       notifyOnComplete: bool(defaults.downloads.notifyOnComplete),
     }),
   ),
+  quickGrab: section(z.object({ contextMenu: bool(defaults.quickGrab.contextMenu) })),
   privacy: section(
     z.object({
       historyRetentionDays: clampedInt(0, 3650, defaults.privacy.historyRetentionDays),
       mediaRetentionMinutes: clampedInt(5, 1440, defaults.privacy.mediaRetentionMinutes),
+      keepEarlierMedia: bool(defaults.privacy.keepEarlierMedia),
       allowIncognito: bool(defaults.privacy.allowIncognito),
       loadThumbnails: bool(defaults.privacy.loadThumbnails),
     }),

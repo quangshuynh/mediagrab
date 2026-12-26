@@ -48,6 +48,32 @@ function flatten(data: unknown, depth = 0): JsonObject[] {
   return [data, ...graph];
 }
 
+/** Whether an address that a page states for itself is this one. It may leave parameters out. */
+function isAddressOf(stated: string, address: string): boolean {
+  const [own, url] = [new URL(stated), new URL(address)];
+  return (
+    own.host === url.host &&
+    own.pathname === url.pathname &&
+    [...own.searchParams].every(([name, value]) => url.searchParams.get(name) === value)
+  );
+}
+
+/**
+ * Whether the head of a page is by its own words about the address that was
+ * loaded, while another one is shown by now. Pages that change without
+ * reloading often leave it as it was.
+ */
+export function describesFirstPage(document: Document, loaded: string, shown: string): boolean {
+  const stated = [
+    document.querySelector('meta[property="og:url"]')?.getAttribute('content'),
+    document.querySelector('link[rel="canonical"]')?.getAttribute('href'),
+  ].flatMap((address) => (address && toAbsoluteUrl(address, loaded)) || []);
+  return (
+    stated.length > 0 &&
+    stated.every((address) => isAddressOf(address, loaded) && !isAddressOf(address, shown))
+  );
+}
+
 export function extractPageMeta(document: Document, base: string): PageMeta {
   const meta = (selector: string) =>
     cleanText(document.querySelector(selector)?.getAttribute('content'), 200);

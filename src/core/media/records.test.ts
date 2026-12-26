@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { emptyCandidate, type MediaCandidate } from './candidate';
 import { classifyCandidate, type ClassifiedMedia } from './classify';
-import { createRecord, mergeRecord, recordId } from './records';
+import { absorbRecord, askedAt, createRecord, mergeRecord, recordId } from './records';
+import type { MediaRecord } from './types';
 
 const page = {
   tabId: 7,
@@ -65,6 +66,45 @@ describe('mergeRecord', () => {
     expect(merged.methods).toEqual(['dom', 'network']);
     expect(merged.detectedAt).toBe(1000);
     expect(merged.lastSeenAt).toBe(5000);
+  });
+
+  it('remembers when the page first asked for it, whoever tells first', () => {
+    const at = (requestedAt: number | null) =>
+      classify('https://cdn.test/a.mp4', { method: 'network', requestedAt });
+    const later = mergeRecord(base(), at(900), 5000);
+    expect(later).toMatchObject({ detectedAt: 1000, requestedAt: 900 });
+    expect(mergeRecord(later, at(400), 6000).requestedAt).toBe(400);
+    expect(mergeRecord(later, at(950), 6000).requestedAt).toBe(900);
+    expect(mergeRecord(later, at(null), 6000).requestedAt).toBe(900);
+    expect([askedAt(base()), askedAt(later)]).toEqual([1000, 900]);
+  });
+
+  it('remembers when the page came back to it, as the page tells that last', () => {
+    const asked = (play: number, requestedAgainAt: number | null) =>
+      classify('https://cdn.test/a.m3u8', {
+        method: 'resource-timing',
+        elementKey: 'm1',
+        play,
+        requestedAt: 900,
+        requestedAgainAt,
+      });
+    const times = (record: MediaRecord) => [record.requestedAt, record.requestedAgainAt];
+    const first = createRecord(asked(1, null), { ...page, now: 1000 });
+    expect(times(first)).toEqual([900, null]);
+    const again = mergeRecord(first, asked(2, 4000), 5000);
+    expect(times(again)).toEqual([900, 4000]);
+    const answered = classify('https://cdn.test/a.m3u8', { method: 'network', requestedAt: 4300 });
+    expect(times(mergeRecord(again, answered, 5000))).toEqual([900, 4000]);
+    expect(times(mergeRecord(again, asked(1, null), 6000))).toEqual([900, null]);
+  });
+
+  it('remembers which players did not ask for a playlist', () => {
+    const seen = (notFor: Array<{ element: string; play: number }>) =>
+      classify('https://cdn.test/a.m3u8', { frameUrl: 'https://site.test/', notFor });
+    const first = createRecord(seen([{ element: 'm2', play: 1 }]), { ...page, now: 1000 });
+    expect(first.notFor).toEqual([expect.stringMatching(/m2.*-1$/)]);
+    // The browser's own report of the request says nothing about players.
+    expect(mergeRecord(first, seen([]), 6000).notFor).toEqual(first.notFor);
   });
 
   it('never replaces known values with unknown ones', () => {
@@ -149,9 +189,135 @@ describe('mergeRecord', () => {
     expect(mergeRecord(hidden, classify('https://cdn.test/a.mp4'), 2000).hidden).toBe(true);
   });
 
+  describe('a player that goes on to another video', () => {
+    const player = (play: number, more: Partial<MediaCandidate> = {}) =>
+      classify(`blob:https://site.test/${play}`, {
+        domSource: 'video',
+        elementKey: 'm1',
+        play,
+        player: { started: true, encrypted: false, mediaSource: true, audio: false },
+        ...more,
+      });
+    const record = (item: ClassifiedMedia) => createRecord(item, { ...page, now: 1000 });
+    const picture = (name: string) => ({ thumbnailUrl: `https://site.test/${name}.jpg` });
+
+    it('is shown again when the one before was hidden', () => {
+      const hidden = { ...record(player(1)), hidden: true };
+      expect(mergeRecord(hidden, player(1), 2000).hidden).toBe(true);
+      expect(mergeRecord(hidden, player(2), 2000).hidden).toBe(false);
+    });
+
+    it('keeps nothing of the one before', () => {
+      const facts = { duration: 600, width: 1280, height: 720, ...picture('1') };
+      const first = record(player(1, { title: 'Lesson 1', ...facts }));
+      // What does not know better does not change what is known of the same video.
+      expect(mergeRecord(first, player(1), 2000)).toMatchObject({ title: 'Lesson 1', ...facts });
+      const next = mergeRecord(first, player(2), 2000);
+      expect(next).toEqual({
+        ...record(player(2)),
+        lastSeenAt: 2000,
+        player: { ...record(player(2)).player, wentOnAt: 2000 },
+      });
+      const later = mergeRecord(next, player(2, { duration: 900 }), 3000);
+      expect(later).toMatchObject({ duration: 900, player: { wentOnAt: 2000 } });
+    });
+
+    it('has the picture that the page gives it last', () => {
+      const first = record(player(1, picture('1')));
+      // Some pages change it only after the video.
+      const next = mergeRecord(first, player(2, picture('1')), 2000);
+      const changed = mergeRecord(next, player(2, picture('2')), 3000);
+      expect(changed.thumbnailUrl).toBe('https://site.test/2.jpg');
+      expect(mergeRecord(changed, player(2), 4000).thumbnailUrl).toBe('https://site.test/2.jpg');
+    });
+  });
+
+  describe('what a playlist was loaded for', () => {
+    const url = 'https://cdn.test/lesson/master.m3u8';
+    const asked = (element: string | null, more: Partial<MediaCandidate> = {}) =>
+      classify(url, {
+        method: 'resource-timing',
+        elementKey: element,
+        play: element ? 1 : null,
+        documentId: 'doc-1',
+        ...more,
+      });
+    const record = (item: ClassifiedMedia) => createRecord(item, { ...page, now: 1000 });
+
+    it('is taken back when the page no longer says so', () => {
+      const tied = record(asked('m1'));
+      expect(tied.playback).toBe('player:top#m1-1');
+      // Another player has begun since, and may have asked for it as well.
+      const open = mergeRecord(tied, asked(null, { notFor: [{ element: 'm3', play: 1 }] }), 2000);
+      expect(open.playback).toBeNull();
+      expect(open.notFor).toEqual(['player:top#m3-1']);
+      const known = mergeRecord(open, asked('m2'), 3000);
+      expect(known.playback).toBe('player:top#m2-1');
+      expect(known.notFor).toEqual([]);
+      // It was never loaded for the first one.
+      expect(mergeRecord(tied, asked('m2'), 3000).playedAlso).toEqual([]);
+    });
+
+    it('adds to what the page has named it for', () => {
+      // An element tries the formats that the page names for its video one after the other.
+      const named = record(asked('m1', { method: 'dom', domSource: 'source' }));
+      expect(mergeRecord(named, asked('m1', { play: 2 }), 2000)).toMatchObject({
+        playback: 'player:top#m1-2',
+        playedAlso: ['player:top#m1-1'],
+      });
+      // However often it is played again, this is not forgotten.
+      const often = Array.from({ length: 20 }, (_, index) => index + 2).reduce(
+        (one, play) => mergeRecord(one, asked('m1', { play }), 1000 + play),
+        named,
+      );
+      expect(often.playedAlso).toHaveLength(8);
+      expect(often.playedAlso).toEqual(
+        expect.arrayContaining(['player:top#m1-1', 'player:top#m1-20']),
+      );
+      // Subtitles are those of what it plays now.
+      const track = (play: number) =>
+        classify('https://cdn.test/en.vtt', { domSource: 'track', elementKey: 'm1', play });
+      const next = mergeRecord(record(track(1)), track(2), 2000);
+      expect(next.playback).toBe('player:top#m1-2');
+      expect(next.playedAlso ?? []).toEqual([]);
+    });
+
+    it('stays when others who do not know report the playlist', () => {
+      const tied = record(asked('m1'));
+      for (const other of [
+        asked(null, { method: 'network' }),
+        asked(null, { documentId: 'doc-frame', frameUrl: 'https://site.test/frame' }),
+      ]) {
+        expect(mergeRecord(tied, other, 2000).playback).toBe('player:top#m1-1');
+      }
+      // The element that plays it by its address knows best.
+      const plays = record(asked('m1', { method: 'dom', domSource: 'video' }));
+      expect(mergeRecord(plays, asked(null), 2000).playback).toBe('player:top#m1-1');
+      // The server has sent the request on to another address.
+      const sent = { ...record(asked(null)), url: `${url}?server=2` };
+      expect(absorbRecord(tied, sent).playback).toBe('player:top#m1-1');
+    });
+  });
+
   it('marks a record as an ad if any observation says so', () => {
     const merged = mergeRecord(base(), classify('https://cdn.test/a.mp4', { adHint: true }), 2000);
     expect(merged.likelyAd).toBe(true);
+  });
+
+  it('goes by what surrounds the element now that plays it', () => {
+    const shown = (adHint: boolean) =>
+      classify('https://cdn.test/a.mp4', { domSource: 'video', elementKey: 'm1', adHint });
+    const whileAdPlays = mergeRecord(base(), shown(true), 2000);
+    expect(whileAdPlays.likelyAd).toBe(true);
+    // The request for the file says nothing about it.
+    const requested = classify('https://cdn.test/a.mp4', { method: 'network' });
+    expect(mergeRecord(whileAdPlays, requested, 3000).likelyAd).toBe(true);
+    expect(mergeRecord(whileAdPlays, shown(false), 3000).likelyAd).toBe(false);
+    // An address that belongs to an advertising service does not change.
+    const served = () =>
+      classify('https://ad.doubleclick.net/a.mp4', { domSource: 'video', elementKey: 'm1' });
+    const ad = createRecord(served(), { ...page, now: 1 });
+    expect(mergeRecord(ad, served(), 2).likelyAd).toBe(true);
   });
 
   it('unions quality variants by URL', () => {

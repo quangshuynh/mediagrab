@@ -70,7 +70,7 @@ export class StreamCoordinator {
         protocol,
       });
       return (
-        result ?? { ok: false, error: 'The stream analyser did not respond.', code: 'invalid' }
+        result ?? { ok: false, error: 'The stream analyser did not respond.', code: 'internal' }
       );
     } finally {
       this.analyses -= 1;
@@ -91,6 +91,9 @@ export class StreamCoordinator {
         videoUri: job.stream.videoUri,
         audioUri: job.stream.audioUri,
         subtitleUri: job.stream.subtitleUri,
+        videoId: job.stream.videoId,
+        audioId: job.stream.audioId,
+        subtitleId: job.stream.subtitleId,
         bitrate: null,
       });
       if (!response?.ok) throw new Error(response?.error ?? 'The stream assembler did not start.');
@@ -115,9 +118,13 @@ export class StreamCoordinator {
     });
   }
 
-  /** Deletes temporary files left behind when the browser was closed during a download. */
+  /**
+   * Closes the document that a stopped worker left idle, and deletes temporary
+   * files of downloads during which the browser was closed.
+   */
   cleanUp(): Promise<void> {
     return this.inOrder(async () => {
+      await this.closeIfIdle();
       if (await this.hasDocument()) return;
       const root = await navigator.storage.getDirectory();
       await root.removeEntry(STREAM_DIRECTORY, { recursive: true }).catch(() => undefined);

@@ -87,4 +87,27 @@ test.describe('per-tab state', () => {
     );
     expect(after.find((record) => record.id === before[0]?.id)?.hidden).toBe(true);
   });
+
+  test('reads a stream again whose check ended with the service worker', async ({ mg }) => {
+    const page = await mg.openPage('/empty.html');
+    const name = `slow-${Date.now().toString(36)}.m3u8`;
+    const asked = async () => {
+      const log = (await (await fetch(`${SITE}/__log`)).json()) as Array<{ path: string }>;
+      return log.filter((entry) => entry.path.includes(name)).length;
+    };
+    await page.evaluate((href) => {
+      document.body.append(
+        Object.assign(document.createElement('a'), { href, textContent: 'Film' }),
+      );
+    }, `/served/${name}?file=media/hls/ts-mp3/index.m3u8&wait=3000`);
+    const tabId = await mg.tabId(page);
+    await mg.waitForRecords(tabId, (items) => items.length === 1);
+    const popup = await mg.popupFor(page);
+    await expect(popup.getByText('Reading the stream manifest')).toBeVisible();
+    await expect.poll(asked).toBe(1);
+    await page.waitForTimeout(500); // The state is written by now.
+    await mg.stopServiceWorker();
+    await expect(popup.getByRole('combobox', { name: 'Video quality' })).toBeVisible();
+    expect(await asked()).toBe(2);
+  });
 });

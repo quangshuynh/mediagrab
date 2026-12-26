@@ -57,6 +57,11 @@ downloaded. It does not work on every website either: see
 - **Finds media where pages keep it:** players, links, lazy-loaded images,
   frames, web components, and the files and streams a player requests in the
   background.
+- **One entry for each video:** qualities, sound tracks, subtitles, other formats
+  and the cover picture are beneath the video they belong to. What cannot be told
+  for certain is said, not guessed.
+- **Quick Grab:** _Save with MediaGrab_ in the menu of the right mouse button, and
+  keyboard shortcuts to scan the page and to open the download manager.
 - **Saves streams as one MP4 file:** HLS and DASH video on demand, with a
   choice of quality, audio track and subtitles. Separate sound and picture are
   joined without re-encoding. No other program is needed.
@@ -67,10 +72,11 @@ downloaded. It does not work on every website either: see
 - **Recognises players:** YouTube, Vimeo, Loom, Wistia and others, with title
   and length, and a link to the platform's own download tool where there is
   one.
-- **Keeps an overview:** a manager page with search, batch download, history,
-  and an inventory of sources, creators and licences to export.
-- **Explains itself:** _Diagnostics_ shows why something was or was not found,
-  in a report that contains no page addresses or titles.
+- **Keeps an overview:** the popup shows this page, this site or all pages. A
+  manager page has search, batch download, history, and an inventory of sources,
+  creators and licences to export.
+- **Explains itself:** _Diagnostics_ shows why something was not found or cannot
+  be saved, in a report that contains no page addresses or titles.
 
 Every feature with its status: [docs/features.md](docs/features.md).
 
@@ -90,8 +96,8 @@ Every feature with its status: [docs/features.md](docs/features.md).
 | Firefox, Safari                            |          | Not supported                                                                           |
 
 MediaGrab needs version 116 of these browsers or later. The tests ran in version
-159, the current one, on Windows and Linux; macOS was not tried. What each status
-means and which websites were checked:
+159, the current one, and in Chromium 161, on Windows and Linux; macOS was not tried.
+What each status means and which websites were checked:
 [docs/compatibility.md](docs/compatibility.md).
 
 ## Install
@@ -133,20 +139,31 @@ your settings to a file first.
 
 ## Using MediaGrab
 
-- **Scan a page**: click the MediaGrab button. The popup lists what it found,
-  most useful items first; the tabs above the list filter by category.
+- **Scan a page**: click the MediaGrab button or press Alt+Shift+G. The popup
+  lists what it found, most useful items first; the tabs above the list filter by
+  category.
 - **Download**: use the download button on an item, or the menu (⋯) for
   _Download as…_, preview, details, copying the media or page link, opening the
-  source page, and hiding items.
+  source page, and hiding items. The line below an item opens what belongs to it,
+  such as other formats and subtitles.
+- **Save without opening MediaGrab**: right-click a video, a sound, a picture or a
+  link to a media file and choose _Save with MediaGrab_. The icon shows for a
+  moment that it is being saved. Alt+Shift+M opens the download manager. The menu
+  entries can be turned off, and the shortcuts changed, under _Settings → Quick
+  Grab_.
 - **Streams**: pick a quality (and audio track or subtitles where the stream
   offers them), then download. Progress shows segment by segment, and the
   result is one MP4 file whenever the stream's codecs allow it.
+- **Earlier pages**: the popup lists the page in front. Choose _This site_ or _All
+  pages_ next to the search field for what you found before, for example the
+  previous lesson of a course. It is kept until you close the tab.
 - **Players**: the status at the top of the popup sums up the page, and each
   player says what is possible: download the stream it plays, start playback
   and scan again, allow its site, or use the platform's own download tool.
 - **Diagnostics**: _Diagnostics_ in the popup explains what was found and
-  filtered, which frames MediaGrab can read, and what to try next. _Copy
-  report_ and _Save report_ give a summary you can share in an issue.
+  filtered, why something cannot be saved, which frames MediaGrab can read, and
+  what to try next. _Copy report_ and _Save report_ give a summary you can share in
+  an issue.
 - **Detect automatically**: choose _Detect automatically here_ in the popup,
   and the browser asks you to allow that one site. To detect media on every
   website without allowing sites one by one, turn on _Allow access to all
@@ -157,7 +174,7 @@ your settings to a file first.
   the download queue, history, the media inventory and settings.
 
 <p align="center">
-  <img src="docs/screenshots/popup-players.png" width="360" alt="Several players on one page, each with its own status: a stream ready to download, a player waiting for playback, a Loom embed asking for site access and a YouTube embed pointing to YouTube Studio">
+  <img src="docs/screenshots/popup-players.png" width="360" alt="Players on one page, each with its own answer: a Loom embed that needs access to its site, and a YouTube embed that points to YouTube Studio">
   &nbsp;
   <img src="docs/screenshots/popup-diagnostics.png" width="360" alt="The diagnostics panel with the page status, detector and site access state, what was found and filtered, and buttons to copy or save the report">
 </p>
@@ -171,9 +188,11 @@ More screenshots, all taken from the real extension by
 [media inventory](docs/screenshots/manager-inventory.png),
 [settings](docs/screenshots/manager-settings.png),
 [file names](docs/screenshots/manager-settings-downloads.png),
+[Quick Grab](docs/screenshots/manager-quick-grab.png),
 [site access](docs/screenshots/manager-site-access.png),
 [first scan without site access](docs/screenshots/popup-permission-prompt.png),
 [a course lesson with a stream](docs/screenshots/popup-lesson-stream.png),
+[lessons of this site](docs/screenshots/popup-this-site.png),
 [a YouTube lesson](docs/screenshots/popup-youtube.png),
 [audio](docs/screenshots/popup-audio.png),
 [images](docs/screenshots/popup-images.png),
@@ -189,7 +208,8 @@ installs without access to any website.
 | What the browser asks                       | When                                                          | What it is for                                                                  |
 | ------------------------------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------- |
 | "Manage your downloads"                     | At installation                                               | Saving files through the browser's download manager                             |
-| Nothing                                     | When you click MediaGrab's button                             | The click lets MediaGrab read that one tab until it goes to another page        |
+| Nothing                                     | When you click MediaGrab's button or use its shortcut         | Reading the page that is open in that one tab                                   |
+| Nothing                                     | When you choose _Save with MediaGrab_                         | Saving the one thing you clicked on                                             |
 | "Read and change your data on" one site     | When you choose _Detect automatically here_                   | Detecting media on that site without a click                                    |
 | "Read and change your data on all websites" | When you turn on _Allow access to all websites_ in _Settings_ | The same on every website, except those you list under _Never scan these sites_ |
 | Notifications                               | When you turn on _Notify me when a download finishes_         | That message                                                                    |
@@ -213,13 +233,17 @@ vulnerability: [SECURITY.md](SECURITY.md).
 
 - **Protected media is never downloaded:** encrypted streams, DRM, and
   anything behind a login or paywall you have no access to.
-- **YouTube videos are recognised, not downloaded.** YouTube allows downloads
-  only through its own tools; MediaGrab links to them.
+- **Videos of YouTube, Twitch, TikTok, Facebook and Dailymotion are recognised, not
+  downloaded.** These platforms allow downloads only through their own tools;
+  MediaGrab links to the video's page, and to the platform's tools where it knows
+  them.
 - **Not every website works.** Some players hide their stream so that only
-  they can play it. MediaGrab then says so.
-- **Skool classrooms** are covered by tests on pages built like them. The live
-  site is not part of those tests: see the
-  [list of sites and players](docs/compatibility.md#sites-and-players).
+  they can play it, and some servers answer nobody but their own pages. MediaGrab
+  then says so.
+- **Skool classrooms** were tried only on a made-up course page that behaves as was
+  reported. Nobody has checked this version on the live site yet, and lessons whose
+  server refuses MediaGrab cannot be saved: see
+  [what is known](docs/compatibility.md#skool).
 - **Live streams** are recognised, not recorded.
 - **No automatic updates**, because MediaGrab is not in a store yet.
 
@@ -231,7 +255,9 @@ The full list, with reasons: [docs/limitations.md](docs/limitations.md).
 | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | Nothing is found                                   | Start playback, then click _Scan again_. After allowing access to a site, reload its pages that were already open                     |
 | A player asks for another site's permission        | Click _Allow_ next to it. Embedded players run on their own site, which the browser protects separately                               |
+| The popup closes when the browser asks             | That is how the browser does it. Answer its question, then click the MediaGrab button again                                           |
 | The server refuses the file or sends a web page    | The link has expired or needs a sign-in. Reload the page, play the video, and download again                                          |
+| _Save with MediaGrab_ is missing from the menu     | The player has a menu of its own, or covers its video. Use the MediaGrab button                                                       |
 | "Manifest file is missing" when loading the folder | Select the folder that contains `manifest.json`. Some programs extract into a folder inside a folder                                  |
 | MediaGrab is gone after a restart                  | The folder it was loaded from was moved or deleted. Put it back, or load it again                                                     |
 | Settings are gone after an update                  | The new version was loaded from another folder, as a second copy. Remove that copy, and replace the files in the first folder instead |
@@ -266,10 +292,12 @@ videos and 2,000 links (medians of ten runs; method and all numbers in
 [docs/performance.md](docs/performance.md)):
 
 - Installed without site access, MediaGrab runs no code in pages.
-- With automatic detection, it used about 53 ms of the page's main thread in
-  total, in slices of at most 8 ms, and added about 1 MB to the page's memory.
-- The popup shows its first results about 190 ms after opening; a scan on
-  click finds the page's media in about half a second.
+- With automatic detection, it used about 41 ms of the page's main thread in
+  total, in slices of at most 8 ms, and added about 1.3 MB to the page's memory.
+- The popup shows its first results about 80 ms after opening; a scan on
+  click finds the page's media in about 0.4 seconds.
+- Lists with thousands of entries stay responsive, because only a part of them is
+  drawn at a time.
 
 ## Source code, building and testing
 

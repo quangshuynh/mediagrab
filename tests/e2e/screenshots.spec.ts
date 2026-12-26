@@ -67,6 +67,11 @@ test('player guidance and diagnostics screenshots', async ({ mg }) => {
   await popupShot(mg, '/players/several.html', 'popup-players', async (popup) => {
     await popup.getByRole('button', { name: 'Allow loom.com' }).waitFor();
     await popup.getByRole('button', { name: 'Download', exact: true }).waitFor();
+    // The players that need something are below the media that can be saved.
+    await popup
+      .getByRole('listitem')
+      .last()
+      .evaluate((entry) => entry.scrollIntoView({ block: 'end' }));
   });
   await popupShot(mg, '/players/classroom.html?lesson=3', 'popup-youtube', async (popup) => {
     await popup.getByRole('button', { name: 'Open YouTube Studio' }).waitFor();
@@ -86,6 +91,25 @@ test('player guidance and diagnostics screenshots', async ({ mg }) => {
   await popup.screenshot({ path: join(OUT, 'popup-diagnostics.png') });
 });
 
+test('screenshot of the lessons of a site', async ({ mg }) => {
+  const page = await mg.openPage('/players/course.html');
+  const tabId = await mg.tabId(page);
+  const shows = (lesson: number) =>
+    mg.waitForRecords(tabId, (items) =>
+      items.some((item) => item.stream && item.title?.startsWith(`Lesson ${lesson}`)),
+    );
+  await shows(1);
+  await page.click('[data-lesson="2"]');
+  await shows(2);
+  const popup = await mg.popupFor(page);
+  await crisp(popup, 420, 580);
+  await popup.getByRole('combobox', { name: 'Video quality' }).waitFor();
+  await popup.getByRole('combobox', { name: 'Show media of' }).selectOption('This site');
+  await popup.locator('[data-place]').first().waitFor();
+  await popup.waitForTimeout(800);
+  await popup.screenshot({ path: join(OUT, 'popup-this-site.png') });
+});
+
 test('manager screenshots', async ({ mg }) => {
   for (const path of ['/video.html', '/audio.html', '/images.html', '/creator.html']) {
     const page = await mg.openPage(path);
@@ -96,7 +120,9 @@ test('manager screenshots', async ({ mg }) => {
   await crisp(library, 1440, 900);
   await library.getByRole('combobox', { name: 'Group by' }).selectOption('type');
   await library.getByRole('button', { name: 'Test pattern (MP4)', exact: true }).first().click();
-  await library.waitForTimeout(800);
+  await library.waitForFunction(() => document.querySelector('video')?.readyState === 4);
+  // The browser's own loading sign turns to the end before it goes away.
+  await library.waitForTimeout(2000);
   await library.screenshot({ path: join(OUT, 'manager-library.png') });
 
   // A finished download with attribution, a refused one, then a busy queue.
@@ -173,6 +199,11 @@ test('manager screenshots', async ({ mg }) => {
     .evaluate((heading) => heading.closest('section')?.scrollIntoView());
   await settings.waitForTimeout(400);
   await settings.screenshot({ path: join(OUT, 'manager-settings-downloads.png') });
+  await settings
+    .getByRole('heading', { name: 'Quick Grab' })
+    .evaluate((heading) => heading.closest('section')?.scrollIntoView());
+  await settings.waitForTimeout(400);
+  await settings.screenshot({ path: join(OUT, 'manager-quick-grab.png') });
   void SITE;
 });
 

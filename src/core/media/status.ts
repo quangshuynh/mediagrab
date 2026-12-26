@@ -1,4 +1,6 @@
+import { isUnavailable, needsAccess } from '../streaming/failure';
 import { PROVIDERS } from './providers';
+import { contentOf, documentOf } from './records';
 import type { MediaRecord } from './types';
 
 /**
@@ -10,6 +12,7 @@ export type PlayerStatus =
   | 'permission-required'
   | 'not-started'
   | 'stream'
+  | 'stream-unavailable'
   | 'source-unavailable'
   | 'official-download'
   | 'protected';
@@ -23,6 +26,7 @@ export const STATUS_LABELS: Record<PageStatus, string> = {
   'permission-required': 'Additional site permission required',
   'not-started': 'Playback has not started',
   stream: 'Stream detected',
+  'stream-unavailable': 'Stream found, but not available',
   'source-unavailable': 'Media source unavailable',
   'official-download': 'Official download required',
   protected: 'Protected media unsupported',
@@ -47,18 +51,75 @@ export function originOf(url: string | null | undefined): string | null {
 /** A few seconds of sound at most. */
 const MAX_INTERFACE_SOUND_BYTES = 64 * 1024;
 
-/** The clicks and chimes that scripts load for a page's buttons, rather than something to listen to. */
+/**
+ * The clicks and chimes of a page's buttons, rather than something to listen
+ * to. Scripts load them, or a player that is not part of the page: nothing on
+ * the page shows them or links to them.
+ */
 export function isInterfaceSound(record: MediaRecord): boolean {
   return (
     record.category === 'audio' &&
-    record.scripted === true &&
+    !record.methods.includes('dom') &&
     record.size != null &&
     record.size <= MAX_INTERFACE_SOUND_BYTES
   );
 }
 
+/** Kinds of tracks that are for viewers. Browsers take any other for data of the page's scripts. */
+const VIEWER_TRACKS = new Set(['subtitles', 'captions', 'descriptions', 'chapters']);
+/** What pages call the tracks that tell which picture to show above the seek bar. */
+const PICTURE_TRACK = /thumb|storyboard|sprite|preview/i;
+
+/**
+ * A track that the page made for its scripts: there is nothing in it to read.
+ * Some players show the lines of such a track themselves. Those have a language
+ * or a name that says so.
+ */
+export function isScriptTrack({ subtitle }: MediaRecord): boolean {
+  if (!subtitle?.kind || VIEWER_TRACKS.has(subtitle.kind.toLowerCase())) return false;
+  const { label, language } = subtitle;
+  return label ? PICTURE_TRACK.test(label) : !language;
+}
+
+/** Longer ones may be the video itself, on a page that mutes and repeats it. */
+const MAX_PREVIEW_SECONDS = 60;
+
+/** A short clip that plays by itself without sound or controls, as pages show it in place of a picture. */
+export function isPreviewClip(record: MediaRecord): boolean {
+  return (
+    record.preview === true && (record.duration == null || record.duration <= MAX_PREVIEW_SECONDS)
+  );
+}
+
+/** Playlists that are only parts of streams say nothing about whether a stream can be had. */
+function isStream(record: MediaRecord): boolean {
+  return record.capability === 'stream' && !record.likelyAd && !record.partOf;
+}
+
+/** A stream that can be saved, or that nothing is known to stand in the way of. */
 function isPlayableStream(record: MediaRecord): boolean {
-  return record.capability === 'stream' && !record.likelyAd;
+  return isStream(record) && !isUnavailable(record.stream) && !needsAccess(record.stream);
+}
+
+/** Something the user can save: a file, or a stream whose server has not refused it. */
+export function isDownloadable(record: MediaRecord): boolean {
+  if (record.capability === 'stream') {
+    return !isUnavailable(record.stream) && !needsAccess(record.stream);
+  }
+  return record.capability === 'direct';
+}
+
+/** Whether a player still shows this stream. Players of other pages may have the same number. */
+export function isShowing(player: MediaRecord, stream: MediaRecord): boolean {
+  return documentOf(player) === documentOf(stream) && contentOf(player) === stream.shownBy?.content;
+}
+
+/** Whether a stream may be the one that a player shows, as far as is known. */
+function mayShow(player: MediaRecord, stream: MediaRecord): boolean {
+  const { shownBy } = stream;
+  // What is embedded has players of its own, which are tied to the streams instead.
+  if (player.player?.kind !== 'element' || !shownBy) return true;
+  return shownBy.players.includes(player.id) && (!shownBy.by || isShowing(player, stream));
 }
 
 /** The status of one player record; null for media resources. */
@@ -78,8 +139,9 @@ export function playerStatus(record: MediaRecord, context: StatusContext): Playe
     return 'not-started';
   }
   // The stream is listed separately: it is what a Media Source player plays.
-  if (context.records.some(isPlayableStream)) return 'stream';
-  return 'source-unavailable';
+  const streams = context.records.filter((stream) => isStream(stream) && mayShow(record, stream));
+  if (streams.some(isPlayableStream)) return 'stream';
+  return streams.length > 0 ? 'stream-unavailable' : 'source-unavailable';
 }
 
 /** Most actionable first: what the user can change comes before what nobody can. */
@@ -88,6 +150,7 @@ const PLAYER_PRIORITY: PlayerStatus[] = [
   'not-started',
   'official-download',
   'protected',
+  'stream-unavailable',
   'source-unavailable',
   'stream',
 ];
@@ -105,13 +168,20 @@ export function pageStatus(context: StatusContext): PageStatus {
   const playable = records.filter(
     (record) =>
       !record.player &&
-      (record.category === 'video' || record.category === 'audio') &&
+      record.category !== 'image' &&
+      record.category !== 'subtitle' &&
       !record.likelyAd &&
+      !record.partOf &&
       !isInterfaceSound(record),
   );
   if (playable.some((record) => record.capability === 'direct')) return 'media';
   if (playable.some((record) => record.unsupported?.code === 'encrypted')) return 'protected';
-  const status = mostActionable(records.map((record) => playerStatus(record, context)));
+  const streams = records.filter(isStream);
+  if (streams.some((record) => needsAccess(record.stream))) return 'permission-required';
+  const status = mostActionable([
+    ...records.map((record) => playerStatus(record, context)),
+    streams.length > 0 ? 'stream-unavailable' : null,
+  ]);
   if (status) return status;
   if (records.some((record) => record.player)) return 'player';
   return records.length > 0 ? 'media' : 'no-media';

@@ -45,6 +45,13 @@ describe('transition', () => {
     });
   });
 
+  it('does not keep the data of a saved file that was written into its page', () => {
+    const saved = (url: string) =>
+      transition(job({ state: 'downloading', url }), { type: 'complete' }, 2000).url;
+    expect(saved('data:image/png;base64,iVBORw0KGgo=')).toBe('data:image/png,');
+    expect(saved('https://cdn.test/a.png?data:x;y')).toBe('https://cdn.test/a.png?data:x;y');
+  });
+
   it('computes speed and remaining time from progress samples', () => {
     let current = job({ state: 'downloading', lastProgressAt: 1000, bytesReceived: 0 });
     current = transition(

@@ -33,10 +33,19 @@ export function toAbsoluteUrl(value: string, base: string): string | null {
   }
 }
 
-/** The address without its fragment, which does not name another page. */
+/** The address without its fragment. */
 export function stripHash(url: string): string {
   const index = url.indexOf('#');
   return index === -1 ? url : url.slice(0, index);
+}
+
+/**
+ * The address by which a page is known. A fragment names a place on the page,
+ * unless it looks like a path: some sites that change without reloading keep
+ * their routes there ("#/lessons/2").
+ */
+export function pageAddress(url: string): string {
+  return /^[^#]*#!?\/[^#]+/.exec(url)?.[0] ?? stripHash(url);
 }
 
 const RESTRICTED_HOST_PREFIXES: ReadonlyArray<readonly [string, string]> = [
@@ -153,6 +162,20 @@ export function siteDomain(url: string): string | null {
   const parsed = tryParse(url.trim());
   if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) return null;
   return parsed.hostname.toLowerCase().replace(/^www\./, '');
+}
+
+/**
+ * The part of a host name that one owner usually has: its last two labels, or
+ * three under endings such as "co.uk". It says that two servers may belong
+ * together, and is never a reason to give or ask for access.
+ */
+export function ownerDomain(url: string): string | null {
+  const host = siteDomain(url);
+  if (!host || /^[\d.]+$|:/.test(host)) return host;
+  const labels = host.split('.');
+  const [second = '', top = ''] = labels.slice(-2);
+  const shared = top.length === 2 && second.length <= 3 && labels.length > 2;
+  return labels.slice(shared ? -3 : -2).join('.');
 }
 
 /** Match pattern used to request optional host access for a single site. */

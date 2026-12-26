@@ -1,6 +1,6 @@
 {
   "name": "mediagrab",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "Open-source, local-first browser extension that detects media on web pages and downloads what you are allowed to save.",
   "private": true,
   "type": "module",
@@ -67,5 +67,8 @@
     "vite": "^8.4.4",
     "vitest": "^5.1.2",
     "wxt": "^0.21.5"
+  },
+  "overrides": {
+    "domutils": "^4.1.2"
   }
 }

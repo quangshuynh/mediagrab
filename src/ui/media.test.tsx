@@ -2,7 +2,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { createJob, transition } from '../core/download/state';
 import type { StreamJobInfo } from '../core/download/types';
-import { jobPercent, JobStatus } from './media';
+import type { MediaRecord } from '../core/media/types';
+import { describeStart, jobPercent, JobStatus, thumbnailOf } from './media';
 
 const queued = createJob({
   id: 'job-1',
@@ -31,9 +32,69 @@ describe('JobStatus', () => {
     expect(html).not.toContain('aria-valuenow');
     expect(html).toContain('animate-pulse');
   });
+
+  it('offers what helps: access where that is missing, else another try', () => {
+    const buttons = (missingAccess?: string) => {
+      const failed = { type: 'fail' as const, error: 'It broke.', retryable: false };
+      const job = transition(queued, { ...failed, ...(missingAccess ? { missingAccess } : {}) }, 9);
+      const html = renderToStaticMarkup(<JobStatus job={job} />);
+      expect(html).toContain('It broke.');
+      return [...html.matchAll(/<button.*?>(?:<svg.*?<\/svg>)?(.*?)<\/button>/g)].map(
+        ([, label]) => label,
+      );
+    };
+    expect(buttons()).toEqual(['Retry']);
+    expect(buttons('https://pieces.test')).toEqual(['Allow access']);
+  });
 });
 
 const MB = 1024 * 1024;
+
+describe('thumbnailOf', () => {
+  const picture = (overrides: Partial<MediaRecord> = {}) =>
+    ({
+      category: 'image',
+      url: 'https://cdn.example.com/photo.jpg',
+      thumbnailUrl: null,
+      size: null,
+      variants: [],
+      ...overrides,
+    }) as unknown as MediaRecord;
+  const sizes = (...labels: string[]) =>
+    labels.map((label) => ({
+      label,
+      width: label.endsWith('w') ? Number.parseInt(label, 10) : null,
+      url: `https://cdn.example.com/photo-${label}.jpg`,
+    })) as MediaRecord['variants'];
+
+  it('shows a picture in the smallest of its sizes that will do', () => {
+    expect(thumbnailOf(picture({ variants: sizes('3840w', '1920w', '320w', '64w') }))).toBe(
+      'https://cdn.example.com/photo-320w.jpg',
+    );
+    expect(thumbnailOf(picture({ variants: sizes('3x', '1.5x', '1x') }))).toBe(
+      'https://cdn.example.com/photo-1x.jpg',
+    );
+    // None is large enough, or only their formats are known.
+    for (const variants of [sizes('64w', '32w'), sizes('AVIF', 'WEBP'), []]) {
+      expect(thumbnailOf(picture({ variants }))).toBe('https://cdn.example.com/photo.jpg');
+    }
+  });
+
+  it('does not load a very large file for it', () => {
+    expect(thumbnailOf(picture({ size: 9 * MB }))).toBe('https://cdn.example.com/photo.jpg');
+    expect(thumbnailOf(picture({ size: 95 * MB }))).toBeNull();
+    expect(thumbnailOf(picture({ size: 95 * MB, variants: sizes('3840w', '320w') }))).toBe(
+      'https://cdn.example.com/photo-320w.jpg',
+    );
+  });
+
+  it('shows the cover of a video, and nothing for one without', () => {
+    const cover = 'https://cdn.example.com/cover.jpg';
+    expect(thumbnailOf(picture({ category: 'video', thumbnailUrl: cover }))).toBe(cover);
+    expect(thumbnailOf(picture({ category: 'video' }))).toBeNull();
+    expect(thumbnailOf(picture({ url: 'blob:https://example.com/1' }))).toBeNull();
+  });
+});
 
 describe('progress of a stream', () => {
   const downloading = transition(
@@ -55,6 +116,9 @@ describe('progress of a stream', () => {
       videoUri: 'v',
       audioUri: 'a',
       subtitleUri: null,
+      videoId: 'v',
+      audioId: 'a',
+      subtitleId: null,
       segmentsDone: 0,
       segmentsTotal: 2,
       phase: 'fetching' as const,
@@ -94,5 +158,39 @@ describe('progress of a stream', () => {
     );
     expect(jobPercent(job)).toBeNull();
     expect(renderToStaticMarkup(<JobStatus job={job} />)).toContain('Saving file');
+  });
+});
+
+describe('describeStart', () => {
+  const failed = (...messages: string[]) =>
+    messages.map((message, index) => ({ mediaId: `item-${index}`, message }));
+
+  it('counts what was added', () => {
+    expect(describeStart({ jobs: [queued], alreadyQueued: [], errors: [] })).toBe(
+      'Added 1 download to the queue.',
+    );
+  });
+
+  it('tells what was in the queue before', () => {
+    expect(describeStart({ jobs: [queued], alreadyQueued: ['a'], errors: [] })).toBe(
+      'Added 1 download to the queue. 1 is in the queue already.',
+    );
+    expect(describeStart({ jobs: [], alreadyQueued: ['a', 'b'], errors: [] })).toBe(
+      '2 are in the queue already.',
+    );
+  });
+
+  it('says why the rest could not be downloaded', () => {
+    expect(
+      describeStart({
+        jobs: [queued, queued],
+        alreadyQueued: [],
+        errors: failed('No access.', 'No access.'),
+      }),
+    ).toBe('Added 2 downloads to the queue. 2 could not be downloaded. No access.');
+    const nothing = { jobs: [], alreadyQueued: [], errors: failed('No access.', 'It is live.') };
+    expect(describeStart(nothing, 1)).toBe(
+      'Added 0 downloads to the queue. 3 could not be downloaded. The first problem: No access.',
+    );
   });
 });

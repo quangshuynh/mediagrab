@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { fakeBrowser } from 'wxt/testing/fake-browser';
+import { item } from '../content/scan';
+import type { MediaRecord } from '../core/media/types';
 import type { DetectorMessage } from '../core/messages';
 import { DEFAULT_SETTINGS, type Settings } from '../core/settings/settings';
 import { DetectionService, type NetworkDetails } from './detection';
@@ -16,11 +18,14 @@ beforeEach(async () => {
   tabId = tab.id ?? 0;
 });
 
-function newStore() {
+function newStore(clock = { now: 1000 }) {
   return new TabStore(new MemoryPersistence(), {
     maxRecordsPerTab: 50,
+    maxEarlierPerTab: 100,
+    keepEarlier: () => true,
     maxTabs: 5,
-    now: () => 1000,
+    maxStoredBytes: 1_000_000,
+    now: () => clock.now,
     flushDelayMs: 0,
   });
 }
@@ -44,7 +49,8 @@ function setup() {
 
 /** Detection whose settings and site access can change while pages are open. */
 function setupChanging(sites: string[], detectionSettings: Partial<Settings['detection']> = {}) {
-  const store = newStore();
+  const clock = { now: 1000 };
+  const store = newStore(clock);
   const state = {
     sites,
     settings: {
@@ -64,7 +70,7 @@ function setupChanging(sites: string[], detectionSettings: Partial<Settings['det
       detection: { ...state.settings.detection, ...detectionChanges },
     };
   };
-  return { store, detection, state, change };
+  return { store, detection, state, change, clock };
 }
 
 /** The top document of the tab, as the browser describes it to the background. */
@@ -85,6 +91,7 @@ const topHello = (overrides: Partial<Hello> = {}): Hello => ({
   isTop: true,
   topOrigin: null,
   navigation: false,
+  routeStartedAt: null,
   manual: false,
   meta: null,
   ...overrides,
@@ -108,27 +115,8 @@ const reportOf = (hello: Hello, url: string): Report => ({
   topOrigin: hello.topOrigin,
   frameOrigins: [],
   stats: null,
-  items: [
-    {
-      url,
-      source: 'video',
-      mime: null,
-      width: null,
-      height: null,
-      duration: null,
-      live: false,
-      title: null,
-      thumbnailUrl: null,
-      track: null,
-      variants: [],
-      ad: false,
-      thumbnailOf: null,
-      element: null,
-      player: null,
-      initiator: null,
-      partial: false,
-    },
-  ],
+  items: [item(url, 'video')],
+  gone: [],
 });
 
 const response = (overrides: Partial<NetworkDetails>): NetworkDetails => ({
@@ -219,6 +207,7 @@ describe('DetectionService.handleHello', () => {
     isTop: false,
     topOrigin: null,
     navigation: false,
+    routeStartedAt: null,
     manual: true,
     meta: { siteName: null, author: null, publisher: null, license: null, licenseUrl: null },
     ...overrides,
@@ -297,32 +286,44 @@ describe('DetectionService.handleReport', () => {
         frameOrigins: [],
         stats: null,
         items: [
-          {
-            url: 'blob:https://www.youtube.com/0b9c1f2e-1111-4222-8333-944455556666',
-            source: 'video',
-            mime: null,
+          item('blob:https://www.youtube.com/0b9c1f2e-1111-4222-8333-944455556666', 'video', {
             width: 640,
             height: 360,
             duration: 19,
-            live: false,
-            title: null,
-            thumbnailUrl: null,
-            track: null,
-            variants: [],
-            ad: false,
-            thumbnailOf: null,
             element: 'v1',
             player: { started: true, encrypted: false, mediaSource: true, audio: false },
-            initiator: null,
-            partial: false,
-          },
+          }),
         ],
+        gone: [],
       },
       topSender({ documentId: 'doc' }),
     );
     expect(store.records(tabId)).toMatchObject([
       { title: 'Me at the zoo', provider: 'youtube', unsupported: { code: 'official-download' } },
     ]);
+  });
+
+  it("lists the video of a platform's page while its player shows an advertisement", () => {
+    const { store, detection } = setupChanging(['youtube.com']);
+    const pageUrl = 'https://www.youtube.com/watch?v=jNQXAC9IVRw';
+    const pageTitle = 'Me at the zoo - YouTube';
+    const hello = topHello({ pageUrl, frameUrl: pageUrl, pageTitle });
+    const plays = (play: number, duration: number, ad: boolean) => {
+      const message = reportOf(hello, `blob:https://www.youtube.com/${play}`);
+      const player = { started: true, encrypted: false, mediaSource: true, audio: false };
+      const shown = { element: 'v1', play, duration, width: 640, height: 360, ad, player };
+      return { ...message, items: message.items.map((one) => ({ ...one, ...shown })) } as Report;
+    };
+    const listed = () =>
+      store.records(tabId).map(({ title, duration, likelyAd }) => ({ title, duration, likelyAd }));
+    detection.handleHello(hello, topSender());
+    detection.handleReport(plays(1, 15, true), topSender());
+    expect(listed()).toEqual([{ title: 'Me at the zoo', duration: null, likelyAd: false }]);
+    detection.handleReport(plays(2, 19, false), topSender());
+    expect(listed()).toEqual([{ title: 'Me at the zoo', duration: 19, likelyAd: false }]);
+    // Advertisements also come in the middle of a video.
+    detection.handleReport(plays(3, 6, true), topSender());
+    expect(listed()).toEqual([{ title: 'Me at the zoo', duration: null, likelyAd: false }]);
   });
 
   it('renames what it found when a page sets its title after its address', () => {
@@ -581,5 +582,387 @@ describe('page boundaries', () => {
     );
     detection.handleHello(topHello({ manual: true }), topSender({ documentId: 'doc-top-2' }));
     expect(store.records(tabId).map((record) => record.url)).toEqual(['https://cdn.test/b.mp4']);
+  });
+});
+
+describe('platforms that offer downloads only through their own tools', () => {
+  const embed = 'https://clips.twitch.tv/embed?clip=SomeClip&parent=school.test';
+  const file = 'https://d2x.cloudfront.test/clip.mp4?token=fixture-token-1';
+  /** A lesson that embeds the platform's player, in whose frame a detector runs. */
+  const open = () => {
+    const { store, detection } = setup();
+    const page = 'https://site.test/next';
+    const lesson = topHello({ pageUrl: page, frameUrl: page });
+    const frame = frameHello({ pageUrl: embed, frameUrl: embed, topOrigin: 'https://site.test' });
+    const player = { started: null, encrypted: false, mediaSource: false, audio: false };
+    const report = (hello: Hello, items: Report['items']): Report => ({
+      ...reportOf(hello, file),
+      items,
+    });
+    detection.handleHello(lesson, topSender({ documentId: 'doc-new' }));
+    detection.handleReport(
+      report(lesson, [item(embed, 'iframe', { title: 'Recap', player })]),
+      topSender({ documentId: 'doc-new' }),
+    );
+    detection.handleHello(frame, frameSender({ url: embed }));
+    detection.handleReport(
+      report(frame, [
+        item(file, 'video', { element: 'm1', play: 1, width: 1280, height: 720, duration: 30 }),
+        item(file, 'resource'),
+      ]),
+      frameSender({ url: embed }),
+    );
+    return { store, detection };
+  };
+
+  it('are listed with their player alone, which leads to them', async () => {
+    const { store, detection } = open();
+    for (const initiator of ['https://clips.twitch.tv', 'null', undefined]) {
+      await detection.handleNetwork(
+        response({ url: file, frameId: 3, documentId: 'doc-frame', initiator }),
+      );
+    }
+    expect(store.records(tabId)).toEqual([
+      expect.objectContaining({
+        title: 'Recap',
+        capability: 'none',
+        provider: 'twitch',
+        width: 1280,
+        duration: 30,
+        unsupported: expect.objectContaining({ code: 'official-download' }) as unknown,
+        player: expect.objectContaining({
+          kind: 'embed',
+          watchUrl: 'https://clips.twitch.tv/SomeClip',
+        }) as unknown,
+      }),
+    ]);
+    expect(JSON.stringify(store.records(tabId))).not.toContain('cloudfront');
+  });
+
+  it('are known by the origin of a request alone when no detector runs in the frame', async () => {
+    const { store, detection } = setup();
+    const from = { frameId: 5, documentId: 'doc-other' };
+    await detection.handleNetwork(response({ ...from, initiator: 'https://www.tiktok.com' }));
+    expect(store.records(tabId)).toEqual([]);
+    await detection.handleNetwork(response({ ...from, initiator: 'https://site.test' }));
+    expect(store.records(tabId)).toHaveLength(1);
+  });
+
+  it('say nothing about a file that a link on their pages opens in a tab', async () => {
+    const { store, detection } = setup();
+    await detection.handleNetwork(
+      response({ type: 'main_frame', initiator: 'https://www.facebook.com' }),
+    );
+    expect(store.records(tabId)).toHaveLength(1);
+  });
+});
+
+describe('DetectionService pages that are left', () => {
+  const lesson = topHello();
+  const urls = (records: MediaRecord[]) => records.map((record) => record.url);
+
+  it('no longer calls their media media of this page', () => {
+    const { store, detection } = setup();
+    detection.handleHello(lesson, topSender());
+    detection.handleReport(reportOf(lesson, 'https://cdn.test/a.mp4'), topSender());
+    // A frame that goes away says nothing about the page around it.
+    detection.handleLeft(frameSender());
+    expect(urls(store.records(tabId))).toEqual(['https://cdn.test/a.mp4']);
+    // The browser keeps the page for a while in case the user returns.
+    detection.handleLeft(topSender({ frameId: 4, documentLifecycle: 'cached' }));
+    expect(store.records(tabId)).toEqual([]);
+    expect(urls(store.earlier(tabId))).toEqual(['https://cdn.test/a.mp4']);
+    // What the old page still had to say comes too late.
+    const late = detection.handleReport(reportOf(lesson, 'https://cdn.test/b.mp4'), topSender());
+    expect(late).toEqual({ active: false });
+  });
+
+  it('starts the next page with the first thing that any of its documents loads', async () => {
+    const { store, detection } = setup();
+    detection.handleHello(lesson, topSender());
+    detection.handleReport(reportOf(lesson, 'https://cdn.test/a.mp4'), topSender());
+    detection.handleLeft(topSender());
+    await detection.handleNetwork(
+      response({ frameId: 7, documentId: 'doc-player', url: 'https://cdn.test/b.mp4' }),
+    );
+    expect(urls(store.records(tabId))).toEqual(['https://cdn.test/b.mp4']);
+    expect(urls(store.earlier(tabId))).toEqual(['https://cdn.test/a.mp4']);
+  });
+
+  it('forgets media of earlier pages whose site is excluded now', () => {
+    const { store, detection, change } = setupChanging(['school.test', 'site.test']);
+    detection.handleHello(lesson, topSender());
+    detection.handleReport(reportOf(lesson, 'https://cdn.test/a.mp4'), topSender());
+    const next = topHello({
+      pageUrl: 'https://site.test/next',
+      frameUrl: 'https://site.test/next',
+    });
+    detection.handleHello(next, topSender({ documentId: 'doc-next' }));
+    detection.handleReport(
+      reportOf(next, 'https://cdn.test/b.mp4'),
+      topSender({ documentId: 'doc-next' }),
+    );
+    expect(urls(store.earlier(tabId))).toEqual(['https://cdn.test/a.mp4']);
+    change({ blocklist: ['school.test'] });
+    detection.applyRules();
+    expect(store.earlier(tabId)).toEqual([]);
+    expect(urls(store.records(tabId))).toEqual(['https://cdn.test/b.mp4']);
+  });
+});
+
+describe('DetectionService pages of which only the player may be read', () => {
+  const player = (lesson: number, tab: Record<string, unknown> = {}) => {
+    const url = `https://player.video.test/embed/${lesson}`;
+    const hello = frameHello({ pageUrl: url, frameUrl: url });
+    const sender = frameSender({
+      documentId: `doc-player-${lesson}`,
+      tab: { id: tabId, incognito: false, ...tab },
+    });
+    return { hello, sender, file: `https://cdn.test/lesson-${lesson}.mp4` };
+  };
+  const setupPlayers = () => {
+    const { store, detection } = setupChanging(['video.test']);
+    const open = (lesson: number, tab: Record<string, unknown> = {}) => {
+      const { hello, sender } = player(lesson, tab);
+      expect(detection.handleHello(hello, sender)).toEqual({ active: true });
+    };
+    const play = (lesson: number) => {
+      const { hello, sender, file } = player(lesson);
+      expect(detection.handleReport(reportOf(hello, file), sender)).toEqual({ active: true });
+    };
+    const scan = (lesson: number, players: number[]) =>
+      detection.beginScan(
+        { id: tabId, incognito: false, url: `https://school.test/lesson-${lesson}` } as never,
+        {
+          top: `doc-lesson-${lesson}`,
+          all: [`doc-lesson-${lesson}`, ...players.map((one) => `doc-player-${one}`)],
+        },
+      );
+    const media = () => ({
+      page: store.records(tabId).map(({ filename, pageUrl }) => [filename, pageUrl]),
+      earlier: store.earlier(tabId).map(({ filename, pageUrl }) => [filename, pageUrl]),
+    });
+    return { store, detection, open, play, scan, media };
+  };
+  const SITE = 'https://school.test/';
+
+  it('tells apart lessons that are loaded one after the other', () => {
+    const { detection, open, play, scan, media } = setupPlayers();
+    open(1);
+    play(1);
+    // The next page's player may speak before the browser has put the last one away.
+    open(2);
+    detection.handleLeft(player(1).sender);
+    play(2);
+    expect(media()).toEqual({
+      page: [['lesson-2.mp4', SITE]],
+      earlier: [['lesson-1.mp4', SITE]],
+    });
+    detection.handleLeft(player(2).sender);
+    expect(media().page).toEqual([]);
+    open(3);
+    play(3);
+    expect(media()).toEqual({
+      page: [['lesson-3.mp4', SITE]],
+      earlier: [
+        ['lesson-1.mp4', SITE],
+        ['lesson-2.mp4', SITE],
+      ],
+    });
+    // The user opens MediaGrab, which may read the address now.
+    scan(3, [3]);
+    expect(media()).toEqual({
+      page: [['lesson-3.mp4', `${SITE}lesson-3`]],
+      earlier: [
+        ['lesson-1.mp4', SITE],
+        ['lesson-2.mp4', SITE],
+      ],
+    });
+  });
+
+  it('goes by the frames that are there when the user scans the page', () => {
+    const { store, open, play, scan, media } = setupPlayers();
+    // The first player was stopped before it could tell that it leaves.
+    for (const lesson of [1, 2]) {
+      open(lesson);
+      play(lesson);
+    }
+    scan(2, [2]);
+    expect(media()).toEqual({
+      page: [['lesson-2.mp4', `${SITE}lesson-2`]],
+      earlier: [['lesson-1.mp4', SITE]],
+    });
+    expect(Object.keys(store.detectors(tabId))).toEqual(['doc-player-2']);
+  });
+
+  it('goes by the address of the tab where that may be read', () => {
+    const { open, play, media } = setupPlayers();
+    for (const lesson of [1, 2]) {
+      open(lesson, { url: `${SITE}lesson-${lesson}` });
+      play(lesson);
+    }
+    expect(media()).toEqual({
+      page: [['lesson-2.mp4', `${SITE}lesson-2`]],
+      earlier: [['lesson-1.mp4', `${SITE}lesson-1`]],
+    });
+  });
+
+  it('keeps the players of one page together', () => {
+    const { detection, open, play, scan, media } = setupPlayers();
+    for (const lesson of [1, 2, 3]) open(lesson);
+    for (const lesson of [1, 2, 3]) play(lesson);
+    // The page takes one of them away.
+    detection.handleLeft(player(2).sender);
+    expect(media().page.map(([name]) => name)).toEqual(['lesson-1.mp4', 'lesson-3.mp4']);
+    scan(9, [1, 3]);
+    expect(media()).toEqual({
+      page: [
+        ['lesson-1.mp4', `${SITE}lesson-9`],
+        ['lesson-3.mp4', `${SITE}lesson-9`],
+      ],
+      earlier: [['lesson-2.mp4', SITE]],
+    });
+  });
+});
+
+describe('DetectionService pages whose route changes', () => {
+  const address = 'https://player.video.test/embed/1';
+  const clip = 'https://cdn.test/lesson-1.mp4';
+  const embed = item(address, 'iframe', {
+    inherited: true,
+    player: { started: null, encrypted: false, mediaSource: false, audio: false },
+  });
+
+  it('forgets the media of a frame that leaves the page after the route has changed', () => {
+    const { store, detection } = setupChanging(['school.test', 'video.test']);
+    const top = topSender({ documentId: 'doc-top' });
+    detection.handleHello(topHello(), top);
+    detection.handleHello(frameHello(), frameSender());
+    detection.handleReport(reportOf(frameHello(), clip), frameSender());
+    const next = topHello({ pageUrl: 'https://school.test/lesson-2', navigation: true });
+    detection.handleHello(next, top);
+    expect(store.records(tabId)).toEqual([]);
+
+    // The frame is still there for a moment, and reports once more.
+    detection.handleReport(reportOf(frameHello(), clip), frameSender());
+    expect(store.records(tabId)).toMatchObject([{ url: clip, inherited: true }]);
+    const gone = { ...reportOf(next, 'https://cdn.test/lesson-2.mp4'), gone: [embed] };
+    detection.handleReport(gone, top);
+    expect(store.records(tabId).map((record) => record.url)).toEqual([
+      'https://cdn.test/lesson-2.mp4',
+    ]);
+  });
+
+  it('tells a frame that has stayed, and then goes by what it says of that', () => {
+    const { store, detection } = setupChanging(['school.test', 'video.test']);
+    const top = topSender({ documentId: 'doc-top' });
+    detection.handleHello(topHello(), top);
+    expect(detection.handleHello(frameHello(), frameSender())).toEqual({ active: true });
+    detection.handleReport(reportOf(frameHello(), clip), frameSender());
+    const next = topHello({ pageUrl: 'https://school.test/lesson-2', navigation: true });
+    expect(detection.handleHello(next, top)).toEqual({ active: true });
+
+    // The popup makes all detectors introduce themselves again.
+    const again = { active: true, routeStartedAt: 1000 };
+    expect(detection.handleHello(frameHello({ manual: true }), frameSender())).toEqual(again);
+    const loaded = (url: string, inherited: boolean) => ({
+      ...reportOf(frameHello(), url),
+      items: [item(url, 'video', { inherited })],
+    });
+    detection.handleReport(loaded(clip, true), frameSender());
+    // It began a moment before the address changed, and no page has shown it.
+    const second = 'https://cdn.test/lesson-2.mp4';
+    detection.handleReport(loaded(second, true), frameSender());
+    const third = 'https://cdn.test/lesson-3.mp4';
+    detection.handleReport(loaded(third, false), frameSender());
+    expect(store.records(tabId).map(({ url, inherited }) => [url, inherited])).toEqual([
+      [clip, true],
+      [second, false],
+      [third, false],
+    ]);
+    // It goes on to something else: the first one was only left over from the page before.
+    const gone = [item(clip, 'resource'), item(second, 'resource')];
+    detection.handleReport({ ...reportOf(frameHello(), third), gone }, frameSender());
+    expect(store.records(tabId).map(({ url }) => url)).toEqual([second, third]);
+    // A frame that comes now has nothing to do with the page before.
+    const other = frameSender({ documentId: 'doc-other' });
+    expect(detection.handleHello(frameHello(), other)).toEqual({ active: true });
+  });
+
+  it('tells it when the user went on, which the page around it knows', () => {
+    const { detection, clock } = setupChanging(['school.test', 'video.test']);
+    const top = topSender({ documentId: 'doc-top' });
+    detection.handleHello(topHello(), top);
+    detection.handleHello(frameHello(), frameSender());
+    clock.now += 60_000;
+    const routeStartedAt = clock.now - 400;
+    const pageUrl = 'https://school.test/lesson-2';
+    detection.handleHello(topHello({ pageUrl, navigation: true, routeStartedAt }), top);
+    const again = detection.handleHello(frameHello({ manual: true }), frameSender());
+    expect(again).toEqual({ active: true, routeStartedAt });
+  });
+
+  it('forgets a player that has left since it began to play', () => {
+    const { store, detection } = setupChanging(['school.test']);
+    const top = topSender({ documentId: 'doc-top' });
+    detection.handleHello(topHello(), top);
+    // At first it has no address of its own.
+    const [empty, playing] = ['https://school.test/lesson-1', 'blob:https://school.test/1'].map(
+      (url) =>
+        item(url, 'video', {
+          element: 'm1',
+          player: { started: null, encrypted: false, mediaSource: true, audio: false },
+        }),
+    );
+    if (!empty || !playing) throw new Error('No players');
+    const report = reportOf(topHello(), clip);
+    detection.handleReport({ ...report, items: [empty, playing] }, top);
+    expect(store.records(tabId)).toHaveLength(1);
+    detection.handleReport({ ...report, items: [empty, playing], gone: [playing] }, top);
+    expect(store.records(tabId)).toEqual([]);
+  });
+
+  it('does not take a new address of the same file for the end of it', () => {
+    const { store, detection } = setupChanging(['school.test', 'video.test']);
+    const top = topSender({ documentId: 'doc-top' });
+    const signed = (time: number) => `https://cdn.test/episode.mp4?expires=${time}`;
+    detection.handleHello(topHello(), top);
+    detection.handleHello(frameHello(), frameSender());
+    detection.handleReport(reportOf(frameHello(), signed(1)), frameSender());
+    // The player goes on while the user looks at the next page, and renews its address.
+    const next = topHello({ pageUrl: 'https://school.test/lesson-2', navigation: true });
+    detection.handleHello(next, top);
+    const report = reportOf(frameHello(), signed(2));
+    const gone = [item(signed(1), 'video')];
+    detection.handleReport({ ...report, gone }, frameSender());
+    expect(store.records(tabId).map(({ url }) => url)).toEqual([signed(2)]);
+    // Then it is closed.
+    detection.handleReport({ ...report, items: [], gone: report.items }, frameSender());
+    expect(store.records(tabId)).toEqual([]);
+  });
+
+  it('keeps what each lesson played when one frame has served them all and then leaves', () => {
+    const { store, detection } = setupChanging(['school.test', 'video.test']);
+    const top = topSender({ documentId: 'doc-top' });
+    const file = (lesson: number) => `https://cdn.test/lesson-${lesson}.mp4`;
+    const visit = (path: string) => {
+      const url = `https://school.test/${path}`;
+      const hello = topHello({ pageUrl: url, frameUrl: url, navigation: path !== 'lesson-1' });
+      detection.handleHello(hello, top);
+      return hello;
+    };
+    visit('lesson-1');
+    detection.handleHello(frameHello(), frameSender());
+    detection.handleReport(reportOf(frameHello(), file(1)), frameSender());
+    for (const lesson of [2, 3]) {
+      visit(`lesson-${lesson}`);
+      detection.handleReport(reportOf(frameHello(), file(lesson)), frameSender());
+    }
+    const courses = { ...reportOf(visit('courses'), ''), items: [], gone: [embed] };
+    detection.handleReport(courses, top);
+    expect(store.records(tabId)).toEqual([]);
+    expect(store.earlier(tabId).map(({ url, pageUrl }) => [url, pageUrl])).toEqual(
+      [1, 2, 3].map((lesson) => [file(lesson), `https://school.test/lesson-${lesson}`]),
+    );
   });
 });

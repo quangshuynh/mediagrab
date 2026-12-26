@@ -286,6 +286,13 @@ export function lookupExtension(extension: string): ExtensionInfo | null {
   return EXTENSIONS.get(extension.toLowerCase()) ?? null;
 }
 
+/** Extensions that say by themselves that an address leads to a file or stream MediaGrab can save. */
+export function savableExtensions(): string[] {
+  return [...EXTENSIONS].flatMap(([extension, { category, supported }]) =>
+    supported && category !== 'segment' ? [extension] : [],
+  );
+}
+
 export function lookupMime(mime: string): MimeInfo | null {
   const known = MIMES.get(mime);
   if (known) return known;

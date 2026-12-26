@@ -1,3 +1,4 @@
+import { isExpired } from '../core/media/expiry';
 import { FragmentedSource } from '../core/mp4/fragmented';
 import type { Mp4TrackKind } from '../core/mp4/muxer';
 import { inspectMp4, remuxToMp4 } from '../core/mp4/remux';
@@ -9,7 +10,7 @@ import {
   type OffscreenRequest,
 } from '../core/offscreen-protocol';
 import { parseDashManifest, planDashRepresentation } from '../core/streaming/dash';
-import { parseHlsPlaylist, planHlsMedia, StreamError } from '../core/streaming/hls';
+import { analyzeHls, parseHlsPlaylist, planHlsMedia, StreamError } from '../core/streaming/hls';
 import { outputMime, remuxable, type SegmentPlan } from '../core/streaming/plan';
 import { expectedBytes, type TrackProgress } from '../core/streaming/progress';
 import { mergeWebVttSegments } from '../core/streaming/webvtt';
@@ -153,6 +154,7 @@ export class StreamAssembler {
         jobId,
         error: failure.message,
         code: failure.code,
+        request: failure.request,
       };
     }
     job.running = false;
@@ -177,25 +179,54 @@ export class StreamAssembler {
         });
       }
     } else {
-      const load = async (uri: string, role: 'video' | 'audio' | 'subtitle') => {
-        const playlist = await fetchManifest(uri, signal);
-        return planHlsMedia(parseHlsPlaylist(playlist.text, playlist.url), role, request.bitrate);
-      };
-      if (request.videoUri) {
-        tracks.push({
-          role: request.audioUri ? 'video' : 'muxed',
-          plan: await load(request.videoUri, 'video'),
-        });
-      }
-      if (request.audioUri)
-        tracks.push({ role: 'audio', plan: await load(request.audioUri, 'audio') });
-      if (request.subtitleUri) {
-        tracks.push({ role: 'subtitle', plan: await load(request.subtitleUri, 'subtitle') });
-      }
+      tracks.push(...(await this.planHls(request, signal)));
     }
     if (tracks.length === 0) throw new StreamError('No track was selected.', 'empty');
     if (tracks.length === 1 && tracks[0]?.role === 'video') tracks[0].role = 'muxed';
     return tracks;
+  }
+
+  /**
+   * Reads the playlists of the chosen tracks. A service may have signed their
+   * addresses for a short while only: when they no longer work, the stream is
+   * asked for them once more, as players do.
+   */
+  private async planHls(request: StartRequest, signal: AbortSignal): Promise<PlannedTrack[]> {
+    const chosen = [
+      { role: 'video' as const, uri: request.videoUri, id: request.videoId },
+      { role: 'audio' as const, uri: request.audioUri, id: request.audioId },
+      { role: 'subtitle' as const, uri: request.subtitleUri, id: request.subtitleId },
+    ].flatMap(({ uri, ...track }) => (uri == null ? [] : [{ ...track, uri }]));
+    const read = async (tracks: typeof chosen) => {
+      const planned: PlannedTrack[] = [];
+      for (const { role, uri } of tracks) {
+        const { text, url } = await fetchManifest(uri, signal);
+        const plan = planHlsMedia(parseHlsPlaylist(text, url), role, request.bitrate);
+        planned.push({ role: role === 'video' && !request.audioUri ? 'muxed' : role, plan });
+      }
+      return planned;
+    };
+
+    const renewable = chosen.some(({ uri }) => uri !== request.manifestUrl);
+    if (!renewable || !chosen.some(({ uri }) => isExpired(uri, Date.now()))) {
+      try {
+        return await read(chosen);
+      } catch (error) {
+        if (!renewable || !isTurnedAway(error)) throw error;
+      }
+    }
+    const { text, url } = await fetchManifest(request.manifestUrl, signal);
+    const { video, audio, subtitles } = analyzeHls(parseHlsPlaylist(text, url));
+    const offered = [...video, ...audio, ...subtitles];
+    return read(
+      chosen.map((track) => {
+        const { uri } = offered.find(({ id }) => id === track.id) ?? {};
+        if (uri) return { ...track, uri };
+        throw new StreamError(
+          'The stream no longer offers the chosen quality. Check it again and choose another.',
+        );
+      }),
+    );
   }
 
   private async run(request: StartRequest, job: JobState) {
@@ -405,6 +436,12 @@ export class StreamAssembler {
     await folder.removeEntry(name).catch(() => undefined);
     job.files = job.files.filter((entry) => entry !== name);
   }
+}
+
+/** The server is there, but no longer accepts this address. */
+function isTurnedAway(error: unknown): boolean {
+  const status = error instanceof StreamError ? error.request?.status : null;
+  return status != null && [401, 403, 404, 410].includes(status);
 }
 
 /** Whether there is room for one more copy of the joined tracks. */

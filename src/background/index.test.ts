@@ -48,17 +48,44 @@ function fakeApis() {
     registerContentScripts: () => Promise.resolve(),
     unregisterContentScripts: () => Promise.resolve(),
   };
-  const downloads = { onChanged: fakeEvent(), show: vi.fn(), search: () => Promise.resolve([]) };
+  const downloads = {
+    onChanged: fakeEvent(),
+    show: vi.fn(),
+    search: () => Promise.resolve([]),
+    download: () => new Promise<number>(() => undefined),
+  };
   const action = {
     setBadgeText: () => Promise.resolve(),
     setBadgeBackgroundColor: () => Promise.resolve(),
     setTitle: () => Promise.resolve(),
+    openPopup: () => Promise.resolve(),
   };
   const webRequest = { onHeadersReceived: fakeEvent() };
-  Object.assign(ext, { permissions, scripting, downloads, action, webRequest });
+  const contextMenus = {
+    onClicked: fakeEvent(),
+    items: [] as string[],
+    removeAll: (done: () => void) => {
+      contextMenus.items = [];
+      done();
+    },
+    create: ({ id }: { id: string }, done: () => void) => {
+      contextMenus.items.push(id);
+      done();
+    },
+  };
+  const commands = { onCommand: fakeEvent() };
+  Object.assign(ext, {
+    permissions,
+    scripting,
+    downloads,
+    action,
+    webRequest,
+    contextMenus,
+    commands,
+  });
   Object.assign(ext.runtime, { onConnect: fakeEvent(), getContexts: () => Promise.resolve([]) });
   Object.assign(ext.tabs, { onReplaced: fakeEvent() });
-  return { permissions, downloads };
+  return { permissions, downloads, contextMenus, commands };
 }
 
 const settle = () => vi.advanceTimersByTimeAsync(300);
@@ -76,13 +103,19 @@ async function ask<T>(message: unknown): Promise<T> {
 const media = async () =>
   (await ask<{ records: LibraryEntry[] }>({ type: 'library/list' })).records;
 
-/** Leaves a video in the session storage, as an earlier run of the worker does. */
-async function rememberVideo(lastSeenAt: number): Promise<void> {
+/**
+ * Leaves a video in the session storage, as an earlier run of the worker does.
+ * Its tab may show another page since then.
+ */
+async function rememberVideo(lastSeenAt: number, nextPage?: string): Promise<number> {
   const { id: tabId = 0 } = await fakeBrowser.tabs.create({ url: 'https://example.com/watch' });
   const stored = new MemoryPersistence();
   const store = new TabStore(stored, {
     maxRecordsPerTab: 5,
+    maxEarlierPerTab: 100,
+    keepEarlier: () => true,
     maxTabs: 5,
+    maxStoredBytes: 1_000_000,
     now: () => lastSeenAt,
     flushDelayMs: 0,
   });
@@ -95,8 +128,13 @@ async function rememberVideo(lastSeenAt: number): Promise<void> {
   const video = classifyCandidate(emptyCandidate('https://example.com/clip.mp4', 'dom'));
   if (video.kind !== 'media') throw new Error('expected media');
   store.ingest(tabId, [video], 0);
+  if (nextPage) {
+    const page = { documentId: 'next', pageUrl: nextPage, pageTitle: 'Next', incognito: false };
+    store.startPage(tabId, page);
+  }
   await store.flush();
   await fakeBrowser.storage.session.set(await stored.getAll());
+  return tabId;
 }
 
 describe('background', () => {
@@ -129,6 +167,76 @@ describe('background', () => {
     expect(notifications.clear).toHaveBeenCalledWith('mediagrab:7');
   });
 
+  it('makes the items of the menu once in a session', async () => {
+    const { contextMenus } = fakeApis();
+    setupBackground();
+    await settle();
+    expect(contextMenus.items).toHaveLength(2);
+    // The worker sleeps and starts again. The browser has kept them.
+    contextMenus.items = [];
+    setupBackground();
+    await settle();
+    expect(contextMenus.items).toEqual([]);
+    // The browser starts again, or MediaGrab has been updated.
+    await fakeBrowser.storage.session.clear();
+    setupBackground();
+    await settle();
+    expect(contextMenus.items).toHaveLength(2);
+  });
+
+  it('takes the items of the menu away while the user does not want them', async () => {
+    const { contextMenus } = fakeApis();
+    setupBackground();
+    await settle();
+    const choose = async (contextMenu: boolean) => {
+      const settings = { ...DEFAULT_SETTINGS, quickGrab: { contextMenu } };
+      await fakeBrowser.storage.local.set({ [SETTINGS_STORAGE_KEY]: settings });
+      await settle();
+    };
+    await choose(false);
+    expect(contextMenus.items).toEqual([]);
+    await choose(true);
+    expect(contextMenus.items).toHaveLength(2);
+  });
+
+  it('downloads what was picked in the menu, through the same queue as everything else', async () => {
+    const { contextMenus } = fakeApis();
+    const tabId = await rememberVideo(Date.now());
+    setupBackground();
+    await settle();
+    contextMenus.onClicked.happens(
+      { menuItemId: 'save-media', mediaType: 'video', srcUrl: 'https://example.com/clip.mp4' },
+      { id: tabId },
+    );
+    await settle();
+    expect(await ask({ type: 'downloads/list' })).toMatchObject({
+      jobs: [{ url: 'https://example.com/clip.mp4', media: { title: 'clip' }, fromMenu: true }],
+    });
+    // What the user has read is not said again.
+    contextMenus.onClicked.happens(
+      { menuItemId: 'save-link', linkUrl: 'https://example.com/clip.mp4' },
+      { id: tabId },
+    );
+    await settle();
+    expect(await ask({ type: 'tab/state', tabId })).toMatchObject({
+      note: { tone: 'info', message: 'This is already in the download queue.' },
+    });
+    await ask({ type: 'tab/note-seen', tabId });
+    expect(await ask({ type: 'tab/state', tabId })).toMatchObject({ note: null });
+  });
+
+  it('opens the download manager on its shortcut', async () => {
+    const { commands } = fakeApis();
+    const opened = vi.spyOn(fakeBrowser.tabs, 'create').mockResolvedValue({} as never);
+    setupBackground();
+    await settle();
+    commands.onCommand.happens('something-else');
+    commands.onCommand.happens('open-downloads');
+    await settle();
+    expect(opened).toHaveBeenCalledTimes(1);
+    expect(opened.mock.calls[0]?.[0].url).toMatch(/manager\.html#downloads$/);
+  });
+
   it('forgets media after the chosen time while it keeps running', async () => {
     fakeApis();
     await rememberVideo(Date.now());
@@ -157,6 +265,22 @@ describe('background', () => {
     expect(await media()).toEqual([]);
   });
 
+  it('forgets media of earlier pages as soon as the user does not want them kept', async () => {
+    fakeApis();
+    await rememberVideo(Date.now(), 'https://example.com/next');
+    setupBackground();
+    await settle();
+    expect(await media()).toMatchObject([{ earlier: true, pageUrl: 'https://example.com/watch' }]);
+    await fakeBrowser.storage.local.set({
+      [SETTINGS_STORAGE_KEY]: {
+        ...DEFAULT_SETTINGS,
+        privacy: { ...DEFAULT_SETTINGS.privacy, keepEarlierMedia: false },
+      },
+    });
+    await settle();
+    expect(await media()).toEqual([]);
+  });
+
   it('forgets private downloads when the last private window is closed', async () => {
     fakeApis();
     const job = createJob({
@@ -174,7 +298,8 @@ describe('background', () => {
     vi.spyOn(fakeBrowser.windows, 'getAll').mockImplementation(() =>
       Promise.resolve([...windows] as never),
     );
-    await fakeBrowser.storage.session.set({ 'downloads:jobs': [{ ...job, state: 'completed' }] });
+    const jobs = JSON.stringify([{ ...job, state: 'completed' }]);
+    await fakeBrowser.storage.session.set({ 'downloads:jobs': jobs });
     setupBackground();
     await settle();
     await fakeBrowser.windows.onRemoved.trigger(1);

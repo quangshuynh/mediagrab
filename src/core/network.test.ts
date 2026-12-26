@@ -36,6 +36,11 @@ describe('candidateFromResponse', () => {
     });
   });
 
+  it('says when the response came, if the browser does', () => {
+    expect(candidateFromResponse(response({ timeStamp: 1234.5 }))?.requestedAt).toBe(1234.5);
+    expect(candidateFromResponse(response())?.requestedAt).toBeNull();
+  });
+
   it('takes the total size from Content-Range for partial responses', () => {
     const candidate = candidateFromResponse(
       response({

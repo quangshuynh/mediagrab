@@ -19,14 +19,21 @@ import {
   TriangleAlert,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { ScanResponse, TabStateResponse } from '../core/api';
-import { statusContext, summarizeDiagnostics, type DiagnosticsSummary } from '../core/diagnostics';
-import type { DownloadJob } from '../core/download/types';
+import type { GrabNote, ScanResponse, TabStateResponse } from '../core/api';
 import {
-  countByCategory,
+  howToSeeAll,
+  statusContext,
+  summarizeDiagnostics,
+  type DiagnosticsSummary,
+} from '../core/diagnostics';
+import type { DownloadJob } from '../core/download/types';
+import { groupAssets, membersOf, type Asset } from '../core/media/assets';
+import {
+  countAssets,
+  countHidden,
+  filterAssets,
   filterOptionsFromSettings,
-  filterRecords,
-  sortRecords,
+  sortAssets,
   type CategoryFilter,
   type SortKey,
 } from '../core/media/filter';
@@ -35,13 +42,24 @@ import {
   type PageStatus as PageStatusCode,
   type PlayerStatus,
 } from '../core/media/status';
+import { currentFirst, mediaInScope, type ListedMedia, type MediaScope } from '../core/media/scope';
 import { MEDIA_CATEGORIES, type MediaRecord } from '../core/media/types';
 import type { StreamSelection } from '../core/messages';
 import { siteDomain } from '../core/security/url';
 import type { Settings } from '../core/settings/settings';
 import { formatSpeed } from '../core/util/format';
 import { ext } from '../platform/browser';
+import { openManager } from '../platform/pages';
 import { requestSiteAccess } from '../platform/permissions';
+import {
+  AssetExtras,
+  PageNote,
+  PlayerNote,
+  playerNote,
+  shownRecord,
+  UnassignedPlaylists,
+  useRowLimit,
+} from '../ui/assets';
 import { CATEGORY_META } from '../ui/categories';
 import {
   Button,
@@ -55,7 +73,7 @@ import {
   Spinner,
 } from '../ui/components';
 import { DiagnosticsView } from '../ui/diagnostics';
-import { openManager, request, useBackground, useCopy, useSettings, useTheme } from '../ui/hooks';
+import { request, useBackground, useCopy, useSettings, useTheme } from '../ui/hooks';
 import { Logo } from '../ui/Logo';
 import {
   canPreview,
@@ -71,10 +89,11 @@ import {
   openSourcePage,
   PreviewView,
   startDownloads,
-  StreamControls,
   UnsupportedReason,
 } from '../ui/media';
 import { openExternal, PlayerNotice } from '../ui/players';
+import { StreamAccessNotice, StreamControls, useStreamChecks } from '../ui/streams';
+import { useFittingHeight } from './height';
 
 const SORT_OPTIONS: ReadonlyArray<{ value: SortKey; label: string }> = [
   { value: 'relevance', label: 'Best first' },
@@ -83,6 +102,12 @@ const SORT_OPTIONS: ReadonlyArray<{ value: SortKey; label: string }> = [
   { value: 'duration', label: 'Longest' },
   { value: 'detected', label: 'Newest' },
   { value: 'name', label: 'Name' },
+];
+
+const SCOPE_OPTIONS: ReadonlyArray<{ value: MediaScope; label: string }> = [
+  { value: 'page', label: 'This page' },
+  { value: 'site', label: 'This site' },
+  { value: 'all', label: 'All pages' },
 ];
 
 async function resolveTabId(): Promise<number | null> {
@@ -98,12 +123,16 @@ interface ScanResult {
   result: ScanResponse;
 }
 
+/** Something to know that no entry of the list says. */
+type Notice = Pick<GrabNote, 'tone' | 'message'>;
+
 export function PopupApp() {
   const { settings, loaded } = useSettings();
   useTheme(settings.appearance.theme);
   const [tabId, setTabId] = useState<number | null | undefined>(undefined);
   const [scanRequest, setScanRequest] = useState(0);
   const [scanResult, setScanResult] = useState<ScanResult | null>(null);
+  const [scope, setScope] = useState<MediaScope>('page');
   const [category, setCategory] = useState<CategoryFilter>('all');
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState<SortKey>('relevance');
@@ -111,23 +140,36 @@ export function PopupApp() {
   const [sheet, setSheet] = useState<
     { kind: 'preview' | 'details'; record: MediaRecord } | { kind: 'diagnostics' } | null
   >(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const height = useFittingHeight();
 
   useEffect(() => {
     void resolveTabId().then(setTabId);
   }, []);
 
-  const { tabState, jobs } = useBackground(
-    { tabId: tabId ?? null, downloads: true, library: false },
+  const { tabState, jobs, library } = useBackground(
+    { tabId: tabId ?? null, downloads: true, library: scope !== 'page' },
     tabId != null,
   );
+
+  // What became of something that was saved from the browser's menu is said here, once.
+  const note = tabState?.note ?? null;
+  const [shownNote, setShownNote] = useState<number | null>(null);
+  if (note && note.at !== shownNote) {
+    setShownNote(note.at);
+    setNotice(note);
+  }
+  useEffect(() => {
+    if (note && tabId != null) void request({ type: 'tab/note-seen', tabId });
+  }, [note, tabId]);
 
   const runScan = useCallback(() => setScanRequest((value) => value + 1), []);
 
   useEffect(() => {
     if (tabId == null) return;
     let cancelled = false;
-    void request<ScanResponse>({ type: 'tab/scan', tabId })
+    // Opening the popup is no reason to ask a server again that has refused.
+    void request<ScanResponse>({ type: 'tab/scan', tabId, recheck: scanRequest > 0 })
       .catch((error: unknown): ScanResponse => ({
         ok: false,
         reason: 'error',
@@ -149,16 +191,41 @@ export function PopupApp() {
     () => filterOptionsFromSettings(settings, { category, query, showHidden }),
     [settings, category, query, showHidden],
   );
-  const records = tabState?.records ?? [];
-  const counts = countByCategory(records, { ...filterOptions, category: 'all' });
-  const visible = sortRecords(
-    filterRecords(records, filterOptions),
-    sort,
-    sort === 'name' ? 'asc' : 'desc',
+  const records = useMemo(
+    () => new Map((tabState?.records ?? []).map((record) => [record.id, record])),
+    [tabState],
   );
-  const hiddenCount = records.filter((record) => record.hidden).length;
+  const list = useMemo(
+    () => groupAssets<ListedMedia>(tabState ? mediaInScope(scope, tabState, library) : []),
+    [scope, tabState, library],
+  );
+  const counts = useMemo(() => countAssets(list, filterOptions), [list, filterOptions]);
+  const onThisPage = useMemo(
+    () => countAssets(groupAssets([...records.values()]), filterOptionsFromSettings(settings)).all,
+    [records, settings],
+  );
+  const shown = useMemo(() => {
+    const { assets, unassigned } = filterAssets(list, filterOptions);
+    const sorted = sortAssets(assets, sort, sort === 'name' ? 'asc' : 'desc');
+    const isCurrent = (record: MediaRecord) => records.has(record.id);
+    return {
+      assets: sort === 'relevance' ? currentFirst(sorted, isCurrent) : sorted,
+      // Those of other pages are not worth a line: nothing says what they are.
+      unassigned: unassigned.filter(isCurrent),
+    };
+  }, [list, filterOptions, sort, records]);
+  const [rowLimit, moreRows] = useRowLimit(shown.assets.length);
+  // A page that was left is not a reason to ask its servers for anything.
+  const checking = useStreamChecks(
+    shown.assets.map((asset) => asset.primary).filter((record) => !record.earlier),
+  );
+  const isEmpty = shown.assets.length === 0 && shown.unassigned.length === 0;
+  const hiddenCount = countHidden(list);
   const jobsByMedia = useMemo(() => latestJobsByMedia(jobs), [jobs]);
-  const summary = useMemo(() => (tabState ? summarizeDiagnostics(tabState) : null), [tabState]);
+  const summary = useMemo(
+    () => (tabState ? summarizeDiagnostics(tabState, onThisPage === 0) : null),
+    [tabState, onThisPage],
+  );
   const context = useMemo(() => (tabState ? statusContext(tabState) : null), [tabState]);
   const openDiagnostics = useCallback(() => setSheet({ kind: 'diagnostics' }), []);
 
@@ -168,25 +235,37 @@ export function PopupApp() {
         [{ record, stream: options.stream ?? null }],
         options.saveAs ?? settings.downloads.saveAs,
       )
-        .then((response) => {
-          if (response.errors[0]) setNotice(response.errors[0].message);
+        .then(({ errors: [error], alreadyQueued }) => {
+          if (error) setNotice({ tone: 'problem', message: error.message });
+          else if (alreadyQueued.length > 0) {
+            setNotice({ tone: 'info', message: 'This is already in the download queue.' });
+          }
         })
         .catch((error: unknown) =>
-          setNotice(error instanceof Error ? error.message : 'Download failed.'),
+          setNotice({
+            tone: 'problem',
+            message: error instanceof Error ? error.message : 'Download failed.',
+          }),
         );
     },
     [settings.downloads.saveAs],
   );
 
-  const hide = useCallback((record: MediaRecord, hidden: boolean) => {
-    void request({ type: 'media/set-hidden', tabId: record.tabId, mediaIds: [record.id], hidden });
+  const hide = useCallback((asset: Asset, hidden: boolean) => {
+    const mediaIds = membersOf(asset).map((record) => record.id);
+    void request({
+      type: 'media/set-hidden',
+      tabId: asset.primary.tabId,
+      mediaIds,
+      hidden,
+    });
   }, []);
 
   const scanning =
     scan.status === 'scanning' || (scan.status === 'done' && scan.result.ok && !tabState?.scanned);
 
   return (
-    <div className="flex h-[580px] w-[420px] flex-col bg-canvas text-[13px] text-ink">
+    <div className="flex w-[420px] flex-col bg-canvas text-[13px] text-ink" style={{ height }}>
       <header className="flex items-center gap-2 border-b border-line bg-surface px-3 py-2">
         <Logo className="size-6" />
         <span className="flex-1 text-[15px] font-semibold tracking-tight">MediaGrab</span>
@@ -200,7 +279,7 @@ export function PopupApp() {
           <IconButton
             label="Open the media manager"
             icon={PanelsTopLeft}
-            onClick={() => openManager(jobs.some(isActiveJob) ? 'downloads' : 'library')}
+            onClick={() => void openManager(jobs.some(isActiveJob) ? 'downloads' : 'library')}
           />
           {jobs.some(isActiveJob) ? (
             <span className="pointer-events-none absolute -top-0.5 -right-0.5 min-w-4 rounded-full bg-action px-1 text-center text-[10px] leading-4 font-semibold text-action-ink tabular">
@@ -208,13 +287,17 @@ export function PopupApp() {
             </span>
           ) : null}
         </div>
-        <IconButton label="Settings" icon={SettingsIcon} onClick={() => openManager('settings')} />
+        <IconButton
+          label="Settings"
+          icon={SettingsIcon}
+          onClick={() => void openManager('settings')}
+        />
       </header>
 
       <PageStatus
         tabState={tabState}
         settings={settings}
-        total={counts.all}
+        total={onThisPage}
         summary={summary}
         onDiagnostics={openDiagnostics}
       />
@@ -223,11 +306,15 @@ export function PopupApp() {
 
       {notice ? (
         <div
-          role="alert"
+          role={notice.tone === 'problem' ? 'alert' : 'status'}
           className="flex items-start gap-2 border-t border-line bg-surface px-3 py-2 text-[12px]"
         >
-          <TriangleAlert className="mt-px size-3.5 shrink-0 text-warning" aria-hidden />
-          <span className="flex-1">{notice}</span>
+          {notice.tone === 'problem' ? (
+            <TriangleAlert className="mt-px size-3.5 shrink-0 text-warning" aria-hidden />
+          ) : (
+            <Info className="mt-px size-3.5 shrink-0 text-muted" aria-hidden />
+          )}
+          <span className="flex-1">{notice.message}</span>
           <button
             type="button"
             className="text-muted hover:text-ink"
@@ -239,9 +326,9 @@ export function PopupApp() {
       ) : null}
       <QueueFooter jobs={jobs} />
 
-      {sheet?.kind === 'diagnostics' && tabState ? (
+      {sheet?.kind === 'diagnostics' && tabState && summary ? (
         <Sheet title="Diagnostics" onClose={() => setSheet(null)}>
-          <DiagnosticsView state={tabState} onRescan={runScan} />
+          <DiagnosticsView state={tabState} summary={summary} onRescan={runScan} />
         </Sheet>
       ) : sheet && sheet.kind !== 'diagnostics' ? (
         <Sheet title={mediaName(sheet.record)} onClose={() => setSheet(null)}>
@@ -264,6 +351,12 @@ export function PopupApp() {
     </div>
   );
 
+  /** What to say about where an entry comes from, unless it is on the page in front. */
+  function placeOf(record: ListedMedia): string | null {
+    if (records.has(record.id)) return null;
+    return record.earlier ? 'Earlier page' : 'Other tab';
+  }
+
   function renderBody() {
     if (tabId === null) {
       return (
@@ -283,14 +376,21 @@ export function PopupApp() {
           onRetry={runScan}
         />
       );
-    if (scanning && records.length === 0) return <LoadingList />;
-    if (records.length === 0 || (visible.length === 0 && !query && category === 'all')) {
+    const isUnfiltered = !query && category === 'all';
+    if (scanning && isEmpty && isUnfiltered && scope === 'page') return <LoadingList />;
+    if (isEmpty && isUnfiltered && scope === 'page') {
+      const elsewhere = tabState?.elsewhere;
       return (
         <EmptyState
           icon={Search}
           title="No media found on this page"
           actions={
             <>
+              {elsewhere ? (
+                <Button onClick={() => setScope(elsewhere === 'site' ? 'site' : 'all')}>
+                  {elsewhere === 'site' ? 'Show media of this site' : 'Show media of all pages'}
+                </Button>
+              ) : null}
               <Button icon={RefreshCw} onClick={runScan}>
                 Scan again
               </Button>
@@ -322,36 +422,54 @@ export function PopupApp() {
               type="search"
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              placeholder="Search names and links"
-              aria-label="Search media"
+              placeholder="Search"
+              aria-label="Search media by name or link"
               className="h-8 w-full rounded-md border border-line-strong bg-surface pr-2 pl-8 text-[13px] placeholder:text-faint"
             />
           </label>
+          <Select label="Show media of" value={scope} onChange={setScope} options={SCOPE_OPTIONS} />
           <Select label="Sort" value={sort} onChange={setSort} options={SORT_OPTIONS} />
         </div>
-        {visible.length === 0 ? (
-          <EmptyState icon={Search} title="Nothing matches">
-            Try another search or category.
+        <StreamAccessNotice records={[...shown.assets.flatMap(membersOf), ...shown.unassigned]} />
+        {isEmpty ? (
+          <EmptyState icon={Search} title={isUnfiltered ? 'No media found yet' : 'Nothing matches'}>
+            {isUnfiltered
+              ? 'Media of the pages you open with MediaGrab is listed here.'
+              : 'Try another search or category.'}
           </EmptyState>
         ) : (
-          <ul
-            className="min-h-0 flex-1 divide-y divide-line overflow-y-auto bg-surface"
-            aria-label="Detected media"
-          >
-            {visible.map((record) => (
-              <MediaRow
-                key={record.id}
-                record={record}
-                status={context ? playerStatus(record, context) : null}
-                job={jobsByMedia.get(record.id) ?? null}
-                settings={settings}
-                onDownload={download}
-                onHide={hide}
-                onOpen={(kind) => setSheet({ kind, record })}
-                onRescan={runScan}
-              />
-            ))}
-          </ul>
+          <div className="min-h-0 flex-1 overflow-y-auto bg-surface">
+            <ul className="divide-y divide-line" aria-label="Detected media">
+              {shown.assets.slice(0, rowLimit).map((asset) => (
+                <MediaRow
+                  key={asset.id}
+                  asset={asset}
+                  place={placeOf(asset.primary)}
+                  status={
+                    context && records.has(asset.id)
+                      ? playerStatus(asset.player ?? asset.primary, context)
+                      : null
+                  }
+                  seeAll={tabState && howToSeeAll(tabState)}
+                  note={playerNote(asset, (id) => records.get(id))}
+                  checking={checking.has(asset.id)}
+                  jobs={jobsByMedia}
+                  settings={settings}
+                  onDownload={download}
+                  onHide={hide}
+                  onOpen={(kind) => setSheet({ kind, record: shownRecord(asset) })}
+                  onRescan={runScan}
+                />
+              ))}
+            </ul>
+            {moreRows}
+            <UnassignedPlaylists
+              records={shown.unassigned}
+              settings={settings}
+              jobs={jobsByMedia}
+              onDownload={download}
+            />
+          </div>
         )}
         {hiddenCount > 0 ? (
           <button
@@ -376,6 +494,7 @@ const STATUS_TONE: Record<PageStatusCode, string> = {
   player: 'bg-faint',
   'permission-required': 'bg-warning',
   'not-started': 'bg-warning',
+  'stream-unavailable': 'bg-danger',
   'source-unavailable': 'bg-faint',
   'official-download': 'bg-faint',
   protected: 'bg-danger',
@@ -510,31 +629,48 @@ function CategoryLanes({
   );
 }
 
+/** What a player says itself, even when the stream that it shows is listed. */
+const SPEAKS_FOR_ITSELF = new Set<PlayerStatus>(['protected', 'official-download']);
+
 function MediaRow({
-  record,
+  asset,
+  place,
   status,
-  job,
+  seeAll,
+  note,
+  checking,
+  jobs,
   settings,
   onDownload,
   onHide,
   onOpen,
   onRescan,
 }: {
-  record: MediaRecord;
-  /** Set for players: what MediaGrab can tell about the video they show. */
+  asset: Asset;
+  /** Set when it is not on the page in front. */
+  place: string | null;
+  /** Set when there is a player: what MediaGrab can tell about the video it shows. */
   status: PlayerStatus | null;
-  job: DownloadJob | null;
+  /** How MediaGrab would see what the page loaded before it came. */
+  seeAll: string | null;
+  /** Which player shows the stream. */
+  note: string | null;
+  checking: boolean;
+  jobs: ReadonlyMap<string, DownloadJob>;
   settings: Settings;
   onDownload: (
     record: MediaRecord,
     options?: { saveAs?: boolean; stream?: StreamSelection },
   ) => void;
-  onHide: (record: MediaRecord, hidden: boolean) => void;
+  onHide: (asset: Asset, hidden: boolean) => void;
   onOpen: (kind: 'preview' | 'details') => void;
   onRescan: () => void;
 }) {
   const [copied, copy] = useCopy();
-  const watchUrl = record.player?.watchUrl ?? null;
+  const record = shownRecord(asset);
+  const player = asset.player ?? record;
+  const watchUrl = player.player?.watchUrl ?? null;
+  const job = jobs.get(record.id);
   const meta = CATEGORY_META[record.category];
   const url = copyableUrl(record);
   const unsupported = record.capability === 'none';
@@ -567,23 +703,27 @@ function MediaRow({
         <div className="mt-0.5">
           <MediaFacts record={record} />
         </div>
+        {place ? <PageNote record={record} mark={place} /> : null}
         {record.likelyAd ? (
           <p className="mt-0.5 text-[11px] text-warning">Likely advertisement</p>
         ) : null}
         {record.hidden ? <p className="mt-0.5 text-[11px] text-muted">Hidden</p> : null}
-        {status ? (
-          <PlayerNotice record={record} status={status} onRescan={onRescan} />
+        {status && (!asset.player || SPEAKS_FOR_ITSELF.has(status)) ? (
+          <PlayerNotice record={player} status={status} seeAll={seeAll} onRescan={onRescan} />
         ) : (
           <UnsupportedReason record={record} />
         )}
+        {note ? <PlayerNote note={note} shown={asset.player != null} /> : null}
         {record.capability === 'stream' ? (
           <StreamControls
             record={record}
+            checking={checking}
             settings={settings}
             onDownload={(stream) => onDownload(record, { stream })}
           />
         ) : null}
         {job ? <JobStatus job={job} /> : null}
+        <AssetExtras asset={asset} settings={settings} jobs={jobs} onDownload={onDownload} />
         {copied ? <p className="mt-0.5 text-[11px] text-success">Copied</p> : null}
       </div>
       <div className="flex shrink-0 items-start gap-0.5">
@@ -640,8 +780,8 @@ function MediaRow({
             },
             { label: 'Details', icon: Info, onSelect: () => onOpen('details') },
             record.hidden
-              ? { label: 'Show again', icon: Eye, onSelect: () => onHide(record, false) }
-              : { label: 'Hide', icon: EyeOff, onSelect: () => onHide(record, true) },
+              ? { label: 'Show again', icon: Eye, onSelect: () => onHide(asset, false) }
+              : { label: 'Hide', icon: EyeOff, onSelect: () => onHide(asset, true) },
           ]}
         />
       </div>
@@ -672,7 +812,7 @@ function ScanProblem({
           icon={Ban}
           title="This site is excluded"
           actions={
-            <Button icon={SettingsIcon} onClick={() => openManager('settings')}>
+            <Button icon={SettingsIcon} onClick={() => void openManager('settings')}>
               Edit site rules
             </Button>
           }
@@ -687,7 +827,7 @@ function ScanProblem({
           icon={EyeOff}
           title="Off in private windows"
           actions={
-            <Button icon={SettingsIcon} onClick={() => openManager('settings')}>
+            <Button icon={SettingsIcon} onClick={() => void openManager('settings')}>
               Open settings
             </Button>
           }
@@ -778,7 +918,7 @@ function QueueFooter({ jobs }: { jobs: DownloadJob[] }) {
   return (
     <button
       type="button"
-      onClick={() => openManager('downloads')}
+      onClick={() => void openManager('downloads')}
       className="border-t border-line bg-surface px-3 py-2 text-left hover:bg-raised"
     >
       <div className="flex items-center justify-between gap-2 text-[12px]">

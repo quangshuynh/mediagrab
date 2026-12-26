@@ -15,6 +15,14 @@ describe('describeInterruptReason', () => {
     expect(describeInterruptReason('SERVER_UNAUTHORIZED').retryable).toBe(false);
   });
 
+  it('says that an address has expired where that explains the refusal', () => {
+    expect(describeInterruptReason('SERVER_FORBIDDEN', true)).toMatchObject({
+      message: 'The address of this file has expired. Reload the page, then retry the download.',
+      retryable: false,
+    });
+    expect(describeInterruptReason('FILE_NO_SPACE', true).message).toContain('disk');
+  });
+
   it('reports a full disk clearly and does not retry it', () => {
     const noSpace = describeInterruptReason('FILE_NO_SPACE');
     expect(noSpace.retryable).toBe(false);

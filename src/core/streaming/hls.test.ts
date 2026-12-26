@@ -205,6 +205,37 @@ v3.m3u8
     ]);
   });
 
+  it('knows the tracks again when their addresses are signed anew', () => {
+    const answer = (ticket: string) =>
+      analyzeHls(
+        parseHlsPlaylist(
+          `#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="English",LANGUAGE="en",DEFAULT=YES,URI="/${ticket}1/rendition.m3u8"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="Deutsch",LANGUAGE="de",URI="/${ticket}2/rendition.m3u8"
+#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="s",NAME="English",LANGUAGE="en",URI="/${ticket}3/rendition.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1280x720,CODECS="avc1.64001f,mp4a.40.2",AUDIO="a"
+/${ticket}4/rendition.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=900000,RESOLUTION=640x360,CODECS="avc1.64001e,mp4a.40.2",AUDIO="a"
+/${ticket}5/rendition.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=900000,RESOLUTION=640x360,CODECS="avc1.64001e,mp4a.40.2",AUDIO="a"
+/${ticket}6/rendition.m3u8
+`,
+          `https://video.test/${ticket}.m3u8`,
+        ),
+      );
+    const tracks = (ticket: string) => {
+      const { video, audio, subtitles } = answer(ticket);
+      return [...video, ...audio, ...subtitles];
+    };
+    const ids = tracks('first').map((track) => track.id);
+    // The last quality is there twice, as on two servers.
+    expect(new Set(ids).size).toBe(6);
+    expect(tracks('second').map((track) => track.id)).toEqual(ids);
+    expect(tracks('second').map((track) => track.uri)).not.toEqual(
+      tracks('first').map((track) => track.uri),
+    );
+  });
+
   it('describes a single media playlist as one rendition with its duration', () => {
     const analysis = analyzeHls(parseHlsPlaylist(MEDIA_TS, 'https://example.com/v/index.m3u8'));
     expect(analysis.video).toHaveLength(1);

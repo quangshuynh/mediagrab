@@ -1,13 +1,15 @@
+import type { DetectorAnswer } from '../core/detector-protocol';
 import { classifyCandidate, type ClassifiedMedia } from '../core/media/classify';
 import type { MediaCandidate } from '../core/media/candidate';
+import type { Rejections } from '../core/media/types';
 import { rawItemToCandidate, type DetectorMessage } from '../core/messages';
 import { originOf } from '../core/media/status';
 import { candidateFromResponse, type ResponseLike } from '../core/network';
-import { isRestrictedPageUrl, stripHash } from '../core/security/url';
+import { isRestrictedPageUrl, pageAddress } from '../core/security/url';
 import { isAutoDetectionAllowed, isSiteExcluded, type Settings } from '../core/settings/settings';
 import type { Browser } from '../platform/browser';
 import { ext } from '../platform/browser';
-import type { TabStore } from './tab-store';
+import type { TabState, TabStore } from './tab-store';
 
 /** Identifies the document a detector runs in. */
 function documentKey(sender: Browser.runtime.MessageSender): string {
@@ -64,11 +66,11 @@ export class DetectionService {
 
   private classify(
     candidates: MediaCandidate[],
-    documentUrl: string | null = null,
+    documentUrl: string | null | undefined = null,
     documentTitle: string | null = null,
-  ): { media: ClassifiedMedia[]; segments: number; rejected: Record<string, number> } {
+  ): { media: ClassifiedMedia[]; segments: number; rejected: Rejections } {
     const media: ClassifiedMedia[] = [];
-    const rejected: Record<string, number> = {};
+    const rejected: Rejections = {};
     let segments = 0;
     for (const candidate of candidates) {
       const result = classifyCandidate(candidate, {
@@ -107,9 +109,10 @@ export class DetectionService {
 
   /**
    * A detector asks whether it may watch its document. It may on sites the user
-   * allowed, or for a scan the user asked for, unless a rule forbids it.
+   * allowed, or for a scan the user asked for, unless a rule forbids it. One in
+   * a frame that has stayed learns when the page around it changed its route.
    */
-  handleHello(message: Hello, sender: Browser.runtime.MessageSender): { active: boolean } {
+  handleHello(message: Hello, sender: Browser.runtime.MessageSender): DetectorAnswer {
     const tabId = sender.tab?.id;
     if (tabId == null || tabId < 0) return { active: false };
     // Only what the user sees: not a page the browser prepares or keeps in the background.
@@ -139,11 +142,13 @@ export class DetectionService {
         {
           // A scan the user asked for may have started the new route already.
           force:
-            message.navigation && stripHash(known?.pageUrl ?? '') !== stripHash(message.pageUrl),
+            message.navigation &&
+            pageAddress(known?.pageUrl ?? '') !== pageAddress(message.pageUrl),
+          startedAt: message.routeStartedAt,
         },
       );
       if (message.meta) this.store.updatePage(tabId, { meta: message.meta });
-    } else if (!known || originOf(known.pageUrl) !== originOf(topPageUrl)) {
+    } else if (!known || known.left || this.isAnotherPage(known, topPageUrl)) {
       this.store.startPage(tabId, {
         documentId: null,
         pageUrl: topPageUrl,
@@ -151,11 +156,29 @@ export class DetectionService {
         incognito,
       });
     }
-    this.store.acceptDetector(tabId, documentKey(sender), {
+    const routeStartedAt = this.store.acceptDetector(tabId, documentKey(sender), {
       origin: originOf(documentUrl) ?? '',
       automatic,
     });
-    return { active: true };
+    return routeStartedAt == null || message.isTop
+      ? { active: true }
+      : { active: true, routeStartedAt };
+  }
+
+  /** Whether a frame is on another page than the known one. The page itself may be out of sight. */
+  private isAnotherPage({ documentId, pageUrl }: TabState, topPageUrl: string): boolean {
+    if (originOf(pageUrl) !== originOf(topPageUrl)) return true;
+    return documentId == null && pageAddress(pageUrl) !== pageAddress(topPageUrl);
+  }
+
+  /**
+   * A page was left. What the tab shows next may be out of MediaGrab's sight.
+   * Only the document tells whose message this is: the browser may have put the
+   * page aside by now, and then its frame is no longer number 0.
+   */
+  handleLeft(sender: Browser.runtime.MessageSender): { active: boolean } {
+    if (sender.tab?.id != null) this.store.leavePage(sender.tab.id, sender.documentId ?? null);
+    return { active: false };
   }
 
   /**
@@ -175,7 +198,8 @@ export class DetectionService {
       },
       {
         force:
-          known?.documentId === documents.top && stripHash(known.pageUrl) !== stripHash(tab.url),
+          known?.documentId === documents.top &&
+          pageAddress(known.pageUrl) !== pageAddress(tab.url),
         liveDocuments: documents.all,
       },
     );
@@ -210,7 +234,9 @@ export class DetectionService {
       this.store.dropDetectors(tabId, documentIds);
       this.store.removeRecords(
         tabId,
-        (record) => record.frameUrl != null && isSiteExcluded(record.frameUrl, settings),
+        ({ frameUrl, pageUrl }) =>
+          (frameUrl != null && isSiteExcluded(frameUrl, settings)) ||
+          (pageUrl !== tab.pageUrl && isSiteExcluded(pageUrl, settings)),
       );
     }
     return stopped;
@@ -228,14 +254,16 @@ export class DetectionService {
     const tab = this.store.get(tabId);
     if (!tab?.detectors[documentKey(sender)]) return { active: false };
     if (this.blocked(tab.pageUrl, incognito, settings)) return { active: false };
-    const frameUrl = message.isTop ? null : message.frameUrl;
-    const { media, segments, rejected } = this.classify(
-      message.items.map((item) => rawItemToCandidate(item, frameUrl)),
-      message.isTop ? tab.pageUrl : message.frameUrl,
-      // The reporting document's own title (the frame's, for frames).
-      message.pageTitle,
-    );
+    const { media, segments, rejected } = this.classifyReport(message, message.items, sender, tab);
     this.store.ingest(tabId, media, segments);
+    // Last: what has left one place of the page may be shown in another. A file whose address
+    // was signed anew is still there.
+    const latest = new Map(media.map(({ key, url }) => [key, url]));
+    const gone = this.classifyReport(message, message.gone, sender, tab).media;
+    this.store.leave(
+      tabId,
+      gone.filter(({ key, url }) => (latest.get(key) ?? url) === url),
+    );
     this.store.noteDiagnostics(tabId, {
       rejected,
       frameOrigins: message.isTop ? message.frameOrigins : [],
@@ -251,6 +279,22 @@ export class DetectionService {
       this.store.updatePage(tabId, { scanned: true });
     }
     return { active: true };
+  }
+
+  private classifyReport(
+    message: Report,
+    items: Report['items'],
+    sender: Browser.runtime.MessageSender,
+    tab: TabState,
+  ) {
+    const frameUrl = message.isTop ? null : message.frameUrl;
+    const documentId = sender.documentId ?? null;
+    return this.classify(
+      items.map((item) => rawItemToCandidate(item, frameUrl, documentId)),
+      message.isTop ? tab.pageUrl : message.frameUrl,
+      // The reporting document's own title (the frame's, for frames).
+      message.pageTitle,
+    );
   }
 
   async handleNetwork(details: NetworkDetails): Promise<void> {
@@ -281,7 +325,7 @@ export class DetectionService {
       tab != null &&
       tab.documentId != null &&
       tab.documentId !== details.documentId;
-    if (!tab || newTopDocument) {
+    if (!tab || tab.left || newTopDocument) {
       const tabInfo = await ext.tabs.get(details.tabId).catch(() => null);
       if (!tabInfo) return; // The tab no longer exists.
       const pageUrl = tabInfo.url ?? details.initiator ?? details.url;
@@ -299,7 +343,13 @@ export class DetectionService {
     ) {
       return;
     }
-    const { media, segments, rejected } = this.classify([candidate]);
+    const documentId = details.documentId ?? null;
+    // A file that a tab opens is a page of its own, whatever page led there.
+    const askedFrom =
+      details.type === 'main_frame'
+        ? null
+        : this.store.get(details.tabId)?.detectors[documentId ?? '']?.origin || details.initiator;
+    const { media, segments, rejected } = this.classify([{ ...candidate, documentId }], askedFrom);
     this.store.ingest(details.tabId, media, segments, { fromNetwork: true, requestedUrl });
     if (Object.keys(rejected).length > 0) this.store.noteDiagnostics(details.tabId, { rejected });
   }

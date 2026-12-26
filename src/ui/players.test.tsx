@@ -1,8 +1,9 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
+import { playerGuidance } from '../core/media/guidance';
 import type { MediaRecord, PlayerDetails } from '../core/media/types';
 import { copyableUrl, formatLabel } from './media';
-import { allowAndRescan, PlayerNotice, playerGuidance } from './players';
+import { allowAndRescan, PlayerNotice } from './players';
 
 function player(
   details: Partial<PlayerDetails>,
@@ -99,9 +100,19 @@ describe('playerGuidance', () => {
         { kind: 'element', started: true, ...details },
         { unsupported: { code: 'blob-url', message: 'Plays through Media Source Extensions.' } },
       );
-    expect(playerGuidance(element({ mediaSource: true }), 'source-unavailable').text).toMatch(
-      /Media Source Extensions/,
+    const unseen = element({ mediaSource: true });
+    expect(playerGuidance(unseen, 'source-unavailable').text).toMatch(
+      /Media Source Extensions, and MediaGrab has not seen a stream/,
     );
+    // It says what helps when the page had loaded the stream before MediaGrab was opened.
+    expect(playerGuidance(unseen, 'source-unavailable', 'reload the page').text).toMatch(
+      /loaded it before you opened MediaGrab: reload the page\.$/,
+    );
+    for (const other of [element({}), youtube]) {
+      expect(playerGuidance(other, 'source-unavailable', 'reload the page').text).toMatch(
+        /Start playback, then scan again\. If that finds nothing, reload the page\./,
+      );
+    }
     expect(playerGuidance(element({ started: false }), 'not-started')).toMatchObject({
       label: 'Playback has not started',
       rescan: true,

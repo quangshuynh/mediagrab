@@ -14,7 +14,8 @@ const { version } = JSON.parse(readFileSync('package.json', 'utf8')) as { versio
  * - Website access is requested at runtime through `optional_host_permissions`,
  *   either per site or for all sites, and can be revoked at any time.
  * - `activeTab` lets MediaGrab scan the current page when the user opens the
- *   popup, without any persistent website access.
+ *   popup or picks its item in the browser's menu, without any persistent
+ *   website access.
  */
 export default defineConfig({
   srcDir: 'src',
@@ -50,7 +51,15 @@ export default defineConfig({
     description:
       'Detect video, audio, images, subtitles and unencrypted streams on web pages and download what you are allowed to save. Local-first, no tracking.',
     minimum_chrome_version: '116',
-    permissions: ['storage', 'downloads', 'activeTab', 'scripting', 'webRequest', 'offscreen'],
+    permissions: [
+      'storage',
+      'downloads',
+      'activeTab',
+      'scripting',
+      'webRequest',
+      'offscreen',
+      'contextMenus',
+    ],
     optional_permissions: ['notifications'],
     optional_host_permissions: ['http://*/*', 'https://*/*'],
     // The end-to-end test build starts with access to the local fixture servers only,
@@ -58,6 +67,16 @@ export default defineConfig({
     ...(TEST_BUILD ? { host_permissions: ['http://127.0.0.1/*', 'http://localhost/*'] } : {}),
     action: {
       default_title: 'MediaGrab',
+    },
+    // Suggestions: the user can change or remove them on the browser's page for shortcuts.
+    commands: {
+      // Opens the popup, which scans the page.
+      _execute_action: { suggested_key: { default: 'Alt+Shift+G' } },
+      // Not Alt+Shift+D: Chromium 161 took it for "duplicate this tab".
+      'open-downloads': {
+        suggested_key: { default: 'Alt+Shift+M' },
+        description: 'Open the download manager',
+      },
     },
     incognito: 'spanning',
   }),

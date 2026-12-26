@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>The Landing · Example Encyclopedia</title><link rel="stylesheet" href="/assets/site.css"></head>
+<body>
+<header><h1>A video that makes room for a button</h1><p>As on Wikipedia: once its script has loaded, the page puts a button in the place of its video. When somebody wants to see it, the video comes back, without the formats that the page named. A script plays the first of them, and begins once more as soon as it has read the stream.</p></header>
+<main>
+  <p><video title="The Landing" controls muted preload="none" width="320" height="180">
+    <source src="/media/hls/fmp4/master.m3u8" type="application/vnd.apple.mpegurl">
+    <source src="/media/video/sample.webm" type="video/webm">
+    <source src="/media/video/sample.mp4" type="video/mp4">
+  </video></p>
+</main>
+<script src="/assets/mini-player.js"></script>
+<script>
+  const video = document.querySelector('video');
+  const button = document.createElement('button');
+  button.textContent = 'Play The Landing';
+  addEventListener('load', () => setTimeout(() => video.replaceWith(button), 500));
+  button.addEventListener('click', async () => {
+    const stream = video.querySelector('source').src;
+    button.replaceWith(video);
+    video.replaceChildren();
+    video.src = URL.createObjectURL(new MediaSource());
+    await MiniPlayer.playHls(video, stream);
+    void video.play();
+  });
+</script>
+</body>
+</html>

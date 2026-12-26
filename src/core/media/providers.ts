@@ -186,9 +186,52 @@ function skool(url: URL): ProviderInfo | null {
   return hostIs(url.hostname.toLowerCase(), 'skool.com') ? info('skool', null, null) : null;
 }
 
+/** Part of an address, if it looks like what it should be. */
+function matching(value: string | null | undefined, pattern: RegExp): string | null {
+  return value && pattern.test(value) ? value : null;
+}
+
+function dailymotion(url: URL): ProviderInfo | null {
+  const host = url.hostname.toLowerCase();
+  if (!hostIs(host, 'dailymotion.com') && host !== 'dai.ly') return null;
+  const segments = url.pathname.split('/').filter(Boolean);
+  const inPath = host === 'dai.ly' ? 0 : segments.indexOf('video') + 1 || segments.length;
+  const id = matching(url.searchParams.get('video') ?? segments[inPath], /^[a-z0-9]{5,24}$/i);
+  return info('dailymotion', id, id && `https://www.dailymotion.com/video/${id}`);
+}
+
+function twitch(url: URL): ProviderInfo | null {
+  const host = url.hostname.toLowerCase();
+  if (host === 'clips.twitch.tv') {
+    const slug = url.searchParams.get('clip') ?? url.pathname.split('/')[1];
+    const clip = slug === 'embed' ? null : matching(slug, /^[\w-]{4,120}$/);
+    // Not a video id: with one, the title of the player ("Clip - Twitch") would name the video.
+    return info('twitch', null, clip && `https://clips.twitch.tv/${clip}`);
+  }
+  if (host !== 'player.twitch.tv') return null;
+  const id = matching(url.searchParams.get('video')?.replace(/^v/, ''), /^\d{1,15}$/);
+  const channel = matching(url.searchParams.get('channel'), /^\w{2,30}$/);
+  const page = id ? `videos/${id}` : channel;
+  return info('twitch', id, page && `https://www.twitch.tv/${page}`);
+}
+
+function facebook(url: URL): ProviderInfo | null {
+  const embeds = hostIs(url.hostname.toLowerCase(), 'facebook.com');
+  if (!embeds || !url.pathname.startsWith('/plugins/video')) return null;
+  const page = parse(url.searchParams.get('href') ?? '');
+  const own = page?.protocol === 'https:' && hostIs(page.hostname.toLowerCase(), 'facebook.com');
+  return info('facebook', null, own ? page.href : null);
+}
+
+function tiktok(url: URL): ProviderInfo | null {
+  if (!hostIs(url.hostname.toLowerCase(), 'tiktok.com')) return null;
+  const [, player, id] = /^\/(embed|player)\/(?:v\d\/)?(\d{10,25})?/.exec(url.pathname) ?? [];
+  // The page of a video has the name of its owner in its address, which the player's has not.
+  return player ? info('tiktok', id ?? null, null) : null;
+}
+
 /** Other common players, recognised by host and embed path only. */
 const EMBED_HOSTS: Array<[ProviderId, (host: string, path: string) => boolean]> = [
-  ['dailymotion', (host) => hostIs(host, 'dailymotion.com') || host === 'dai.ly'],
   ['jwplayer', (host) => hostIs(host, 'jwplayer.com') || hostIs(host, 'jwplatform.com')],
   ['brightcove', (host) => host === 'players.brightcove.net'],
   ['vidyard', (host) => hostIs(host, 'vidyard.com')],
@@ -199,12 +242,20 @@ const EMBED_HOSTS: Array<[ProviderId, (host: string, path: string) => boolean]> 
   ],
   ['google-drive', (host, path) => host === 'drive.google.com' && path.startsWith('/file/')],
   ['streamable', (host) => hostIs(host, 'streamable.com')],
-  ['facebook', (host, path) => hostIs(host, 'facebook.com') && path.startsWith('/plugins/video')],
-  ['tiktok', (host, path) => hostIs(host, 'tiktok.com') && /^\/(embed|player)\//.test(path)],
-  ['twitch', (host) => host === 'player.twitch.tv' || host === 'clips.twitch.tv'],
 ];
 
-const RECOGNISERS = [youtube, vimeo, loom, wistia, mux, skool];
+const RECOGNISERS = [
+  youtube,
+  vimeo,
+  loom,
+  wistia,
+  mux,
+  skool,
+  dailymotion,
+  twitch,
+  facebook,
+  tiktok,
+];
 
 /** Recognises the provider of an embedded player from its iframe address. */
 export function providerFromEmbedUrl(url: string): ProviderInfo | null {
@@ -219,9 +270,31 @@ export function providerFromEmbedUrl(url: string): ProviderInfo | null {
   return match ? info(match[0], null, null) : null;
 }
 
+/** Platforms whose pages hold more than their players, with what names a video in an address. */
+const PLATFORM_SITES: Array<[ProviderId, string, RegExp]> = [
+  ['facebook', 'facebook.com', /\/(?:videos|reel)\/(?:[^/?]+\/)?(\d+)|[?&]v=(\d+)/],
+  ['tiktok', 'tiktok.com', /\/video\/(\d+)/],
+  ['twitch', 'twitch.tv', /\/videos\/(\d+)|\/clip\/([\w-]+)/],
+];
+
+/**
+ * The platform a page or frame belongs to when that offers downloads only
+ * through its own tools. The address of the site alone is enough.
+ */
+export function officialPlatform(url: string): ProviderInfo | null {
+  const known = providerFromEmbedUrl(url);
+  if (known) return known.policy === 'official' ? known : null;
+  const parsed = parse(url);
+  const host = parsed?.hostname.toLowerCase() ?? '';
+  const site = PLATFORM_SITES.find(([, domain]) => hostIs(host, domain));
+  if (!parsed || !site) return null;
+  const [, ...ids] = site[2].exec(parsed.pathname + parsed.search) ?? [];
+  return info(site[0], ids.find((id) => id != null) ?? null, null);
+}
+
 /** Recognises a provider's own video page (a YouTube watch page, a Loom share page...). */
 export function providerFromPageUrl(url: string): ProviderInfo | null {
-  return providerFromEmbedUrl(url);
+  return providerFromEmbedUrl(url) ?? officialPlatform(url);
 }
 
 /**
@@ -244,6 +317,32 @@ export function providerFromMediaUrl(url: string): ProviderId | null {
   if (hostIs(host, 'jwpcdn.com') || hostIs(host, 'jwplayer.com')) return 'jwplayer';
   if (hostIs(host, 'brightcovecdn.com') || hostIs(host, 'boltdns.net')) return 'brightcove';
   return null;
+}
+
+/**
+ * Domains from which video services send nothing but their videos, whatever
+ * page plays them. One stream comes from several servers of such a domain.
+ * Domains that hosting companies share among unrelated customers are left out.
+ */
+const DELIVERY_DOMAINS = [
+  'mux.com',
+  'vimeocdn.com',
+  'loom.com',
+  'wistia.com',
+  'wistia.net',
+  'mediadelivery.net',
+  'videodelivery.net',
+  'cloudflarestream.com',
+  'jwpcdn.com',
+  'jwplayer.com',
+  'brightcovecdn.com',
+  'boltdns.net',
+  'skool.com',
+];
+
+/** The domain of a video service that this server belongs to; null for any other server. */
+export function deliveryDomain(host: string): string | null {
+  return DELIVERY_DOMAINS.find((domain) => hostIs(host.toLowerCase(), domain)) ?? null;
 }
 
 /** Public thumbnail of a video when the provider documents a fixed address for it. */

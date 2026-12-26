@@ -60,6 +60,19 @@ describe('request', () => {
     expect(credentials.at(-1)).toBe('include');
   });
 
+  it('tries with cookies again after a refusal: the user may have given access since', async () => {
+    let access = false;
+    vi.stubGlobal('fetch', (_url: string, init?: RequestInit) => {
+      if (init?.credentials === 'omit') return Promise.resolve(new Response('', { status: 403 }));
+      return access
+        ? Promise.resolve(new Response('for members'))
+        : Promise.reject(new TypeError('Failed to fetch'));
+    });
+    expect((await request('https://club.test/lesson.m3u8')).status).toBe(403);
+    access = true;
+    expect((await request('https://club.test/lesson.m3u8')).status).toBe(200);
+  });
+
   it('does not repeat timeouts or cancellations', async () => {
     const timeout = new DOMException('The operation timed out.', 'TimeoutError');
     const fetch = vi.fn(() => Promise.reject(timeout));
@@ -232,6 +245,41 @@ describe('segmentChunks', () => {
     expect(ranges).toHaveLength(1);
   });
 
+  it('asks a server only once that has never answered: MediaGrab may have no access to it', async () => {
+    const fetch = vi.fn((_url: string, _init: RequestInit) =>
+      Promise.reject(new TypeError('Failed to fetch')),
+    );
+    vi.stubGlobal('fetch', fetch);
+    const url = 'https://members-only.test/1.ts';
+    await expect(finish(collect({ url }))).rejects.toMatchObject({
+      code: 'network',
+      request: { url, status: null, readable: false },
+    });
+    expect(fetch.mock.calls.map(([, { credentials }]) => credentials)).toEqual(['include', 'omit']);
+  });
+
+  it('knows a broken connection to a server that has answered before', async () => {
+    const answers = [() => Promise.resolve(new Response('one'))];
+    const fetch = vi.fn(
+      () => answers.shift()?.() ?? Promise.reject(new TypeError('Failed to fetch')),
+    );
+    vi.stubGlobal('fetch', fetch);
+    await finish(collect({ url: 'https://far-away.test/1.ts' }));
+    const url = 'https://far-away.test/2.ts';
+    await expect(finish(collect({ url }))).rejects.toMatchObject({
+      request: { url, status: null, readable: true },
+    });
+    // The first segment, and three attempts for the second, each with and without cookies.
+    expect(fetch).toHaveBeenCalledTimes(1 + 3 * 2);
+  });
+
+  it('asks again when a server that is busy answers so to the first request', async () => {
+    const answers = [new Response('', { status: 503 }), new Response('one')];
+    vi.stubGlobal('fetch', () => Promise.resolve(answers.shift()));
+    const bytes = await finish(collect({ url: 'https://busy.test/1.ts' }));
+    expect(String.fromCharCode(...bytes)).toBe('one');
+  });
+
   it('does not repeat a request the server refuses', async () => {
     const fetch = vi.fn(() => Promise.resolve(new Response('', { status: 403 })));
     vi.stubGlobal('fetch', fetch);
@@ -260,6 +308,78 @@ describe('fetchManifest', () => {
       new StreamError('The manifest is too large.'),
     );
     expect(sent).toBeLessThan(20);
+  });
+
+  it('tells which request failed and how the server answered', async () => {
+    const url = 'https://refusing.test/lesson.m3u8?token=t';
+    const failing = (answer: () => Promise<Response>) => {
+      vi.stubGlobal('fetch', answer);
+      return fetchManifest(url).then(
+        () => null,
+        (error: unknown) => (error instanceof StreamError ? error : null),
+      );
+    };
+    const broken = await failing(() => Promise.reject(new TypeError('Failed to fetch')));
+    expect(broken).toMatchObject({ code: 'network', request: { url, status: null } });
+    expect(broken?.request?.timedOut).toBeFalsy();
+    expect(broken?.request?.readable).toBe(false);
+    const refused = await failing(() => Promise.resolve(new Response('', { status: 403 })));
+    expect(refused).toMatchObject({ code: 'invalid', request: { url, status: 403 } });
+    const cutShort = new ReadableStream({ start: (body) => body.error(new TypeError('reset')) });
+    const cut = await failing(() => Promise.resolve(new Response(cutShort)));
+    expect(cut).toMatchObject({ code: 'network', request: { url, status: null, readable: true } });
+  });
+
+  it('knows a broken connection to a server that has sent playlists before', async () => {
+    vi.stubGlobal('fetch', cdnAllowingAnySiteWithoutCookies());
+    await fetchManifest('https://open-lists.test/master.m3u8');
+    vi.stubGlobal('fetch', () => Promise.reject(new TypeError('Failed to fetch')));
+    const readable = (url: string) =>
+      fetchManifest(url).catch((error: unknown) => (error as StreamError).request?.readable);
+    expect(await readable('https://open-lists.test/720p.m3u8')).toBe(true);
+    expect(await readable('https://other-lists.test/720p.m3u8')).toBe(false);
+    // It may let everyone read these, but not the pieces.
+    const pieces = segmentChunks(
+      { url: 'https://open-lists.test/1.ts', byteRange: null },
+      new AbortController().signal,
+    );
+    await expect(pieces.next()).rejects.toMatchObject({ request: { readable: false } });
+  });
+
+  it('is not sure of a server that it read with cookies: access may have ended with the tab', async () => {
+    vi.stubGlobal('fetch', () => Promise.resolve(new Response('#EXTM3U')));
+    await fetchManifest('https://own-lists.test/master.m3u8');
+    vi.stubGlobal('fetch', () => Promise.reject(new TypeError('Failed to fetch')));
+    await expect(fetchManifest('https://own-lists.test/720p.m3u8')).rejects.toMatchObject({
+      request: { status: null, readable: false },
+    });
+  });
+
+  it('tells a server that says nothing from one that cannot be reached', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal(
+        'fetch',
+        (_url: string, init: RequestInit) =>
+          new Promise((_resolve, reject) => {
+            init.signal?.addEventListener('abort', () =>
+              reject(new DOMException('Aborted', 'AbortError')),
+            );
+          }),
+      );
+      const outcome = fetchManifest('https://silent.test/a.m3u8').catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(IDLE_TIMEOUT_MS + 1);
+      expect(await outcome).toMatchObject({ request: { status: null, timedOut: true } });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('says that an address has expired instead of blaming the sign-in', async () => {
+    vi.stubGlobal('fetch', () => Promise.resolve(new Response('', { status: 403 })));
+    const expired = 'https://expiring.test/lesson.m3u8?expires=1700000000&signature=s';
+    await expect(fetchManifest(expired)).rejects.toThrow(/address has expired/);
+    await expect(fetchManifest('https://expiring.test/lesson.m3u8')).rejects.toThrow(/refused/);
   });
 
   it('decodes text split between two pieces', async () => {

@@ -3,6 +3,8 @@ import {
   classifyScheme,
   hostPermissionPattern,
   isRestrictedPageUrl,
+  ownerDomain,
+  pageAddress,
   redactUrl,
   safeExternalUrl,
   siteDomain,
@@ -198,6 +200,25 @@ describe('safeExternalUrl', () => {
   );
 });
 
+describe('pageAddress', () => {
+  it('leaves out a fragment that names a place on the page', () => {
+    for (const fragment of ['', '#', '#notes', '#t=30', '#:~:text=lesson', '#/', '#!/', '#!']) {
+      expect(pageAddress(`https://a.test/course?id=1${fragment}`)).toBe(
+        'https://a.test/course?id=1',
+      );
+    }
+  });
+
+  it('keeps a fragment that names a page, as single-page sites use it', () => {
+    for (const route of ['#/lessons/2', '#!/lessons/2', '#/?lesson=2']) {
+      expect(pageAddress(`https://a.test/course${route}`)).toBe(`https://a.test/course${route}`);
+    }
+    expect(pageAddress('https://a.test/course#/lessons/2#notes')).toBe(
+      'https://a.test/course#/lessons/2',
+    );
+  });
+});
+
 describe('siteDomain', () => {
   it.each([
     ['https://www.example.com/a', 'example.com'],
@@ -219,5 +240,28 @@ describe('hostPermissionPattern', () => {
 
   it('returns null for non-web URLs', () => {
     expect(hostPermissionPattern('chrome://settings')).toBeNull();
+  });
+});
+
+describe('ownerDomain', () => {
+  it('names the part of a host that one owner usually has', () => {
+    const owners = [
+      'https://stream.video.example.com/a',
+      'https://www.example.com/',
+      'https://cdn.example.co.uk/a',
+      'https://example.io/',
+      'http://127.0.0.1:4173/a',
+      'http://localhost:4174/a',
+      'blob:https://example.com/1',
+    ].map(ownerDomain);
+    expect(owners).toEqual([
+      'example.com',
+      'example.com',
+      'example.co.uk',
+      'example.io',
+      '127.0.0.1',
+      'localhost',
+      null,
+    ]);
   });
 });

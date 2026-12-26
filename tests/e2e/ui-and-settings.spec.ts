@@ -67,7 +67,13 @@ test.describe('popup', () => {
     const page = await mg.openPage('/video.html');
     const popup = await mg.popupFor(page);
     const list = popup.getByRole('list', { name: 'Detected media' });
-    await expect(list.getByRole('listitem')).toHaveCount(8);
+    // One entry for the video that the page offers in two formats, with two subtitle files.
+    await expect(list.getByRole('listitem')).toHaveCount(5);
+    await list
+      .getByRole('button', { name: /Also as WEBM.*Subtitles: English and Deutsch/ })
+      .click();
+    await expect(list.getByRole('button', { name: 'Download sample.webm' })).toBeVisible();
+    await expect(list.getByRole('button', { name: 'Download English' })).toBeVisible();
 
     await popup.getByRole('button', { name: /^Subtitles/ }).click();
     await expect(list.getByRole('listitem')).toHaveCount(4);
@@ -357,9 +363,11 @@ test.describe('creator workflow and data controls', () => {
   test('clears all stored data in one step', async ({ mg }) => {
     const page = await mg.openPage('/audio.html');
     const tabId = await mg.tabId(page);
-    const records = await mg.waitForRecords(tabId, (items) =>
-      items.some((record) => record.url.endsWith('tone.wav')),
-    );
+    // An open page goes on being watched: what it learns later would be listed again.
+    const records = await mg.waitForRecords(tabId, (items) => {
+      const played = items.filter((record) => record.domSources.includes('audio'));
+      return played.length > 0 && played.every((record) => record.duration != null);
+    });
     await mg.download(records.filter((record) => record.url.endsWith('tone.wav')));
     await mg.waitForJobs((jobs) => jobs[0]?.state === 'completed');
 

@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>The Film · Example Cinema</title><link rel="stylesheet" href="/assets/site.css"></head>
+<body>
+<header><h1>An advertisement before the film</h1><p>The page names the file of its film. When somebody wants to see it, a script plays an advertisement in the same player first, as a stream, and then lets go of it.</p></header>
+<main>
+  <p><video title="The Film" controls muted width="320" height="180"><source src="/media/video/sample.mp4" type="video/mp4"></video></p>
+  <button id="play">Play the film</button> <button id="skip">Skip the advertisement</button>
+</main>
+<script src="/assets/mini-player.js"></script>
+<script>
+  const video = document.querySelector('video');
+  const delivery = 'http://localhost:' + (Number(location.port) + 1);
+  document.getElementById('play').addEventListener('click', async () => {
+    await MiniPlayer.playHls(video, delivery + '/media/hls/fmp4/master.m3u8');
+    void video.play();
+  });
+  document.getElementById('skip').addEventListener('click', () => {
+    video.removeAttribute('src');
+    video.load();
+    void video.play();
+  });
+</script>
+</body>
+</html>

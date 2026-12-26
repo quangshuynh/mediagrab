@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { canonicalKey, playlistKey, playlistKeys, playlistPath } from './canonical';
+import { canonicalKey, identifiersIn, playlistKey, playlistKeys, playlistNames } from './canonical';
 
 describe('canonicalKey', () => {
   it('ignores fragments, default ports and host case', () => {
@@ -30,6 +30,21 @@ describe('canonicalKey', () => {
     expect(canonicalKey('https://x.test/img?w=640')).not.toBe(
       canonicalKey('https://x.test/img?w=1280'),
     );
+  });
+
+  it('drops what signs an address or limits its life, which changes with every answer', () => {
+    const signed = (query: string) => `https://cdn.test/course/lesson.mp4?id=4&${query}`;
+    expect(
+      canonicalKey(signed('Expires=1700000000&Signature=ab~&Key-Pair-Id=K1&Policy=e30_')),
+    ).toBe('https://cdn.test/course/lesson.mp4?id=4');
+    expect(
+      canonicalKey(signed('X-Amz-Date=20260101T000000Z&X-Amz-Expires=300&X-Amz-Signature=ab')),
+    ).toBe(canonicalKey(signed('hdnts=exp=1700000000~acl=/*~hmac=0a')));
+  });
+
+  it('keeps a signature where nothing else says which file is meant', () => {
+    const download = (signature: string) => `https://site.test/download?signature=${signature}`;
+    expect(canonicalKey(download('a'))).not.toBe(canonicalKey(download('b')));
   });
 
   it('keeps path case, which is significant on most servers', () => {
@@ -71,6 +86,12 @@ describe('playlistKey', () => {
     expect(playlistKey(plain('a.test', 'x'))).not.toBe(playlistKey(plain('a.test', 'y')));
   });
 
+  it('looks past a signature that is a folder of the path', () => {
+    const signed = (exp: number, hmac: string) =>
+      `https://vod.test/exp=${exp}~acl=%2F${id}%2F*~hmac=${hmac}/${id}/playlist.m3u8?omit=av1`;
+    expect(playlistKey(signed(17, 'aa'))).toBe(playlistKey(signed(18, 'bb')));
+  });
+
   it('does not take long words for an identifier', () => {
     const words = (host: string) => address(host, 'introduction-to-photography', 'v=1');
     expect(playlistKey(words('a.test'))).not.toBe(playlistKey(words('b.test')));
@@ -89,7 +110,7 @@ describe('playlistKeys', () => {
     expect(new Set(answer('a.test', 'north'))).toHaveLength(2);
     expect(answer('a.test', 'north')).toEqual(answer('b.test', 'south'));
     expect(answer('a.test', 'north')[0]).toBe(
-      playlistPath(`https://c.test/${id}low/rendition.m3u8?route=west`),
+      playlistNames(`https://c.test/${id}low/rendition.m3u8?route=west`).path,
     );
   });
 
@@ -112,9 +133,54 @@ describe('playlistKeys', () => {
     expect(new Set(playlistKeys([copy('one'), copy('two')]))).toHaveLength(1);
   });
 
+  it('knows a live playlist again each time that its player loads it', () => {
+    const live = 'https://cdn.test/live/720p/index.m3u8';
+    expect(playlistKey(`${live}?_HLS_msn=273&_HLS_part=2`)).toBe(playlistKey(live));
+    expect(playlistKey(`${live}?quality=high&_HLS_skip=YES`)).toBe(
+      playlistKey(`${live}?quality=high`),
+    );
+  });
+
   it('keeps whole addresses whose path has no identifier', () => {
     const plain = 'https://a.test/hls/720p.m3u8?route=north';
-    expect(playlistPath(plain)).toBeNull();
+    expect(playlistNames(plain).path).toBeNull();
     expect(playlistKeys([plain])).toEqual([canonicalKey(plain)]);
+  });
+});
+
+describe('identifiers in addresses', () => {
+  const id = 'b7Kq02mZxW9sLessonOne';
+
+  it('finds them in what a page writes next to a player', () => {
+    expect(identifiersIn(`{"video":"${id}","poster":"lesson-1.jpg"}`)).toEqual([id]);
+    expect(identifiersIn('lesson 12 of 40, uploaded 2026-12-01')).toEqual([]);
+  });
+
+  it('does not search every letter of a long text for a beginning', () => {
+    const letters = 'a'.repeat(50_000);
+    const started = performance.now();
+    expect(identifiersIn(letters)).toEqual([]);
+    expect(identifiersIn(`${letters}/${id}`)).toEqual([id]);
+    expect(playlistKey(`https://a.test/${letters}/x.m3u8`)).toContain(letters);
+    // About a millisecond for each. Trying them all takes over a second.
+    expect(performance.now() - started).toBeLessThan(500);
+  });
+
+  it('takes the last one of a path for the video', () => {
+    const account = '4b1f0c9e-7a42-4c1d-9b1e-2f6a8d3c5e7f';
+    const videoOf = (url: string) => playlistNames(url).identifier;
+    expect(videoOf(`https://a.test/${account}/${id}.m3u8?token=x`)).toBe(id);
+    expect(videoOf('https://a.test/hls/720p.m3u8')).toBeNull();
+  });
+
+  it('describes the kind of an address without what names the video', () => {
+    const quality = (host: string, ticket: string) =>
+      `https://${host}.video.test/v1/${ticket}/rendition.m3u8?signature=${ticket}`;
+    const shapeOf = (url: string) => playlistNames(url).shape;
+    expect(shapeOf(quality('east', id))).toBe('video.test/v1/*/rendition.m3u8');
+    expect(shapeOf(quality('west', 'c3Rt81nYvU6pLessonTwo'))).toBe(shapeOf(quality('east', id)));
+    expect(shapeOf(`https://stream.video.test/${id}.m3u8`)).toBe('video.test/*.m3u8');
+    // Without an identifier the address may be that of any video.
+    expect(shapeOf('https://a.test/hls/720p.m3u8')).toBeNull();
   });
 });

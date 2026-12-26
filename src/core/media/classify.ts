@@ -2,7 +2,7 @@ import { classifyScheme } from '../security/url';
 import { cleanText, hashString } from '../util/text';
 import { isAdHost } from './ads';
 import type { CandidateVariant, MediaCandidate } from './candidate';
-import { canonicalKey } from './canonical';
+import { canonicalKey, playlistKey } from './canonical';
 import {
   extensionForMime,
   extensionFromUrl,
@@ -16,6 +16,7 @@ import {
   type FormatCategory,
 } from './formats';
 import {
+  officialPlatform,
   providerFromEmbedUrl,
   providerFromMediaUrl,
   providerFromPageUrl,
@@ -23,17 +24,19 @@ import {
   type ProviderId,
   type ProviderInfo,
 } from './providers';
-import type {
-  Capability,
-  DetectionMethod,
-  DomSource,
-  MediaCategory,
-  PlayerDetails,
-  QualityVariant,
-  StreamInfo,
-  StreamProtocol,
-  SubtitleInfo,
-  UnsupportedInfo,
+import {
+  LOADED_SOURCES,
+  type Capability,
+  type DetectionMethod,
+  type DomSource,
+  type MediaCategory,
+  type PlayerDetails,
+  type QualityVariant,
+  type RejectionReason,
+  type StreamInfo,
+  type StreamProtocol,
+  type SubtitleInfo,
+  type UnsupportedInfo,
 } from './types';
 
 export interface ClassifiedMedia {
@@ -68,20 +71,28 @@ export interface ClassifiedMedia {
   player: PlayerDetails | null;
   /** The media element this came from, within its document. */
   elementKey: string | null;
+  /** What that element plays (see `MediaRecord.playback`). */
+  playback: string | null;
+  notFor: string[];
+  documentId: string | null;
+  requestedAt: number | null;
+  requestedAgainAt: number | null;
+  preview: boolean | null;
+  inherited: boolean | null;
   /** Audio or video that a script of the page fetched, not a media element or a link. */
   scripted: boolean;
 }
 
 export type ClassificationResult =
-  ClassifiedMedia | { kind: 'segment'; url: string } | { kind: 'ignore'; reason: string };
+  ClassifiedMedia | { kind: 'segment'; url: string } | { kind: 'ignore'; reason: RejectionReason };
 
 export interface ClassifyOptions {
   /** Longest data: URL (in characters) that is offered for download. */
   maxDataUrlLength?: number;
   /**
    * Address of the document the observation came from (the frame, or the top
-   * page). A player on a provider's own page (a YouTube watch page) belongs to
-   * that provider.
+   * page), or only its origin when no more is known. A player on a provider's own
+   * page (a YouTube watch page) belongs to that provider.
    */
   documentUrl?: string | null;
   /** Title of that document: on a provider's page for one video, the video's title. */
@@ -92,16 +103,23 @@ const DEFAULT_MAX_DATA_URL_LENGTH = 2_000_000;
 const RANGE_QUERY = /[?&](range|bytes|byterange)=/i;
 /**
  * Initialisation segments of fragmented MP4 streams ("init.mp4", "init_0.mp4",
- * "video-init.m4a", "init-stream1.mp4"): a header that players fetch before
- * the stream's fragments, never a video of its own.
+ * "video-init.m4a", "init-stream1.mp4"): a header that players, and browsers
+ * that play a stream themselves, fetch before the stream's fragments.
  */
 const INIT_SEGMENT_NAME =
   /(?:^|[-_.])init(?:ialization)?(?:[-_.]?(?:stream)?\d+)?\.(?:mp4|m4v|m4a|cmfv|cmfa)$/i;
+/**
+ * The pieces of a DASH stream as FFmpeg names them, some with the name of the
+ * film behind it: "init-stream0.webm", "chunk-0-00001.film.mp4".
+ */
+const FFMPEG_SEGMENT_NAME =
+  /^(?:init-(?:stream)?\d+|chunk-(?:stream)?\d+-\d{5,})\.(?:.+\.)?(?:mp4|webm)$/i;
 
-function isInitSegmentName(url: string): boolean {
+function isSegmentName(url: string): boolean {
   try {
     const path = new URL(url).pathname;
-    return INIT_SEGMENT_NAME.test(path.slice(path.lastIndexOf('/') + 1));
+    const name = path.slice(path.lastIndexOf('/') + 1);
+    return INIT_SEGMENT_NAME.test(name) || FFMPEG_SEGMENT_NAME.test(name);
   } catch {
     return false;
   }
@@ -139,13 +157,23 @@ function isOfficialOnlyMedia(url: string): boolean {
   }
 }
 
+/** The document an element is in. */
+type Place = Pick<MediaCandidate, 'frameUrl' | 'documentId'>;
+
 /**
  * Identity of a player record. Element players are keyed by their element, so
  * a player that replaces its Media Source address (on seeking or quality
- * changes) stays one record; embedded players by their address.
+ * changes) stays one record; embedded players by their address. Several frames
+ * may have one address and play different videos: their documents tell them apart.
  */
-export function playerKey(frameUrl: string | null, elementKey: string): string {
-  return `player:${frameUrl ? canonicalKey(frameUrl) : 'top'}#${elementKey}`;
+export function playerKey({ frameUrl, documentId }: Place, elementKey: string): string {
+  const frame = frameUrl ? (documentId ?? canonicalKey(frameUrl)) : 'top';
+  return `player:${frame}#${elementKey}`;
+}
+
+/** Identity of one thing that a media element plays. */
+export function playbackKey(place: Place, elementKey: string, play: number): string {
+  return `${playerKey(place, elementKey)}-${play}`;
 }
 
 /** Identity of the player that a page embeds from this address. */
@@ -160,6 +188,7 @@ export function unsupported(code: UnsupportedInfo['code']): UnsupportedInfo {
 const ELEMENT_CATEGORY: Partial<Record<DomSource, MediaCategory>> = {
   video: 'video',
   audio: 'audio',
+  source: 'video',
   img: 'image',
   picture: 'image',
   lazy: 'image',
@@ -184,7 +213,36 @@ export function classifyCandidate(
   if (scheme === 'data-media') {
     return classifyDataUrl(candidate, options.maxDataUrlLength ?? DEFAULT_MAX_DATA_URL_LENGTH);
   }
-  return classifyHttp(candidate);
+  const { documentUrl, documentTitle } = options;
+  return documentUrl && officialPlatform(documentUrl)
+    ? classifyOfficial(candidate, documentUrl, documentTitle ?? null)
+    : classifyHttp(candidate);
+}
+
+/**
+ * What a page or player of a platform loads that offers downloads only through
+ * its own tools. No video, sound or stream of it is offered: the player is
+ * listed instead, and says so. Pictures, subtitles and links are as elsewhere.
+ */
+function classifyOfficial(
+  candidate: MediaCandidate,
+  documentUrl: string,
+  documentTitle: string | null,
+): ClassificationResult {
+  const { domSource, elementKey } = candidate;
+  if (elementKey && domSource && LOADED_SOURCES.has(domSource)) {
+    const audio = domSource === 'audio';
+    const player = { started: true, encrypted: false, mediaSource: false, audio };
+    const shown = { ...candidate, url: documentUrl, variants: [], player };
+    return classifyPlayer(shown, documentUrl, documentTitle);
+  }
+  const found = classifyHttp(candidate);
+  const listed =
+    found.kind !== 'media' ||
+    domSource === 'link' ||
+    found.category === 'image' ||
+    found.category === 'subtitle';
+  return listed ? found : { kind: 'ignore', reason: 'official-platform' };
 }
 
 function classifyBlob(candidate: MediaCandidate): ClassificationResult {
@@ -243,7 +301,15 @@ function classifyPlayer(
   else if (embed) reason = 'embedded-player';
   else if (player.mediaSource) reason = 'blob-url';
   else reason = 'player-not-started';
-  const base = baseResult(candidate, candidate.url);
+  // A page about one video stays that while an advertisement runs in its player, whose size and
+  // length say nothing about the video.
+  const isCovered = !embed && provider?.videoId != null && candidate.adHint;
+  const base = baseResult(
+    isCovered
+      ? { ...candidate, adHint: false, width: null, height: null, duration: null }
+      : candidate,
+    candidate.url,
+  );
   const pageTitle = !embed && provider ? providerPageTitle(documentTitle, provider) : null;
   const fallbackTitle = provider
     ? `${provider.name} ${category}`
@@ -256,9 +322,7 @@ function classifyPlayer(
         : 'Video player';
   return {
     ...base,
-    key: embed
-      ? embedKey(candidate.url)
-      : playerKey(candidate.frameUrl, candidate.elementKey ?? ''),
+    key: embed ? embedKey(candidate.url) : playerKey(candidate, candidate.elementKey ?? ''),
     category,
     capability: 'none',
     unsupported: unsupported(reason),
@@ -289,6 +353,8 @@ function classifyDataUrl(candidate: MediaCandidate, maxLength: number): Classifi
   const tooLarge = candidate.url.length > maxLength;
   return {
     ...baseResult(candidate, candidate.url),
+    // What cannot be saved need not be kept: all of the file is in its address.
+    ...(tooLarge ? { url: `data:${mime},` } : {}),
     category: info.category,
     mime,
     container: extension,
@@ -373,17 +439,29 @@ function classifyHttp(candidate: MediaCandidate): ClassificationResult {
   }
 
   // Streaming players fetch fragments from script; media elements load whole files.
+  const isRequest = candidate.method === 'network' || candidate.method === 'resource-timing';
   const scriptFetched =
-    (candidate.method === 'network' || candidate.method === 'resource-timing') &&
+    isRequest &&
     candidate.requestType != null &&
     candidate.requestType !== 'media' &&
     candidate.requestType !== 'object';
   if (
     (category === 'video' || category === 'audio') &&
-    scriptFetched &&
-    (candidate.partialResponse || RANGE_QUERY.test(url) || isInitSegmentName(url))
+    ((scriptFetched && (candidate.partialResponse || RANGE_QUERY.test(url))) ||
+      (isRequest && isSegmentName(url)))
   ) {
     return { kind: 'segment', url };
+  }
+  // Pages show whole pictures. A script that asks for a piece of one measures the
+  // connection, as Wistia's player does. TIFF files, which browsers do not show, are
+  // the exception: scripts read them in pieces for what they hold.
+  if (
+    category === 'image' &&
+    mime !== 'image/tiff' &&
+    candidate.partialResponse &&
+    candidate.requestType === 'xmlhttprequest'
+  ) {
+    return { kind: 'ignore', reason: 'piece-of-image' };
   }
 
   const live = candidate.duration === Infinity ? true : null;
@@ -406,12 +484,15 @@ function classifyHttp(candidate: MediaCandidate): ClassificationResult {
 
   return {
     ...base,
+    key: category === 'stream' ? playlistKey(url) : base.key,
     category,
     mime,
     container,
     codecs,
-    width: best?.width ?? base.width,
-    height: best ? null : base.height,
+    width: category === 'audio' ? null : (best?.width ?? base.width),
+    height: category === 'audio' || best ? null : base.height,
+    // The size of a playlist says nothing about the media that it lists.
+    size: category === 'stream' ? null : base.size,
     capability,
     unsupported: unsupportedInfo,
     filename,
@@ -449,8 +530,11 @@ function baseResult(candidate: MediaCandidate, url: string): ClassifiedMedia {
     filename: 'media',
     variants: [],
     likelyAd: candidate.adHint || isAdHost(url) || isAdHost(candidate.frameUrl),
+    // Pages also link a picture to itself, with other tracking parameters in the address.
     thumbnailOf:
-      candidate.thumbnailOf && classifyScheme(candidate.thumbnailOf) === 'http'
+      candidate.thumbnailOf &&
+      classifyScheme(candidate.thumbnailOf) === 'http' &&
+      canonicalKey(candidate.thumbnailOf) !== canonicalKey(url)
         ? candidate.thumbnailOf
         : null,
     subtitle: candidate.track
@@ -467,6 +551,16 @@ function baseResult(candidate: MediaCandidate, url: string): ClassifiedMedia {
     provider: providerFromMediaUrl(url),
     player: null,
     elementKey: candidate.elementKey,
+    playback:
+      candidate.elementKey && candidate.play != null
+        ? playbackKey(candidate, candidate.elementKey, candidate.play)
+        : null,
+    notFor: candidate.notFor.map(({ element, play }) => playbackKey(candidate, element, play)),
+    documentId: candidate.documentId,
+    requestedAt: candidate.requestedAt,
+    requestedAgainAt: candidate.requestedAgainAt,
+    preview: candidate.preview,
+    inherited: candidate.inherited,
     scripted: false,
   };
 }

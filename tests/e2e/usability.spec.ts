@@ -123,6 +123,31 @@ function faintTexts(page: Page): Promise<string[]> {
 }
 
 test.describe('small windows, long names and long lists', () => {
+  test('menus are in full view, whichever row they belong to', async ({ mg }) => {
+    const popup = await mg.popupFor(await mg.openPage('/audio.html'));
+    const size = { width: 1000, height: 520 };
+    for (const view of [popup, await mg.extensionPage('manager.html#library', size)]) {
+      const buttons = view.getByRole('button', { name: 'More actions' });
+      await expect(buttons.nth(5)).toBeVisible();
+      for (const button of await buttons.all()) {
+        await button.click();
+        for (const item of await view.getByRole('menuitem').all()) {
+          await expect(item).toBeInViewport({ ratio: 1 });
+        }
+        await view.keyboard.press('Escape');
+      }
+    }
+  });
+
+  test('a menu closes when its row moves away under it', async ({ mg }) => {
+    const popup = await mg.popupFor(await mg.openPage('/crowded.html'));
+    await popup.getByRole('button', { name: 'More actions' }).first().click();
+    await expect(popup.getByRole('menu')).toBeVisible();
+    await popup.mouse.move(60, 500);
+    await popup.mouse.wheel(0, 200);
+    await expect(popup.getByRole('menu')).toBeHidden();
+  });
+
   test('the popup shows everything without sideways scrolling', async ({ mg }) => {
     const page = await crowdedSession(mg);
     const popup = await mg.popupFor(page);
