@@ -295,7 +295,7 @@ export interface MediaRecord {
    * its subtitles share this until the element goes on to something else.
    */
   playback?: string | null;
-  /** What other media elements share with it that play the same file. */
+  /** The same of other elements that play this file, and of what the element played before. */
   playedAlso?: string[];
   /** Playlists: what did not ask for it (see `playback`), as it had all of its video by then. */
   notFor?: string[];

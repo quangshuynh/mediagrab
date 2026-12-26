@@ -222,6 +222,25 @@ describe('groupAssets', () => {
       ]);
     });
 
+    it('still does when the player tries one format after the other', () => {
+      const [, file, first] = named() as [MediaRecord, MediaRecord, MediaRecord];
+      const second = played('https://a.test/lesson-1.mpd', 'm1', { domSource: 'source' });
+      const tries = (one: MediaRecord, play: number) =>
+        mergeRecord(
+          one,
+          media(one.url, { method: 'resource-timing', elementKey: 'm1', play }),
+          ++clock,
+        );
+      const shows = { ...player('m1', 'Lesson 1'), playback: tries(first, 3).playback! };
+      expect(outlines(tied(shows, file, tries(first, 2), tries(second, 3)))).toEqual([
+        {
+          primary: 'Lesson 1',
+          player: 'Lesson 1',
+          alternatives: ['lesson-1.mp4', `${LESSON}.m3u8`],
+        },
+      ]);
+    });
+
     it('gives way to the file when the server refuses it', () => {
       const [shows, file, lesson] = tied(...named()) as [MediaRecord, MediaRecord, MediaRecord];
       const failure = {

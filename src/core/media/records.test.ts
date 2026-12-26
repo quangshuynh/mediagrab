@@ -258,6 +258,30 @@ describe('mergeRecord', () => {
       expect(mergeRecord(tied, asked('m2'), 3000).playedAlso).toEqual([]);
     });
 
+    it('adds to what the page has named it for', () => {
+      // An element tries the formats that the page names for its video one after the other.
+      const named = record(asked('m1', { method: 'dom', domSource: 'source' }));
+      expect(mergeRecord(named, asked('m1', { play: 2 }), 2000)).toMatchObject({
+        playback: 'player:top#m1-2',
+        playedAlso: ['player:top#m1-1'],
+      });
+      // However often it is played again, this is not forgotten.
+      const often = Array.from({ length: 20 }, (_, index) => index + 2).reduce(
+        (one, play) => mergeRecord(one, asked('m1', { play }), 1000 + play),
+        named,
+      );
+      expect(often.playedAlso).toHaveLength(8);
+      expect(often.playedAlso).toEqual(
+        expect.arrayContaining(['player:top#m1-1', 'player:top#m1-20']),
+      );
+      // Subtitles are those of what it plays now.
+      const track = (play: number) =>
+        classify('https://cdn.test/en.vtt', { domSource: 'track', elementKey: 'm1', play });
+      const next = mergeRecord(record(track(1)), track(2), 2000);
+      expect(next.playback).toBe('player:top#m1-2');
+      expect(next.playedAlso ?? []).toEqual([]);
+    });
+
     it('stays when others who do not know report the playlist', () => {
       const tied = record(asked('m1'));
       for (const other of [

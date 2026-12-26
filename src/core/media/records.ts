@@ -183,7 +183,7 @@ export function askedAt(record: MediaRecord): number {
   return record.requestedAt ?? record.detectedAt;
 }
 
-/** Pages rarely show one file in more places than this. */
+/** Pages rarely show one file in more places than this. The first and the latest are kept. */
 const MAX_PLACES = 8;
 
 /** The media element that plays it. */
@@ -207,10 +207,12 @@ export function documentOf({ tabId, pageKey }: MediaRecord): string {
 }
 
 /**
- * What it was loaded for. Several media elements may play the same file: the
- * latest content of each is kept. Who asked for a playlist is decided anew by
- * its page whenever another player begins: the latest word counts, also when
- * the page can no longer tell.
+ * What it was loaded for. Several media elements may play the same file, and
+ * one element may try the formats that the page names for its video one after
+ * the other: files keep all of this, players and subtitles only what is latest
+ * for each element. Who asked for a playlist is decided anew by its page
+ * whenever another player begins: the latest word counts, also when the page
+ * can no longer tell.
  */
 function mergeTies(
   existing: MediaRecord,
@@ -222,14 +224,14 @@ function mergeTies(
   }
   const ruledOut = notFor.length > 0 ? { notFor } : {};
   if (playback == null) return ruledOut;
+  const isFile = !existing.player && existing.category !== 'subtitle';
+  const isOther = (known: string) =>
+    isFile ? known !== playback : elementOf(known) !== elementOf(playback);
   const others = [existing.playback, ...(existing.playedAlso ?? [])].filter(
-    (known): known is string => known != null && elementOf(known) !== elementOf(playback),
+    (known): known is string => known != null && isOther(known),
   );
-  return {
-    playback,
-    ...(others.length > 0 ? { playedAlso: others.slice(0, MAX_PLACES) } : {}),
-    ...ruledOut,
-  };
+  if (others.length > MAX_PLACES) others.splice(MAX_PLACES - 1, others.length - MAX_PLACES);
+  return { playback, ...(others.length > 0 ? { playedAlso: others } : {}), ...ruledOut };
 }
 
 /** With a new address, a stream whose address had expired can be read again. */

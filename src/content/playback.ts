@@ -265,25 +265,23 @@ export class PlaybackLog {
   private askingFor(request: PlaylistRequest, players: Content[]): Content[] {
     const isThere = ({ startedAt }: Content) => (startedAt ?? 0) <= request.at;
     const there = players.filter(isThere);
-    if (there.length === 0) {
-      const asking = players.filter((content) => this.openingOf(content)?.key === request.key);
-      return asking.length > 0 ? asking : players;
-    }
     const goesOn = ({ element }: Content) => there.some((one) => one.element === element);
     const next = players.filter((content) => {
       if (isThere(content)) return false;
       const opening = this.openingOf(content);
+      if (opening?.key === request.key) return true;
+      if (there.length === 0) return false;
       // Its element may come to the page only after it has asked for more.
-      if (opening && (opening.key === request.key || isLearnedFrom(request, opening))) return true;
+      if (opening && isLearnedFrom(request, opening)) return true;
       // With several new players it is not certain which of them began with what.
       return !request.rendition && !goesOn(content) && isJustBefore(request, content);
     });
+    if (there.length + next.length === 0) return players;
     // An element that began anew with this did not ask for it before.
     const begun = next.filter((content) => isJustBefore(request, content));
-    return [
-      ...there.filter(({ element }) => begun.every((content) => content.element !== element)),
-      ...next,
-    ];
+    return [...there, ...next].filter((content) =>
+      begun.every(({ element, play }) => element !== content.element || play <= content.play),
+    );
   }
 
   /**
@@ -346,13 +344,15 @@ export class PlaybackLog {
     if (named.length > 0) {
       const then = named.filter((content) => began(content, request) || mayLast(content, at));
       if (!byBrowser && then.every((content) => isOver(content, at))) {
-        // Asked for once more when its element began anew, and nothing else since: it goes on there.
-        const next = this.playersAt(request).find(
+        // Asked for once more when its element began anew, and nothing else since: it goes on there,
+        // unless the page names another stream for that.
+        const anew = this.playersAt(request).filter(
           (content) =>
             began(content, request) &&
-            !named.includes(content) &&
+            !content.addresses.some((address) => PLAYLIST_PATTERN.test(address)) &&
             named.some(({ element }) => element === content.element),
         );
+        const [next] = this.askingFor(request, anew);
         const first = next && !others.some((other) => other.content === next);
         if (first) return { content: next, possible: [] };
       }

@@ -310,6 +310,37 @@ describe('PlaybackLog', () => {
       expect(log.playlists().map(({ content }) => content?.element)).toEqual(['m1', 'm1']);
     });
 
+    it.each([
+      ['has begun to load', 5840, 5874, 5883],
+      ['is about to load', 5817, 5823, 5830],
+    ])(
+      'are played by what an element begins with once more, asked for when it %s',
+      (_when, askedAt, answeredAt, nextAt) => {
+        chooses([STREAM, FILE], 100);
+        // The script takes the element, reads the stream, and begins anew with the answer. The
+        // page no longer names any files.
+        streams('first', [], 5820);
+        log.noteRequest(STREAM, askedAt, false, answeredAt);
+        expect(log.playlists()).toMatchObject([{ url: STREAM, content: { play: 2 } }]);
+        streams('second', [], nextAt);
+        expect(log.playlists()).toMatchObject([{ url: STREAM, content: { play: 3 } }]);
+      },
+    );
+
+    it('do not go on in what the page names another stream for', () => {
+      streams('one', [STREAM, FILE], 100);
+      log.noteRequest(STREAM, 110);
+      // A last request for the video before, just when the next one begins.
+      streams('two', [NEXT], 60_000);
+      log.noteRequest(STREAM, 60_005);
+      log.noteRequest(NEXT, 60_010);
+      const shown = log.playlists().map(({ url, content }) => [url, content?.play]);
+      expect(shown).toEqual([
+        [STREAM, 1],
+        [NEXT, 2],
+      ]);
+    });
+
     it('are played once more by the next player, unless that asked for something else', () => {
       streams('one', [STREAM], 100);
       log.noteRequest(STREAM, 110);

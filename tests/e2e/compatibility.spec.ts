@@ -185,6 +185,24 @@ test.describe('an advertisement in the player of a film', () => {
   });
 });
 
+test.describe('a video that is put away until it is started', () => {
+  test('stays one entry with all its formats while a script plays one of them', async ({ mg }) => {
+    const page = await mg.openPage('/players/put-away.html');
+    const popup = await mg.popupFor(page);
+    const entries = popup.getByRole('list', { name: 'Detected media' }).locator(':scope > li');
+    await expect(entries).toHaveCount(1);
+    await expect(entries).toContainText('Also as HLS and WEBM');
+
+    await page.bringToFront();
+    await page.getByRole('button', { name: 'Play The Landing' }).click();
+    await expect(entries.first()).toContainText("Shown in the page's player.");
+    await expect(entries).toHaveCount(1);
+    for (const fact of ['The Landing', 'HLS', '0:03', 'Also as WEBM and MP4']) {
+      await expect(entries).toContainText(fact);
+    }
+  });
+});
+
 test.describe('redirected files', () => {
   test('lists a file under the address of the page, not of the server it leads to', async ({
     mg,
