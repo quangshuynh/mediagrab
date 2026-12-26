@@ -422,7 +422,12 @@ describe('classifyCandidate: streams and segments', () => {
     'https://cdn.x.test/v/720p-init.mp4?token=t',
     'https://cdn.x.test/v/audio_init-2.m4a',
     'https://cdn.x.test/v/init-stream1.mp4',
-  ])('treats the initialisation segment %s as one, whoever fetches it for a stream', (url) => {
+    // As FFmpeg names the pieces of a DASH stream, also with the name of the film behind it.
+    'https://cdn.x.test/v/init-stream0.webm',
+    'https://cdn.x.test/v/chunk-stream0-00001.webm',
+    'https://cdn.x.test/v/init-0.film.3x1080p.vp9.fmp4.mp4',
+    'https://cdn.x.test/v/chunk-1-00012.film.3x1080p.vp9.fmp4.mp4',
+  ])('treats the piece %s of a stream as one, whoever fetches it', (url) => {
     for (const method of ['network', 'resource-timing'] as const) {
       // Browsers play some streams themselves.
       for (const requestType of ['xmlhttprequest', 'media']) {
@@ -434,6 +439,15 @@ describe('classifyCandidate: streams and segments', () => {
   it('keeps files named like segments when the page shows them', () => {
     const url = 'https://cdn.x.test/v/init.mp4';
     expect(classifyCandidate(candidate(url, { domSource: 'video' })).kind).toBe('media');
+  });
+
+  it('keeps films whose names only remind of a segment', () => {
+    for (const name of ['chunk-1.mp4', 'chunk-2-2024.mp4', 'a-chunk-0-00001.mp4', 'init-1a.mp4']) {
+      const found = classifyCandidate(
+        candidate(`https://cdn.x.test/v/${name}`, { method: 'network', requestType: 'media' }),
+      );
+      expect(found.kind, name).toBe('media');
+    }
   });
 
   it('keeps whole files fetched by scripts, unless the response was partial', () => {

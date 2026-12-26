@@ -108,11 +108,18 @@ const RANGE_QUERY = /[?&](range|bytes|byterange)=/i;
  */
 const INIT_SEGMENT_NAME =
   /(?:^|[-_.])init(?:ialization)?(?:[-_.]?(?:stream)?\d+)?\.(?:mp4|m4v|m4a|cmfv|cmfa)$/i;
+/**
+ * The pieces of a DASH stream as FFmpeg names them, some with the name of the
+ * film behind it: "init-stream0.webm", "chunk-0-00001.film.mp4".
+ */
+const FFMPEG_SEGMENT_NAME =
+  /^(?:init-(?:stream)?\d+|chunk-(?:stream)?\d+-\d{5,})\.(?:.+\.)?(?:mp4|webm)$/i;
 
-function isInitSegmentName(url: string): boolean {
+function isSegmentName(url: string): boolean {
   try {
     const path = new URL(url).pathname;
-    return INIT_SEGMENT_NAME.test(path.slice(path.lastIndexOf('/') + 1));
+    const name = path.slice(path.lastIndexOf('/') + 1);
+    return INIT_SEGMENT_NAME.test(name) || FFMPEG_SEGMENT_NAME.test(name);
   } catch {
     return false;
   }
@@ -441,7 +448,7 @@ function classifyHttp(candidate: MediaCandidate): ClassificationResult {
   if (
     (category === 'video' || category === 'audio') &&
     ((scriptFetched && (candidate.partialResponse || RANGE_QUERY.test(url))) ||
-      (isRequest && isInitSegmentName(url)))
+      (isRequest && isSegmentName(url)))
   ) {
     return { kind: 'segment', url };
   }
