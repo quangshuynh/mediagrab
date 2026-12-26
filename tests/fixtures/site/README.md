@@ -24,6 +24,10 @@ while the markup goes on naming the stream of the first. In
 `players/preroll.html` a script plays an advertisement in the player of a film,
 before the browser goes back to the file that the markup names.
 
+`players/put-away.html` takes its video out of the page until someone starts it, as
+Wikipedia's player does. The video comes back without the formats that the markup
+named, and a script plays the first of them.
+
 The streams come from `/signed/` in `tests/server/serve.mjs`. The page makes its
 tokens when it needs them, so there is none in the repository; they are plain
 data and protect nothing.
