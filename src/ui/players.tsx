@@ -43,13 +43,15 @@ export async function allowAndRescan(
 export function PlayerNotice({
   record,
   status,
+  seeAll = null,
   onRescan,
 }: {
   record: MediaRecord;
   status: PlayerStatus;
+  seeAll?: string | null;
   onRescan: () => void;
 }) {
-  const guidance = playerGuidance(record, status);
+  const guidance = playerGuidance(record, status, seeAll);
   const Icon = STATUS_ICONS[status];
   const host = guidance.accessUrl ? siteDomain(guidance.accessUrl) : null;
   return (

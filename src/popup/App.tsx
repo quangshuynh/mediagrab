@@ -20,7 +20,12 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { GrabNote, ScanResponse, TabStateResponse } from '../core/api';
-import { statusContext, summarizeDiagnostics, type DiagnosticsSummary } from '../core/diagnostics';
+import {
+  howToSeeAll,
+  statusContext,
+  summarizeDiagnostics,
+  type DiagnosticsSummary,
+} from '../core/diagnostics';
 import type { DownloadJob } from '../core/download/types';
 import { groupAssets, membersOf, type Asset } from '../core/media/assets';
 import {
@@ -442,6 +447,7 @@ export function PopupApp() {
                       ? playerStatus(asset.player ?? asset.primary, context)
                       : null
                   }
+                  seeAll={tabState && howToSeeAll(tabState)}
                   note={playerNote(asset, (id) => records.get(id))}
                   checking={checking.has(asset.id)}
                   jobs={jobsByMedia}
@@ -627,6 +633,7 @@ function MediaRow({
   asset,
   place,
   status,
+  seeAll,
   note,
   checking,
   jobs,
@@ -641,6 +648,8 @@ function MediaRow({
   place: string | null;
   /** Set when there is a player: what MediaGrab can tell about the video it shows. */
   status: PlayerStatus | null;
+  /** How MediaGrab would see what the page loaded before it came. */
+  seeAll: string | null;
   /** Which player shows the stream. */
   note: string | null;
   checking: boolean;
@@ -697,7 +706,7 @@ function MediaRow({
         ) : null}
         {record.hidden ? <p className="mt-0.5 text-[11px] text-muted">Hidden</p> : null}
         {status && (!asset.player || SPEAKS_FOR_ITSELF.has(status)) ? (
-          <PlayerNotice record={player} status={status} onRescan={onRescan} />
+          <PlayerNotice record={player} status={status} seeAll={seeAll} onRescan={onRescan} />
         ) : (
           <UnsupportedReason record={record} />
         )}

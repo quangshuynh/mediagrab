@@ -22,7 +22,12 @@ export interface PlayerGuidance {
   rescan: boolean;
 }
 
-export function playerGuidance(record: MediaRecord, status: PlayerStatus): PlayerGuidance {
+/** `seeAll`: how MediaGrab would see what the page loaded before it came (see `howToSeeAll`). */
+export function playerGuidance(
+  record: MediaRecord,
+  status: PlayerStatus,
+  seeAll: string | null = null,
+): PlayerGuidance {
   const provider = record.provider ? PROVIDERS[record.provider] : null;
   const name = provider?.name ?? null;
   const watch = record.player?.watchUrl
@@ -86,21 +91,18 @@ export function playerGuidance(record: MediaRecord, status: PlayerStatus): Playe
         ...base,
         text: 'MediaGrab found a stream on this page, but could not read it. It is listed separately, with the reason.',
       };
-    case 'source-unavailable':
+    case 'source-unavailable': {
+      const next = `Start playback, then scan again.${seeAll ? ` If that finds nothing, ${seeAll}.` : ''}`;
+      let text = `MediaGrab has not seen the file this player loads. ${next}`;
       if (record.player?.kind === 'embed') {
-        return {
-          ...base,
-          text: `MediaGrab can read this player but has not seen a file or unencrypted stream it can save. Start playback, then scan again.${owner}`,
-          rescan: true,
-        };
+        text = `MediaGrab can read this player but has not seen a file or unencrypted stream it can save. ${next}${owner}`;
+      } else if (record.player?.mediaSource) {
+        // It plays, so the page has loaded its stream already.
+        text = `The page plays this in pieces through Media Source Extensions, and MediaGrab has not seen a stream behind it.${
+          seeAll ? ` The page may have loaded it before you opened MediaGrab: ${seeAll}.` : ''
+        }`;
       }
-      return {
-        ...base,
-        text: record.player?.mediaSource
-          ? (record.unsupported?.message ??
-            'The page plays this through Media Source Extensions, which cannot be saved directly.')
-          : 'MediaGrab has not seen the file this player loads. Start playback, then scan again.',
-        rescan: true,
-      };
+      return { ...base, text, rescan: true };
+    }
   }
 }

@@ -226,6 +226,20 @@ export function summarizeDiagnostics(state: TabStateResponse): DiagnosticsSummar
   };
 }
 
+/**
+ * What lets MediaGrab see all that a page loads, on a page that it came to late: a stream that the
+ * page had loaded by then can have gone unseen. Null when it was there from the beginning.
+ */
+export function howToSeeAll(
+  page: Pick<TabStateResponse, 'autoDetect' | 'hostAccess' | 'diagnostics'>,
+): string | null {
+  if (!page.diagnostics.startedLate) return null;
+  if (page.autoDetect) return 'reload the page';
+  return page.hostAccess === 'none'
+    ? 'choose "Detect automatically here", then reload the page'
+    : 'turn on automatic detection for this site in Settings, then reload the page';
+}
+
 function rescanReason(
   state: TabStateResponse,
   status: PageStatus,
@@ -252,12 +266,13 @@ function rescanReason(
   if (status === 'no-media' && frames.some((frame) => !frame.readable && frame.player == null)) {
     return "If the video plays inside an embedded frame, allow access to that frame's site, then scan again.";
   }
-  if (
-    state.diagnostics.resourceBufferFull &&
-    state.diagnostics.startedLate &&
-    status !== 'stream'
-  ) {
-    return 'The page made more requests than the browser keeps before MediaGrab started, so a stream may have been missed. Allow MediaGrab on this site and reload the page.';
+  const remedy = howToSeeAll(state);
+  const { resourceBufferFull } = state.diagnostics;
+  if (remedy && (status === 'source-unavailable' || (resourceBufferFull && status !== 'stream'))) {
+    const cause = resourceBufferFull
+      ? 'The page made more requests than the browser keeps before MediaGrab started'
+      : 'MediaGrab started after the page had loaded';
+    return `${cause}, so a stream may have been missed. To find it, ${remedy}.`;
   }
   return null;
 }

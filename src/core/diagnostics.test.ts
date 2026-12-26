@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { TabStateResponse } from './api';
-import { diagnosticsReport, summarizeDiagnostics } from './diagnostics';
+import { diagnosticsReport, howToSeeAll, summarizeDiagnostics } from './diagnostics';
 import { pageStatus, playerStatus } from './media/status';
 import type { MediaRecord, PlayerDetails, PlayerLink, StreamFailure } from './media/types';
 
@@ -423,7 +423,32 @@ describe('summarizeDiagnostics', () => {
       }),
     );
     expect(summary.status).toBe('source-unavailable');
-    expect(summary.rescan).toMatch(/reload the page/);
+    expect(summary.rescan).toMatch(/more requests than the browser keeps.*reload the page/);
+  });
+
+  it('says how a stream is found that the page had loaded before MediaGrab was opened', () => {
+    const advice = (startedLate: boolean, access: Partial<TabStateResponse> = {}) => {
+      const page = state([player({ kind: 'element', started: true, mediaSource: true })], {
+        diagnostics: {
+          frames: [],
+          rejected: {},
+          lastScanAt: 1,
+          resourceBufferFull: false,
+          startedLate,
+          detectorFrames: 1,
+        },
+        ...access,
+      });
+      return [howToSeeAll(page), summarizeDiagnostics(page).rescan];
+    };
+    const [forPlayer, forPage] = advice(true);
+    expect(forPlayer).toBe('choose "Detect automatically here", then reload the page');
+    expect(forPage).toMatch(/after the page had loaded.*"Detect automatically here"/);
+    // The popup offers that button only where it would change something.
+    expect(advice(true, { hostAccess: 'site' })[0]).toMatch(/^turn on .* in Settings, then reload/);
+    expect(advice(true, { hostAccess: 'site', autoDetect: true })[0]).toBe('reload the page');
+    // It has seen all requests: a new scan would not find more.
+    expect(advice(false)).toEqual([null, null]);
   });
 
   it('tells a stream whose server needs access from a player in a frame that does', () => {

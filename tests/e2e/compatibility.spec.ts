@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import type { MediaRecord } from '../../src/core/media/types';
-import { expect, fixtureFile, sha256, test, until } from './harness';
+import { expect, fixtureFile, sha256, SITE, test, until } from './harness';
 
 /**
  * Delivery patterns seen on real sites: media behind extensionless or
@@ -207,6 +207,33 @@ test.describe('redirected files', () => {
     expect(sha256(await savedFile(job?.finalPath ?? ''))).toBe(
       sha256(fixtureFile('media/video/sample.mp4')),
     );
+  });
+});
+
+test.describe('a stream that the page loaded before MediaGrab was opened', () => {
+  test('is found by following what the popup says', async ({ mg }) => {
+    const page = await mg.openPage('/empty.html');
+    await mg.setInBrowser({ hostAccess: 'ON_CLICK' });
+    await page.goto(`${SITE}/players/heavy-stream.html`);
+    const isLoaded = () =>
+      page.waitForFunction(() => (document.querySelector('video')?.readyState ?? 0) >= 1);
+    await isLoaded();
+    await mg.triggerAction(page);
+    const popup = await mg.popupFor(page);
+    const entries = popup.getByRole('list', { name: 'Detected media' }).locator(':scope > li');
+    await expect(entries).toHaveCount(1);
+    await expect(entries).toContainText(
+      'choose "Detect automatically here", then reload the page.',
+    );
+    await expect(popup.getByRole('button', { name: 'Detect automatically here' })).toBeVisible();
+
+    // A test cannot answer the browser's question, but it can allow it on the extensions page.
+    await mg.setInBrowser({ hostAccess: 'ON_ALL_SITES' });
+    await expect(entries).toContainText('before you opened MediaGrab: reload the page.');
+    await page.reload();
+    await isLoaded();
+    await expect(entries.first()).toContainText('HLS');
+    await expect(entries.first()).toContainText("Shown in the page's player.");
   });
 });
 
