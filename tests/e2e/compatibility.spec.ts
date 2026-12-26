@@ -146,11 +146,11 @@ test.describe('streams played by the browser', () => {
       '/joined/single/sound/main.mp4',
     ]);
 
-    // The manifest says where the qualities are.
+    // The manifest says where the qualities are. Until it is read, the files are listed.
     const popup = await mg.popupFor(page);
     const list = popup.getByRole('list', { name: 'Detected media' });
-    await expect(list.getByRole('button', { name: 'Download', exact: true })).toBeVisible();
     await expect(list.locator(':scope > li')).toHaveCount(1);
+    await expect(list.getByRole('button', { name: 'Download', exact: true })).toBeVisible();
     const [stream, ...others] = (await mg.tabState(tabId)).records;
     expect(others).toEqual([]);
     await mg.download(stream ? [stream] : []);
