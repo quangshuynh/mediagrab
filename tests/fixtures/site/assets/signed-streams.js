@@ -20,7 +20,7 @@
       run: options.get('run') ?? '',
       issued: performance.now(),
     };
-    const name = options.has('named') ? `${asset}/${options.get('named')}` : asset;
+    const name = options.has('named') ? `${asset}/variant` : asset;
     return `${delivery}/signed/${name}.m3u8?token=${encode({ typ: 'JWT' })}.${encode(claims)}.fixture`;
   }
 

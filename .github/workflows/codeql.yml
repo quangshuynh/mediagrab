@@ -6,6 +6,8 @@ on:
   pull_request:
   schedule:
     - cron: '17 4 * * 1'
+  # Scans a whole branch, which a pull request does not: see docs/releasing.md.
+  workflow_dispatch:
 
 permissions:
   contents: read

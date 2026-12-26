@@ -108,7 +108,7 @@ parameters of its address choose what happens:
 | `framed=stays`, `framed=anew` | The lessons play in a frame of the service: the same one for all, or one for each        |
 | `anonymous`                   | Nothing near a player says which video it shows                                          |
 | `fragments`                   | The address names the lesson after its `#`                                               |
-| `delivery=ORIGIN`, `run=NAME` | Which server delivers the streams; a mark for the requests of one test in its log        |
+| `run=NAME`                    | A mark for the requests of one test in the server's log                                  |
 
 The server writes down each request. Tests read that log to prove what the popup
 cannot show: that a server which refuses is asked once, that an expired address is

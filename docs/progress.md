@@ -297,4 +297,4 @@ one lesson with a short preview clip.
 - 🟡 Downloads from public pages were not repeated with this version; they are on the list of [manual checks](testing.md#manual-checks-before-a-release)
 - ✅ Release candidate built, verified, installed in clean profiles, and 1.0.0 updated to it
 - ✅ Documentation and screenshots
-- ⏭️ Publishing version 1.1.0 (needs the maintainer's approval)
+- ✅ Version 1.1.0 ready to be published; the [releases page](https://github.com/quangshuynh/mediagrab/releases) shows which versions are
