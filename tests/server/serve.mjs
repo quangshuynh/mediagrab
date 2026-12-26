@@ -103,6 +103,15 @@ function wait(ms) {
   return new Promise((done) => setTimeout(done, ms < MAX_WAIT_MS ? ms : MAX_WAIT_MS));
 }
 
+/** The text of a file, or null where there is none. */
+function readText(path) {
+  try {
+    return readFileSync(path, 'utf8');
+  } catch {
+    return null;
+  }
+}
+
 /** Plain data written like the opaque parts of signed addresses. Nothing here is secret. */
 function encodeClaims(claims) {
   return Buffer.from(JSON.stringify(claims)).toString('base64url');
@@ -207,20 +216,21 @@ function createSignedDelivery() {
     const playlist = master ? `/media/hls/${folder}/master.m3u8` : String(claims.playlist);
     const path = master || file === 'rendition.m3u8' ? playlist : `${dirname(playlist)}/${file}`;
     const absolute = safePath(path);
-    if (!absolute || !existsSync(absolute) || !statSync(absolute).isFile()) {
-      response.writeHead(404, { 'Content-Type': 'text/plain' }).end('Not found');
-      return;
-    }
-    if (!absolute.endsWith('.m3u8')) {
+    const piece = !path.endsWith('.m3u8');
+    if (piece && absolute && existsSync(absolute) && statSync(absolute).isFile()) {
       sendFile(request, response, absolute);
       return;
     }
+    const text = piece || !absolute ? null : readText(absolute);
+    if (text == null) {
+      response.writeHead(404, { 'Content-Type': 'text/plain' }).end('Not found');
+      return;
+    }
     answers += 1;
-    const text = readFileSync(absolute, 'utf8');
     const answer = master
       ? rewrite(text, (uri) => renditionAddress(request, claims, `${dirname(playlist)}/${uri}`))
       : rewrite(text, (uri) => `${uri}?skid=default&signature=${hash(`${first}/${uri}`)}`);
-    setTimeout(() => send(response, answer), Math.min(Number(claims.wait) || 0, 30_000));
+    void wait(Number(claims.wait) || 0).then(() => send(response, answer));
   };
 }
 
