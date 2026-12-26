@@ -42,15 +42,19 @@ otherwise the stream's own format.
 
 ## How a stream is downloaded
 
-1. When a stream appears in the popup or manager, MediaGrab reads its manifest
-   (and, for HLS, the first media playlist) to list the qualities and tracks.
-   This request goes to the stream's own server, as the page's player does.
+1. When streams appear in the popup or manager, MediaGrab reads the manifests of the
+   first eight (and, for HLS, the first media playlist of each) to list the
+   qualities and tracks. The others are read when you ask for them or download them.
+   These requests go to the stream's own server, as the page's player's do. A
+   request that the server refused is not repeated by itself.
 2. You choose a quality (the default follows _Preferred stream quality_) and,
    where offered, an audio track and subtitles, then click _Download_.
-3. The service worker starts an offscreen document. It fetches up to four
-   segments at a time and writes them in order into a temporary file in the
-   browser's origin private file system. At most 8 MB per segment wait in
-   memory; a segment may be as large as the whole film.
+3. The service worker starts an offscreen document. It asks for the first segment
+   alone. When its server may not be read, MediaGrab tries once more, then says which
+   site needs your permission, and goes on once you have given it. After the first
+   segment it fetches up to four at a time and writes them in order into a
+   temporary file in the browser's origin private file system. At most 8 MB per
+   segment wait in memory; a segment may be as large as the whole film.
    A slow server is no reason to give up, only a silent one: after 30 seconds
    without any data, or when the connection breaks, the segment continues where
    it stopped. The download fails when three attempts in a row bring nothing.
@@ -146,8 +150,10 @@ ffmpeg -i "Title.webm" -i "Title (audio).webm" -c copy "Title (joined).webm"
 
 ## Limits worth knowing
 
-- Signed stream URLs expire. If a download fails partway with access errors,
-  reload the page and start again.
+- Signed stream addresses expire. When those of the chosen quality have expired
+  before a download starts, MediaGrab asks the stream's manifest for new ones, once,
+  and keeps your choice. If the manifest's own address has expired too, reload the
+  page, start the video and click _Retry_: the download then uses the new address.
 - Quality labels and sizes come from the manifest. Sizes are estimates
   (bitrate × duration) and are marked with "≈".
 - MediaGrab copies streams into MP4 but never re-encodes. A transport stream

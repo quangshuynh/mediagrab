@@ -47,8 +47,8 @@ sha256sum mediagrab-*.zip   # macOS: shasum -a 256 mediagrab-*.zip
 
 - **At installation:** only "Manage your downloads". MediaGrab has no access
   to any website at this point.
-- **When you click the button:** nothing. The click itself lets MediaGrab read
-  that one tab until it navigates elsewhere.
+- **When you click the button, use its shortcut or choose _Save with MediaGrab_:**
+  nothing. The click itself lets MediaGrab read the page that is open in that tab.
 - **When you choose _Detect automatically here_:** the browser asks whether
   MediaGrab may read and change data on that site. Allow it to have MediaGrab
   watch the site's pages as you browse. Allowed sites are listed under

@@ -9,13 +9,16 @@ can check that claim against the source code.
 
 ### Web pages
 
-MediaGrab reads a page only when you click its toolbar button (the browser's
-`activeTab` permission, valid for that tab until it navigates) or when the page
-is on a site you allowed for automatic detection: one by one, or all websites at
-once. Sites you list under _Never scan these sites_ are never read, not even
-after a click. When you take access away or exclude a site, MediaGrab stops
-reading its pages at once, including those that are open. A page that the
-browser loads in advance is not read until you open it.
+MediaGrab reads a page only when you ask it to, or when the page is on a site you
+allowed for automatic detection: one by one, or all websites at once. You ask by
+clicking its toolbar button, by using its keyboard shortcut, or by choosing _Save
+with MediaGrab_ in the browser's menu. MediaGrab then reads the page that is open
+in that tab, and goes on when it changes without reloading. It does not read the
+next page by itself, although the browser's `activeTab` permission lasts until the
+tab goes to another website. Sites you list under _Never scan these sites_ are
+never read, not even after a click. When you take access away or exclude a site,
+MediaGrab stops reading its pages at once, including those that are open. A page
+that the browser loads in advance is not read until you open it.
 
 On a page it reads:
 
@@ -37,6 +40,16 @@ On a page it reads:
 - the browser's resource timing list (the addresses the page loaded), to find
   media fetched by scripts.
 
+Some of what it reads serves only to tell which video belongs to which player, and
+does not leave the page: attributes near a player that may name its video, the
+address that the page states for itself (`og:url`, canonical link), and when you
+last clicked. MediaGrab's background script learns the result, such as "the second
+player asked for this stream".
+
+When you choose _Save with MediaGrab_, the browser tells it what you clicked: the
+kind of element and its address, or the address of the link. Text you have marked is
+sent along by the browser, and is not looked at.
+
 It does not read the text you type, form contents, cookies, local storage or
 other page data, and it never changes the page.
 
@@ -54,15 +67,16 @@ block or change requests.
 
 All data stays in your browser profile.
 
-| Data                                  | Where                                      | Kept until                                                                                                                                                                                              |
-| ------------------------------------- | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Settings                              | `chrome.storage.local`                     | You reset them or remove MediaGrab                                                                                                                                                                      |
-| Media detected in open tabs           | `chrome.storage.session` (memory)          | The tab closes or navigates, the media is idle for longer than _Forget detected media after_ (2 hours by default; checked every minute while MediaGrab runs, and when it starts), or the browser closes |
-| Download queue                        | `chrome.storage.session` (memory)          | You clear finished downloads, or the browser closes. Downloads from private windows: at the latest when the last private window closes                                                                  |
-| Download history                      | IndexedDB                                  | _Keep download history for_ (90 days by default; can be off)                                                                                                                                            |
-| Media inventory (attribution records) | IndexedDB                                  | You delete the entry                                                                                                                                                                                    |
-| Stream segments being joined          | Origin private file system                 | The download has finished, failed or been cancelled. What a closed browser leaves behind is deleted when MediaGrab starts next                                                                          |
-| Downloaded files                      | Your download folder, saved by the browser | You delete them                                                                                                                                                                                         |
+| Data                                  | Where                                      | Kept until                                                                                                                                                                                 |
+| ------------------------------------- | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Settings                              | `chrome.storage.local`                     | You reset them or remove MediaGrab                                                                                                                                                         |
+| Media detected in open tabs           | `chrome.storage.session` (memory)          | The tab closes, the media is idle for longer than _Forget detected media after_ (2 hours by default; checked every minute while MediaGrab runs, and when it starts), or the browser closes |
+| Media of pages a tab showed before    | `chrome.storage.session` (memory)          | The same. Only what can be saved is kept, at most 100 items for each tab. With _Keep media of earlier pages_ turned off, and in private windows, it is forgotten when the page is left     |
+| Download queue                        | `chrome.storage.session` (memory)          | You clear finished downloads, or the browser closes. Downloads from private windows: at the latest when the last private window closes                                                     |
+| Download history                      | IndexedDB                                  | _Keep download history for_ (90 days by default; can be off)                                                                                                                               |
+| Media inventory (attribution records) | IndexedDB                                  | You delete the entry                                                                                                                                                                       |
+| Stream segments being joined          | Origin private file system                 | The download has finished, failed or been cancelled. What a closed browser leaves behind is deleted when MediaGrab starts next                                                             |
+| Downloaded files                      | Your download folder, saved by the browser | You delete them                                                                                                                                                                            |
 
 History and inventory entries store links without user names, passwords and URL
 fragments. Query parameters that look signed or secret (such as `token`,
@@ -84,13 +98,15 @@ addresses the page itself uses:
   web page, MediaGrab requests the beginning of it once more, with the cookies
   the browser attaches, to see whether it is the file; nothing of it is stored;
 - the segments and manifests of an HLS or DASH stream you download, and the
-  manifest of a stream shown in the popup (to list its qualities). These
-  requests go to the stream's own server, and the browser attaches the cookies
-  it would attach for the page's player. When the server accepts the request
-  only without cookies (as many video CDNs do), MediaGrab repeats it without
-  them and sends later requests to that server without them too. MediaGrab
-  never reads or stores those cookies;
-- preview images of detected media, if _Show thumbnails_ is on, and the media
+  manifests of the first eight streams in the list you have open (to show their
+  qualities). Streams of earlier pages are read only when you ask. What a server
+  refused is not requested again by itself. These requests go to the stream's own
+  server, and the browser attaches the cookies it would attach for the page's
+  player. When the server accepts the request only without cookies (as many video
+  CDNs do), MediaGrab repeats it without them and sends later requests to that
+  server without them too. MediaGrab never reads or stores those cookies;
+- preview images of detected media, if _Show thumbnails_ is on (the smallest size
+  that the page offers and that is large enough, none above 10 MB), and the media
   you choose to preview. For YouTube videos this is the video's public
   thumbnail on YouTube's image server (`i.ytimg.com`), the image YouTube's
   own player shows, requested without a referrer.
@@ -100,11 +116,12 @@ addresses the page itself uses:
 | Permission                 | Why                                                                                                                                                              |
 | -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `downloads`                | Save files through the browser's download manager (the only install warning: "Manage your downloads")                                                            |
-| `activeTab`                | Read the current page when you click the toolbar button                                                                                                          |
+| `activeTab`                | Read the current page when you click the toolbar button, use the shortcut or choose _Save with MediaGrab_                                                        |
 | `scripting`                | Run the detector in pages you clicked or allowed                                                                                                                 |
 | `storage`                  | Settings and the in-memory list of detected media                                                                                                                |
 | `webRequest`               | Observe response headers of allowed sites (read only)                                                                                                            |
 | `offscreen`                | Join stream segments into a file in a background document                                                                                                        |
+| `contextMenus`             | Show _Save with MediaGrab_ in the browser's menu. It gives access to nothing by itself                                                                           |
 | `notifications` (optional) | Tell you when a download finishes, only if you turn that on                                                                                                      |
 | Website access (optional)  | Requested per site, or for all sites, only when you ask for automatic detection. Revocable under _Settings → Site access_ or in the browser's extension settings |
 
@@ -138,12 +155,14 @@ Settings exports and inventory exports (CSV, JSON, Markdown) are files you save
 yourself; MediaGrab does not send them anywhere. Inventory exports contain the
 redacted source links and the attribution you recorded.
 
-The diagnostics report (_Diagnostics → Copy report_ or _Save report_) is made
-for sharing in a bug report. It contains MediaGrab's version, the browser's
-name and major version, the origins (scheme, host and port) of the page, its
-embedded frames and the media found, media formats, statuses, counts and the
-time of the last scan. It never contains the rest of an address, titles, file
-names, cookies or other page content. MediaGrab does not send it anywhere.
+The diagnostics report (_Diagnostics → Copy report_ or _Save report_) is made for
+sharing in a bug report. It contains MediaGrab's version, the browser's name and
+major version, the origins (scheme, host and port) of the page, its embedded
+frames, the media found and servers that did not give a stream out, media formats,
+statuses, HTTP status codes, whether an address has a time limit and whether that
+has passed, counts and the time of the last scan. It never contains the rest of an
+address, titles, file names, cookies or other page content. MediaGrab does not
+send it anywhere.
 
 ## Changes
 
