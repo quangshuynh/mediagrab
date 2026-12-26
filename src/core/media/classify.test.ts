@@ -649,6 +649,36 @@ describe('classifyCandidate: players', () => {
     expect(player(watch, 'YouTube').title).toBe('YouTube video');
   });
 
+  it('goes on listing the video of a page while an advertisement runs in its player', () => {
+    const playing = (documentUrl: string) =>
+      media(
+        classifyCandidate(
+          candidate('blob:https://video.test/5c1e', {
+            domSource: 'video',
+            elementKey: 'm1',
+            adHint: true,
+            width: 1280,
+            height: 720,
+            duration: 15,
+            player: { started: true, encrypted: false, mediaSource: true, audio: false },
+          }),
+          { documentUrl, documentTitle: 'Me at the zoo - YouTube' },
+        ),
+      );
+    // The page names its video. The size and the length are those of the advertisement.
+    expect(playing('https://www.youtube.com/watch?v=jNQXAC9IVRw')).toMatchObject({
+      title: 'Me at the zoo',
+      likelyAd: false,
+      width: null,
+      height: null,
+      duration: null,
+    });
+    // On other pages such a player may well be the one of an advertisement.
+    for (const page of ['https://www.youtube.com/', 'https://news.test/article']) {
+      expect(playing(page)).toMatchObject({ likelyAd: true, duration: 15 });
+    }
+  });
+
   it('ignores player reports without an element or with unusable addresses', () => {
     expect(
       classifyCandidate(

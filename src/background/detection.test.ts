@@ -303,6 +303,29 @@ describe('DetectionService.handleReport', () => {
     ]);
   });
 
+  it("lists the video of a platform's page while its player shows an advertisement", () => {
+    const { store, detection } = setupChanging(['youtube.com']);
+    const pageUrl = 'https://www.youtube.com/watch?v=jNQXAC9IVRw';
+    const pageTitle = 'Me at the zoo - YouTube';
+    const hello = topHello({ pageUrl, frameUrl: pageUrl, pageTitle });
+    const plays = (play: number, duration: number, ad: boolean) => {
+      const message = reportOf(hello, `blob:https://www.youtube.com/${play}`);
+      const player = { started: true, encrypted: false, mediaSource: true, audio: false };
+      const shown = { element: 'v1', play, duration, width: 640, height: 360, ad, player };
+      return { ...message, items: message.items.map((one) => ({ ...one, ...shown })) } as Report;
+    };
+    const listed = () =>
+      store.records(tabId).map(({ title, duration, likelyAd }) => ({ title, duration, likelyAd }));
+    detection.handleHello(hello, topSender());
+    detection.handleReport(plays(1, 15, true), topSender());
+    expect(listed()).toEqual([{ title: 'Me at the zoo', duration: null, likelyAd: false }]);
+    detection.handleReport(plays(2, 19, false), topSender());
+    expect(listed()).toEqual([{ title: 'Me at the zoo', duration: 19, likelyAd: false }]);
+    // Advertisements also come in the middle of a video.
+    detection.handleReport(plays(3, 6, true), topSender());
+    expect(listed()).toEqual([{ title: 'Me at the zoo', duration: null, likelyAd: false }]);
+  });
+
   it('renames what it found when a page sets its title after its address', () => {
     const { store, detection } = setupChanging(['vimeo.com']);
     const pageUrl = 'https://vimeo.com/22222222';

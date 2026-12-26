@@ -482,6 +482,15 @@ describe('scanRoot', () => {
     expect(scan()[0]?.ad).toBe(false);
   });
 
+  it('does not take a page without advertisements, or a player that may show some, for one', () => {
+    for (const word of ['no-ads', 'ad-free', 'ads-disabled', 'ad-created']) {
+      setBody(`<div class="player ${word}"><video src="clip.mp4"></video></div>`);
+      expect(scan()[0]?.ad, word).toBe(false);
+    }
+    setBody('<div class="player ad-created ad-showing"><video src="clip.mp4"></video></div>');
+    expect(scan()[0]?.ad).toBe(true);
+  });
+
   it('reports Media Source playback (blob: URLs) so it can be explained', () => {
     setBody('<video src="blob:https://site.test/2f0c4b2e-1111-4a3b-9c1d-0123456789ab"></video>');
     expect(scan()[0]?.url.startsWith('blob:')).toBe(true);

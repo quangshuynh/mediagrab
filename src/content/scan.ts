@@ -50,6 +50,8 @@ const MEDIA_TYPE =
 const HAS_EXTENSION = /\.[a-z0-9]{2,5}(?:[?#;]|$)/i;
 const AD_TOKEN =
   /^(ad|ads|adv|advert|adverts|advertisement|advertising|sponsor|sponsored|promoted|dfp|adsbygoogle|adslot|adunit|adbox|adcontainer|gpt-ad|google-ad|banner-ad)$|^(ad|ads)[-_]|[-_](ad|ads|advert)$/i;
+/** Words of a page without advertisements, or of a player that may show some: this is none. */
+const NOT_AN_AD = /^(?:ads?[-_](?:created|free|disabled|off)|(?:no|hide|without)[-_]ads?)$/i;
 const AD_ATTRIBUTES = [
   'data-ad',
   'data-ad-slot',
@@ -236,7 +238,7 @@ function looksLikeAd(element: Element): boolean {
   const tokens = `${element.getAttribute('class') ?? ''} ${element.id}`
     .split(/\s+/)
     .filter(Boolean);
-  if (tokens.some((token) => AD_TOKEN.test(token))) return true;
+  if (tokens.some((token) => AD_TOKEN.test(token) && !NOT_AN_AD.test(token))) return true;
   if (AD_ATTRIBUTES.some((name) => element.hasAttribute(name))) return true;
   const label = `${element.getAttribute('aria-label') ?? ''} ${element.getAttribute('aria-roledescription') ?? ''}`;
   return /\badvertisement\b/i.test(label);

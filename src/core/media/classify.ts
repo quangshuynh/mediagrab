@@ -294,7 +294,15 @@ function classifyPlayer(
   else if (embed) reason = 'embedded-player';
   else if (player.mediaSource) reason = 'blob-url';
   else reason = 'player-not-started';
-  const base = baseResult(candidate, candidate.url);
+  // A page about one video stays that while an advertisement runs in its player, whose size and
+  // length say nothing about the video.
+  const isCovered = !embed && provider?.videoId != null && candidate.adHint;
+  const base = baseResult(
+    isCovered
+      ? { ...candidate, adHint: false, width: null, height: null, duration: null }
+      : candidate,
+    candidate.url,
+  );
   const pageTitle = !embed && provider ? providerPageTitle(documentTitle, provider) : null;
   const fallbackTitle = provider
     ? `${provider.name} ${category}`
