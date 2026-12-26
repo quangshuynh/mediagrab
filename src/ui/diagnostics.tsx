@@ -3,7 +3,6 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { HostAccess, TabStateResponse } from '../core/api';
 import {
   diagnosticsReport,
-  summarizeDiagnostics,
   type DetectorState,
   type DiagnosticsSummary,
   type FrameSummary,
@@ -38,7 +37,10 @@ function plural(count: number, one: string, many = `${one}s`): string {
 }
 
 /** The shareable report as formatted JSON: statuses, counts and origins only. */
-export function useDiagnosticsReport(state: TabStateResponse): string | null {
+export function useDiagnosticsReport(
+  state: TabStateResponse,
+  summary: DiagnosticsSummary,
+): string | null {
   const [browser, setBrowser] = useState<string[] | null>(null);
   useEffect(() => {
     void browserVersions()
@@ -49,16 +51,16 @@ export function useDiagnosticsReport(state: TabStateResponse): string | null {
     () =>
       browser
         ? JSON.stringify(
-            diagnosticsReport(state, {
-              extensionVersion: ext.runtime.getManifest().version,
-              browser,
-              now: new Date(),
-            }),
+            diagnosticsReport(
+              state,
+              { extensionVersion: ext.runtime.getManifest().version, browser, now: new Date() },
+              summary,
+            ),
             null,
             2,
           )
         : null,
-    [state, browser],
+    [state, summary, browser],
   );
 }
 
@@ -151,13 +153,14 @@ export function FrameState({ frame, onRescan }: { frame: FrameSummary; onRescan:
  */
 export function DiagnosticsView({
   state,
+  summary,
   onRescan,
 }: {
   state: TabStateResponse;
+  summary: DiagnosticsSummary;
   onRescan: () => void;
 }) {
-  const summary = summarizeDiagnostics(state);
-  const report = useDiagnosticsReport(state);
+  const report = useDiagnosticsReport(state, summary);
   const [copied, copy] = useCopy();
   const methods = Object.entries(summary.methods) as Array<[DetectionMethod, number]>;
   const players = Object.entries(summary.playerStatuses) as Array<[PlayerStatus, number]>;

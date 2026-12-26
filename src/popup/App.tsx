@@ -222,7 +222,10 @@ export function PopupApp() {
   const isEmpty = shown.assets.length === 0 && shown.unassigned.length === 0;
   const hiddenCount = countHidden(list);
   const jobsByMedia = useMemo(() => latestJobsByMedia(jobs), [jobs]);
-  const summary = useMemo(() => (tabState ? summarizeDiagnostics(tabState) : null), [tabState]);
+  const summary = useMemo(
+    () => (tabState ? summarizeDiagnostics(tabState, onThisPage === 0) : null),
+    [tabState, onThisPage],
+  );
   const context = useMemo(() => (tabState ? statusContext(tabState) : null), [tabState]);
   const openDiagnostics = useCallback(() => setSheet({ kind: 'diagnostics' }), []);
 
@@ -323,9 +326,9 @@ export function PopupApp() {
       ) : null}
       <QueueFooter jobs={jobs} />
 
-      {sheet?.kind === 'diagnostics' && tabState ? (
+      {sheet?.kind === 'diagnostics' && tabState && summary ? (
         <Sheet title="Diagnostics" onClose={() => setSheet(null)}>
-          <DiagnosticsView state={tabState} onRescan={runScan} />
+          <DiagnosticsView state={tabState} summary={summary} onRescan={runScan} />
         </Sheet>
       ) : sheet && sheet.kind !== 'diagnostics' ? (
         <Sheet title={mediaName(sheet.record)} onClose={() => setSheet(null)}>

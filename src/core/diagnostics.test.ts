@@ -272,6 +272,23 @@ describe('pageStatus', () => {
 });
 
 describe('summarizeDiagnostics', () => {
+  it('says that nothing was found when the list leaves out all there is', () => {
+    const icon = record({ category: 'image', container: 'png', width: 20, height: 20 });
+    const { diagnostics } = state([]);
+    const frame = { origin: 'https://learn.school.test', detector: false, access: false };
+    const page = state([icon], { diagnostics: { ...diagnostics, frames: [frame] } });
+    expect(summarizeDiagnostics(page).status).toBe('media');
+    const summary = summarizeDiagnostics(page, true);
+    expect(summary).toMatchObject({ status: 'no-media', statusLabel: 'No media detected' });
+    // An unknown player may be in a frame.
+    expect(summary.rescan).toContain('embedded frame');
+    const environment = { extensionVersion: '1.1.0', browser: [], now: new Date(0) };
+    expect(diagnosticsReport(page, environment, summary).page.status).toBe('no-media');
+    // What is known of a player is said all the same.
+    const waiting = player({ kind: 'element', started: false });
+    expect(summarizeDiagnostics(state([waiting]), true).status).toBe('not-started');
+  });
+
   it('counts what was found, filtered and rejected', () => {
     const summary = summarizeDiagnostics(
       state(

@@ -236,6 +236,22 @@ test.describe('automatic detection', () => {
     expect(state.records).toEqual([]);
   });
 
+  test('says so too when the settings leave out all that a page has', async ({ mg }) => {
+    await mg.updateSettings({ detection: { minImageWidth: 200 } });
+    const page = await mg.openPage('/empty.html');
+    await page.evaluate(() => {
+      const picture = new Image();
+      picture.src = '/media/images/thumb-160.jpg';
+      document.body.append(picture);
+    });
+    await mg.waitForRecords(await mg.tabId(page), (records) =>
+      records.some((record) => record.width === 160),
+    );
+    const popup = await mg.popupFor(page);
+    await expect(popup.getByRole('heading', { name: 'No media found on this page' })).toBeVisible();
+    await expect(popup.locator('span[data-page-status]')).toHaveText('No media detected');
+  });
+
   test('shows the number of downloadable entries on the toolbar badge', async ({ mg }) => {
     const page = await mg.openPage('/audio.html');
     const tabId = await mg.tabId(page);

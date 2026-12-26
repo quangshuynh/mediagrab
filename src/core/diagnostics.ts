@@ -172,7 +172,14 @@ function isFiltered(record: MediaRecord): boolean {
   );
 }
 
-export function summarizeDiagnostics(state: TabStateResponse): DiagnosticsSummary {
+/**
+ * What there is to say about a page. With `isListEmpty`, nothing that was found
+ * is in the list: the settings leave out small pictures, for example.
+ */
+export function summarizeDiagnostics(
+  state: TabStateResponse,
+  isListEmpty = false,
+): DiagnosticsSummary {
   const context = statusContext(state);
   const records = state.records;
   const methods: Partial<Record<DetectionMethod, number>> = {};
@@ -193,7 +200,8 @@ export function summarizeDiagnostics(state: TabStateResponse): DiagnosticsSummar
         .map((record) => playerStatus(record, context)),
     ),
   }));
-  const status: PageStatus = state.scanned ? pageStatus(context) : 'no-media';
+  const found: PageStatus = state.scanned ? pageStatus(context) : 'no-media';
+  const status: PageStatus = found === 'media' && isListEmpty ? 'no-media' : found;
   const blocked = state.restricted || state.excluded || state.incognitoBlocked;
   return {
     status,
@@ -314,8 +322,11 @@ function streamReport({ stream, partOf, shownBy }: MediaRecord) {
 }
 
 /** A shareable report: statuses, counts and origins only. */
-export function diagnosticsReport(state: TabStateResponse, environment: DiagnosticsEnvironment) {
-  const summary = summarizeDiagnostics(state);
+export function diagnosticsReport(
+  state: TabStateResponse,
+  environment: DiagnosticsEnvironment,
+  summary: DiagnosticsSummary = summarizeDiagnostics(state),
+) {
   const context = statusContext(state);
   return {
     format: 'mediagrab-diagnostics/1',
