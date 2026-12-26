@@ -72,8 +72,9 @@ export default defineConfig({
     commands: {
       // Opens the popup, which scans the page.
       _execute_action: { suggested_key: { default: 'Alt+Shift+G' } },
+      // Not Alt+Shift+D: Chromium 161 took it for "duplicate this tab".
       'open-downloads': {
-        suggested_key: { default: 'Alt+Shift+D' },
+        suggested_key: { default: 'Alt+Shift+M' },
         description: 'Open the download manager',
       },
     },
