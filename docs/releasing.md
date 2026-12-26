@@ -10,11 +10,11 @@ anything.
 1. Set the version, without a tag:
 
    ```sh
-   npm version 1.0.1 --no-git-tag-version
+   npm version 1.1.0 --no-git-tag-version
    ```
 
-2. Add a section `## [1.0.1] - <date>` to [CHANGELOG.md](../CHANGELOG.md). It
-   becomes the text of the release. `node scripts/release-notes.mjs 1.0.1`
+2. Add a section `## [1.1.0] - <date>` to [CHANGELOG.md](../CHANGELOG.md). It
+   becomes the text of the release. `node scripts/release-notes.mjs 1.1.0`
    prints it as it will be published, and a unit test fails while the section
    for the version in `package.json` is missing.
 3. Update [compatibility.md](compatibility.md) with what was tested.
@@ -43,8 +43,8 @@ release notes. Go through the
 ```sh
 git switch main
 git pull
-git tag -a v1.0.1 -m "MediaGrab 1.0.1"
-git push origin v1.0.1
+git tag -a v1.1.0 -m "MediaGrab 1.1.0"
+git push origin v1.1.0
 ```
 
 The Release workflow then runs these steps in order, and publishes only if all of
@@ -62,7 +62,7 @@ them pass:
 | 8    | The GitHub release is created with both ZIP files and `SHA256SUMS.txt`                                  |
 
 If a step fails, nothing has been published: delete the tag
-(`git push --delete origin v1.0.1` and `git tag -d v1.0.1`), fix the problem on
+(`git push --delete origin v1.1.0` and `git tag -d v1.1.0`), fix the problem on
 `main`, and start again from step 2.
 
 ## 4. Check what was published
