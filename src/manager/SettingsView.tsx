@@ -661,7 +661,7 @@ function QuickGrabSection({
       ))}
       <Row
         label="Keyboard shortcuts"
-        description="The browser manages them. It leaves one empty when another extension uses the same keys."
+        description="The browser manages them. It leaves one empty when something else already uses its keys."
       >
         <Button onClick={() => void openShortcutSettings()}>Change shortcuts</Button>
       </Row>
