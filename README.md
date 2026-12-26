@@ -91,7 +91,7 @@ Every feature with its status: [docs/features.md](docs/features.md).
 | Brave                                      | `chrome` | Fully tested                                                                            |
 | Chromium                                   | `chrome` | Fully tested, on every change                                                           |
 | Google Chrome                              | `chrome` | Partially tested: everything except one test that Chrome does not let testing tools run |
-| Microsoft Edge                             | `edge`   | Not checked yet with version 1.1.0                                                      |
+| Microsoft Edge                             | `edge`   | Partially tested: the automated tests pass, but no website was tried in Edge itself     |
 | Opera, Vivaldi and other Chromium browsers | `chrome` | Not tested                                                                              |
 | Firefox, Safari                            |          | Not supported                                                                           |
 

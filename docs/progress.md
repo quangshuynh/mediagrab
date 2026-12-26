@@ -293,7 +293,7 @@ one lesson with a short preview clip.
 - ✅ YouTube, Vimeo, Loom, Wistia, Twitch, Facebook, TikTok and Dailymotion, files, streams, frames, shadow DOM, single-page applications and lazy loading checked on public pages ([compatibility.md](compatibility.md#detection-on-public-pages))
 - ✅ The browser's own menu, shortcuts and permission prompt operated in Chromium, Google Chrome and Brave ([compatibility.md](compatibility.md#menu-shortcuts-and-permission-prompt))
 - 🟡 Skool on the live website: not verified, because no classroom was available; [checklist and form for sharing results](testing.md#skool-checklist)
-- 🟡 Microsoft Edge: not checked yet; it is not installed on the computer used for development, and its automated tests run in the _Release candidate_ workflow
+- 🟡 Microsoft Edge: only the automated tests, which pass in the _Release candidate_ workflow; it is not installed on the computer used for development
 - 🟡 Downloads from public pages were not repeated with this version; they are on the list of [manual checks](testing.md#manual-checks-before-a-release)
 - ✅ Release candidate built, verified, installed in clean profiles, and 1.0.0 updated to it
 - ✅ Documentation and screenshots

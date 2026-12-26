@@ -41,14 +41,14 @@ There are three kinds of evidence, and one does not replace another:
 | Chromium 159.0.8154.6        | `chrome` | 152 of 152 passed | 3 of 3 passed       | Passed                     | Passed: all those below                        |
 | Google Chrome 159.0.8154.113 | `chrome` | 152 of 152 passed | 2 passed, 1 skipped | Passed                     | Passed: 12 of the pages, with the same results |
 | Brave 159.1.101.68           | `chrome` | 152 of 152 passed | 3 of 3 passed       | Passed                     | Passed: 12 of the pages, with the same results |
-| Microsoft Edge               | `edge`   | Not checked yet   | Not checked yet     | Not checked                | Not checked                                    |
+| Microsoft Edge 159.0.4402.55 | `edge`   | 152 of 152 passed | 2 passed, 1 skipped | Not checked                | Not checked                                    |
 
-- Google Chrome and Brave are at version 159 now. Chromium 161 comes with the testing
-  tool and shows what they will do some weeks from now.
+- Google Chrome, Microsoft Edge and Brave are at version 159 now. Chromium 161 comes
+  with the testing tool and shows what they will do some weeks from now.
 - Chromium, Google Chrome and Brave were tested on Windows 11. Microsoft Edge is not
-  installed on the computer used for development: its tests run on Linux, in the
-  [release candidate workflow](releasing.md#2-try-a-release-candidate), which also
-  runs them in Google Chrome. Chromium runs them on Linux for every change.
+  installed on the computer used for development: its tests ran on Linux, in the
+  [release candidate workflow](releasing.md#2-try-a-release-candidate). The workflow
+  also ran them in Google Chrome and Chromium, with the same results as on Windows.
 - **Package tests** install the ZIP file in a new profile, save a video, and update the
   published version 1.0.0 to it, once with a restart of the browser.
 - **Skipped in Google Chrome and Microsoft Edge:** the test that access to websites

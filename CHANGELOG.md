@@ -166,9 +166,10 @@ which it does not ask you.
 ### Compatibility
 
 - All automated tests pass in Google Chrome 159, Brave 159, and Chromium 159 and 161 on
-  Windows. One of them cannot run in Google Chrome.
-- The browser's own menu, shortcuts and permission prompt were tried in the same
-  browsers.
+  Windows, and in Google Chrome 159, Microsoft Edge 159 and Chromium 161 on Linux. One
+  of them cannot run in Google Chrome and Microsoft Edge.
+- The browser's own menu, shortcuts and permission prompt were tried in Chromium,
+  Google Chrome and Brave on Windows.
 - What MediaGrab finds was checked on 30 public pages and with ten embedded players.
   Downloads from public websites were not repeated with this version.
 - **Skool:** nobody has checked this version on the live website. It was tested on a
