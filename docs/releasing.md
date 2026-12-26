@@ -18,10 +18,21 @@ anything.
    prints it as it will be published, and a unit test fails while the section
    for the version in `package.json` is missing.
 3. Update [compatibility.md](compatibility.md) with what was tested.
-4. Merge into `main`, and wait until _CI_ and _CodeQL_ have passed for that commit.
+4. Scan the whole branch before it is merged:
+
+   ```sh
+   gh workflow run codeql.yml --ref <branch>
+   ```
+
    Then check that there are no open
    [code scanning alerts](https://github.com/quangshuynh/mediagrab/security/code-scanning)
-   for `main`: a pull request shows only those on the lines it changes.
+   for the branch. The scan of a pull request does not replace this: it shows only
+   alerts on the lines that changed, and in a large pull request not even all of
+   these, because GitHub hands it only a part of the changes. For version 1.1.0 it
+   looked at 99 of 216 files.
+
+5. Merge into `main`, wait until _CI_ and _CodeQL_ have passed for that commit, and
+   check that there are no open alerts for `main` either.
 
 ## 2. Try a release candidate
 
