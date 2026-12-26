@@ -359,7 +359,7 @@ test.describe('lessons that a script plays in one player', () => {
   }
 
   test('are listed once they were read, even if they are named like a quality', async ({ mg }) => {
-    const page = await mg.openPage(`/players/same-player.html?routes&named=variant&run=named`);
+    const page = await mg.openPage(`/players/same-player.html?routes&named&run=named`);
     const tabId = await mg.tabId(page);
     for (const number of [2, 3]) {
       await settled(mg, tabId);

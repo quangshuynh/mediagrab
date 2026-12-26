@@ -10,7 +10,6 @@
 <script>
   // What the page does is set in its address, and stays there when the lesson changes:
   //   lesson=N         the lesson that is open
-  //   delivery=ORIGIN  the video service (default: the fixture "CDN")
   //   ttl=S            how long an address is valid
   //   parts=S          how long the addresses of the qualities are valid, when less than that
   //   restricted       the service answers only the pages of its own site
@@ -29,7 +28,8 @@
   //   run=ID           marks the requests of one test in the server's log
   const options = new URLSearchParams(location.search);
   const number = (name, fallback) => Number(options.get(name) ?? fallback);
-  const delivery = options.get('delivery') ?? 'http://localhost:' + (Number(location.port) + 1);
+  // The video service: the fixture "CDN". The address of a page never names a server.
+  const delivery = `${location.protocol}//localhost:${Number(location.port) + 1}`;
   const titles = ['Welcome', 'Your first project', 'Working with others', 'Recap'];
   const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 
