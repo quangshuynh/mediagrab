@@ -4,6 +4,14 @@ All notable changes to MediaGrab are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [semantic versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- The menu of an entry stays open when the page finds more media meanwhile, and
+  when you open it right after scrolling. Before, it could close by itself when
+  the list was scrolled down.
+
 ## [1.1.0] - 2026-12-25
 
 One entry for each video, media saved from the browser's own menu, and answers

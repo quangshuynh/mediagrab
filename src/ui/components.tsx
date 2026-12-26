@@ -350,17 +350,29 @@ export function Menu({
   }, [open]);
 
   useEffect(() => {
-    if (!open) return;
+    const element = root.current;
+    if (!open || !element) return;
+    // This is where the button is. The menu has its place in the window and takes up none here.
+    const { top, left } = element.getBoundingClientRect();
     const closeOutside = (event: Event) => {
-      if (!(event.target instanceof Node && root.current?.contains(event.target))) setOpen(false);
+      if (!(event.target instanceof Node && element.contains(event.target))) setOpen(false);
+    };
+    // Not every scroll moves the button away. Browsers report one with the next picture they draw,
+    // when a click right after it has opened the menu already. And when an entry is added above,
+    // they scroll the list so that what is in view stays where it is, to within a pixel.
+    const closeWhenMoved = () => {
+      const now = element.getBoundingClientRect();
+      if (Math.abs(now.top - top) > MENU_GAP || Math.abs(now.left - left) > MENU_GAP) {
+        setOpen(false);
+      }
     };
     document.addEventListener('mousedown', closeOutside);
-    document.addEventListener('scroll', closeOutside, { capture: true });
+    document.addEventListener('scroll', closeWhenMoved, { capture: true });
     window.addEventListener('resize', closeOutside);
     list.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
     return () => {
       document.removeEventListener('mousedown', closeOutside);
-      document.removeEventListener('scroll', closeOutside, { capture: true });
+      document.removeEventListener('scroll', closeWhenMoved, { capture: true });
       window.removeEventListener('resize', closeOutside);
     };
   }, [open]);
