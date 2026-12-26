@@ -311,6 +311,8 @@ test.describe('lessons that a video service plays in a frame', () => {
     const tabId = await mg.tabId(page);
     await mg.waitForRecords(tabId, (items) => lessonsIn(items).includes(1));
     for (const number of [2, 3]) {
+      // Nobody looks at a lesson for less time than this.
+      await page.waitForTimeout(200);
       await page.click(`[data-lesson="${number}"]`);
       await mg.waitForRecords(tabId, (items) => lessonsIn(items).includes(number));
     }
