@@ -67,6 +67,11 @@ test('player guidance and diagnostics screenshots', async ({ mg }) => {
   await popupShot(mg, '/players/several.html', 'popup-players', async (popup) => {
     await popup.getByRole('button', { name: 'Allow loom.com' }).waitFor();
     await popup.getByRole('button', { name: 'Download', exact: true }).waitFor();
+    // The players that need something are below the media that can be saved.
+    await popup
+      .getByRole('listitem')
+      .last()
+      .evaluate((entry) => entry.scrollIntoView({ block: 'end' }));
   });
   await popupShot(mg, '/players/classroom.html?lesson=3', 'popup-youtube', async (popup) => {
     await popup.getByRole('button', { name: 'Open YouTube Studio' }).waitFor();
