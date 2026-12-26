@@ -4,6 +4,179 @@ All notable changes to MediaGrab are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [semantic versioning](https://semver.org/).
 
+## [1.1.0] - 2026-12-25
+
+One entry for each video, media saved from the browser's own menu, and answers
+that say what is in the way. It began with a report from a course website: dozens
+of entries for its lessons, and a server that refused to give them out.
+
+This version includes everything listed under
+[1.0.1](https://github.com/quangshuynh/mediagrab/blob/main/CHANGELOG.md#101---2026-12-22),
+which was not published by itself.
+
+**Updating from 1.0.0:** replace the files in the folder you installed MediaGrab
+from, then click the reload arrow on its card on the extensions page. Reload
+pages that were already open. Your settings, history and allowed websites are
+kept. The new menu entries need the browser's `contextMenus` permission, about
+which it does not ask you.
+
+### Added
+
+#### One entry for each video
+
+- A stream is listed once, with its qualities, sound tracks and subtitles beneath
+  it, together with the player that shows it. The other formats, the subtitles
+  and the cover picture of a file are beneath that file.
+- Only what the page itself ties together is joined, never what has a similar
+  name or address. Where it is not certain which player shows a stream, or to
+  which stream a playlist belongs, MediaGrab says so.
+- Short clips that play by themselves without sound, as pages show them in place
+  of a picture, are marked _Preview_ and listed after the videos.
+
+#### This page, this site, all pages
+
+- The popup shows the media of the page in front. Its new selection also shows
+  what you found on _This site_ or on _All pages_, marked _Earlier page_ or
+  _Other tab_.
+- Media of the pages that a tab showed before is kept until the tab closes, so a
+  lesson can still be saved after opening the next one. Turn this off with
+  _Settings → Privacy and stored data → Keep media of earlier pages_. Nothing is
+  kept of private windows.
+- The manager can show only open or earlier pages, and group media by page.
+
+#### Quick Grab
+
+- **Save with MediaGrab** in the menu that opens with a right click on a video, a
+  sound or a picture, and **Save link with MediaGrab** on links to media files
+  and streams. Both work without access to the website, and use the same queue,
+  file names and history as all other downloads.
+- **Keyboard shortcuts:** Alt+Shift+G opens MediaGrab and scans the page,
+  Alt+Shift+M opens the download manager. Change them on the browser's page for
+  extension shortcuts, which _Settings → Quick Grab_ opens.
+- The icon shows for a moment that something is being saved. If it could not be
+  saved, the icon keeps an exclamation mark and the popup says why.
+
+#### Diagnostics
+
+- _Not available_ lists the reasons why media of a page cannot be saved: missing
+  site access, a refusal or an error of the server with its HTTP status, an
+  expired address, an invalid manifest, encryption, a live stream or a format
+  that is not supported.
+- _Scan and check again_ asks the servers once more. By itself, MediaGrab does not
+  repeat a request that was refused.
+- Where a page may have loaded its stream before you opened MediaGrab, the popup says
+  how to find it: detect automatically on this site, then reload the page.
+
+### Changed
+
+- **Videos of Twitch, TikTok, Facebook and Dailymotion are no longer offered** when
+  their own players load them, on their websites and in embedded players. These
+  platforms allow downloads only through their own tools, as the documentation has
+  said since 1.0.0. The popup links to the video's page instead. Pictures,
+  subtitles and links to files are still listed there.
+- _Best first_ begins with what the page plays now, then other videos and sounds,
+  then larger pictures before smaller ones.
+- Only the first eight streams of a list are read by themselves. The others are
+  read when you ask for them, or when you download them.
+- What is already in the download queue is not added a second time.
+- Lists load pictures in the smallest size that will do, and draw 60 entries at a
+  time.
+
+### Fixed
+
+#### Streams
+
+- Streams whose address is signed anew for every request are listed once, not once
+  for each request, and their qualities no longer appear as streams of their own.
+- MediaGrab asks for access to a website only where access can help, and once for
+  all servers of the streams in the list. A server that refuses is not mistaken
+  for missing access.
+- A refusal says so with its HTTP status, and an expired address says that it has
+  expired, each with what you can do about it. Refused streams no longer count
+  as found.
+- When the addresses of a stream or file run out before the download starts,
+  MediaGrab asks for new ones once. _Retry_ works after you reload the page.
+- When the pieces of a stream are on another server than its manifest, and
+  MediaGrab may not read that server, the download names it, offers _Allow access_
+  and then goes on by itself. Before, it failed after several attempts and did not
+  name the server. The same applies when the access that a click gave to a tab ends
+  while a stream is waiting in the queue.
+- A live stream is listed once, however often its player loads the playlist again.
+- When the browser plays a stream by itself, the files of its single qualities are
+  not listed as videos of their own. Neither are the numbered pieces of DASH streams
+  such as those of Wikipedia.
+- A stream no longer stays on "Reading the stream manifest" when the browser
+  stops MediaGrab's background script in the meantime.
+- A page with only an encrypted stream says that it is protected.
+
+#### Pages that change without reloading
+
+- The list shows the streams of the video that is open, and only those, also when
+  the page asks for them before it changes its address, or answers arrive late.
+- When one embedded player shows all lessons, the ones before no longer stay in the
+  list under the title of the new one.
+- Pages that name what they show behind a `#` in the address are told apart.
+- What a player shows is known again when the page puts a new player in its place.
+- When one of several players goes on to the next video, the streams of the others
+  stay in the list.
+- A film that follows an advertisement in the same player is listed as the film, with
+  its own size and length.
+- A name that a page gives its player a moment after the address has changed is the
+  name of the new video.
+- The video that a page names in its head, for sharing, is the one of the page that
+  is open, and no longer that of the page before.
+- When only the site of an embedded player is allowed, lessons that open as pages of
+  their own are no longer taken for one page.
+
+#### Detection
+
+- Players are read at once when a page has loaded. Before, a busy page could take
+  one apart before MediaGrab had seen it.
+- Videos and pictures whose addresses are filled in later are listed once, and each
+  version of a video has its own size.
+- A video keeps its own title and size when its player still names the files of the
+  one before. Players in several frames with the same address are told apart.
+- A video for which the page names several formats stays one entry when its player
+  tries them one after the other, as Wikipedia's does.
+- Media is also found when a page adds it together with thousands of other elements.
+- A picture that links to its own file is no longer hidden.
+- A YouTube video stays in the list, with its official links, while an advertisement
+  plays in front of it, and afterwards. Before, the advertisement hid it for good.
+- Pages that say about themselves that they have no advertisements are no longer
+  taken for one.
+- The sounds of a page's buttons come last, however the page loads them.
+- Preview pictures for the seek bar are not called subtitles, and chapters are
+  called chapters.
+- Pages that load thousands of small files no longer keep their videos out of the
+  list.
+
+#### Popup and manager
+
+- Menus are in full view, whichever row they belong to. Before, a list could cut
+  off half of them.
+- Notices and the download queue stay in sight when the browser gives the popup
+  little room.
+- A page with nothing but small icons, which the list leaves out, is no longer said
+  to have media.
+- Nothing is lost when many tabs with hundreds of media files are open. Before, the
+  browser refused to store more than ten megabytes.
+- MediaGrab no longer holds on to parts of a page that the page itself has dropped,
+  which cost memory on pages that stay open for long.
+
+### Compatibility
+
+- All automated tests pass in Google Chrome 159, Brave 159, and Chromium 159 and 161 on
+  Windows. One of them cannot run in Google Chrome.
+- The browser's own menu, shortcuts and permission prompt were tried in the same
+  browsers.
+- What MediaGrab finds was checked on 30 public pages and with ten embedded players.
+  Downloads from public websites were not repeated with this version.
+- **Skool:** nobody has checked this version on the live website. It was tested on a
+  made-up course page that behaves as was reported. Here is
+  [what is known](https://github.com/quangshuynh/mediagrab/blob/main/docs/compatibility.md#skool),
+  and a [checklist](https://github.com/quangshuynh/mediagrab/blob/main/docs/testing.md#skool-checklist)
+  for anyone with access to a classroom.
+
 ## [1.0.1] - 2026-12-22
 
 A release of fixes, found by testing 1.0.0 in depth: with slow and broken
