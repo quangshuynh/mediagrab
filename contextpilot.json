@@ -1,0 +1,60 @@
+{
+  "version": 1,
+  "protectedPaths": [".profiles", ".downloads"],
+  "taskRoutes": {
+    "detection": {
+      "task": "implement",
+      "references": ["docs/architecture.md", "src/background/detection.test.ts"],
+      "validation": [
+        "Run npm test -- src/background/detection.test.ts src/content/detector.test.ts and use the local detection fixture for browser changes."
+      ]
+    },
+    "browser-apis": {
+      "task": "implement",
+      "references": ["docs/architecture.md", "src/platform/permissions.test.ts", "SECURITY.md"],
+      "validation": [
+        "Run npm test -- src/platform and exercise the affected permission flow with the site-access fixture."
+      ]
+    },
+    "downloads": {
+      "task": "implement",
+      "references": ["docs/streaming.md", "src/background/downloads.test.ts"],
+      "validation": [
+        "Run npm test -- src/background/downloads.test.ts src/core/download and verify the affected download flow on a local fixture."
+      ]
+    },
+    "parsers": {
+      "task": "media",
+      "references": ["docs/streaming.md", "src/core/streaming/hls.test.ts"],
+      "validation": [
+        "Run npm test -- src/core/streaming src/core/mp4 using generated media and the existing parser fixtures."
+      ]
+    },
+    "extension-ui": {
+      "task": "implement",
+      "references": ["docs/development.md", "tests/e2e/ui-and-settings.spec.ts"],
+      "validation": ["Run npm run check and npm run test:e2e -- tests/e2e/ui-and-settings.spec.ts."]
+    },
+    "compatibility": {
+      "task": "test",
+      "references": ["docs/compatibility.md", "tests/e2e/compatibility.spec.ts"],
+      "validation": [
+        "Run the compatibility fixture and the documented checks on the affected browser versions."
+      ]
+    },
+    "regression": {
+      "task": "test",
+      "references": ["docs/testing.md", "CONTRIBUTING.md"],
+      "validation": [
+        "Reproduce with the nearest unit or local browser fixture, then run npm run check and the affected e2e spec."
+      ]
+    },
+    "release": {
+      "task": "test",
+      "references": ["docs/releasing.md", "tests/unit/package-check.test.ts"],
+      "validation": [
+        "Run npm run package, npm run verify:package and npm run test:package for a local release candidate."
+      ]
+    }
+  }
+}
