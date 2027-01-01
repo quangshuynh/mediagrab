@@ -163,6 +163,6 @@ describe('clickedOn', () => {
 
   it('ignores items it does not know', () => {
     const info = { menuItemId: 'other', editable: false, pageUrl: 'https://site.test/' };
-    expect(clickedOn(info as Browser.contextMenus.OnClickData)).toBeNull();
+    expect(clickedOn(info)).toBeNull();
   });
 });
